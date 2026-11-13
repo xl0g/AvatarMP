@@ -7,5 +7,5 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 dump=$(realpath "$1")
 project="$repo/_external/ghidra"
 mkdir -p "$project"
-MAXMEM=${MAXMEM:-16G} "${GHIDRA_HOME:-/opt/ghidra}/support/analyzeHeadless" "$project" avatar \
+GHIDRA_HEADLESS_MAXMEM=${GHIDRA_HEADLESS_MAXMEM:-16G} "${GHIDRA_HOME:-/opt/ghidra}/support/analyzeHeadless" "$project" avatar \
     -import "$dump" -overwrite -loader PeLoader -max-cpu "$(nproc)" 2>&1 | tee "$project/import.log"
