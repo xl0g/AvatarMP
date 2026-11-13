@@ -27,11 +27,13 @@
 namespace {
     using Present_t                = HRESULT(STDMETHODCALLTYPE *)(IDXGISwapChain3 *, UINT, UINT);
     using Present1_t               = HRESULT(STDMETHODCALLTYPE *)(IDXGISwapChain3 *, UINT, UINT, const DXGI_PRESENT_PARAMETERS *);
+    using GetCurrentBackBufferIndex_t = UINT(STDMETHODCALLTYPE *)(IDXGISwapChain3 *);
     using ExecuteCommandLists_t    = void(STDMETHODCALLTYPE *)(ID3D12CommandQueue *, UINT, ID3D12CommandList *const *);
     using CreateSwapChain_t        = HRESULT(STDMETHODCALLTYPE *)(IDXGIFactory *, IUnknown *, DXGI_SWAP_CHAIN_DESC *, IDXGISwapChain **);
     using CreateSwapChainForHwnd_t = HRESULT(STDMETHODCALLTYPE *)(IDXGIFactory2 *, IUnknown *, HWND, const DXGI_SWAP_CHAIN_DESC1 *, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *, IDXGIOutput *, IDXGISwapChain1 **);
     Present_t Present_original                               = nullptr;
     Present1_t Present1_original                             = nullptr;
+    GetCurrentBackBufferIndex_t GetCurrentBackBufferIndex_original = nullptr;
     ExecuteCommandLists_t ExecuteCommandLists_original       = nullptr;
     CreateSwapChain_t CreateSwapChain_original               = nullptr;
     CreateSwapChainForHwnd_t CreateSwapChainForHwnd_original = nullptr;
@@ -44,9 +46,41 @@ namespace {
     bool gStartFailed = false;
     int gFrames       = 0;
 
+    // Submissions per direct queue, traced every few seconds: whether the game still renders, and where.
+    void CountSubmission(ID3D12CommandQueue *queue) {
+        struct Count {
+            ID3D12CommandQueue *queue;
+            int submissions;
+        };
+        static Count counts[8];
+        static int queues            = 0;
+        static ULONGLONG lastReport  = 0;
+        static SRWLOCK lock          = SRWLOCK_INIT;
+        AcquireSRWLockExclusive(&lock);
+        int i = 0;
+        while (i < queues && counts[i].queue != queue) {
+            ++i;
+        }
+        if (i == queues && queues < 8) {
+            counts[queues++] = {queue, 0};
+        }
+        if (i < queues) {
+            ++counts[i].submissions;
+        }
+        if (const ULONGLONG now = GetTickCount64(); now - lastReport >= 5000) {
+            lastReport = now;
+            for (int j = 0; j < queues; ++j) {
+                AvatarMP::Core::Trace("queue %p: %d submissions in 5 s", counts[j].queue, counts[j].submissions);
+                counts[j].submissions = 0;
+            }
+        }
+        ReleaseSRWLockExclusive(&lock);
+    }
+
     void STDMETHODCALLTYPE ExecuteCommandLists(ID3D12CommandQueue *queue, UINT count, ID3D12CommandList *const *lists) {
         if (queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
             tLastDirectQueue = queue;
+            CountSubmission(queue);
         }
         ExecuteCommandLists_original(queue, count, lists);
     }
@@ -190,9 +224,10 @@ namespace {
             return;
         }
         seen[count++] = {swapChain, method, caller};
-        char from[128];
+        char from[128], vtable[128];
         AvatarMP::Core::DescribeAddress(caller, from, sizeof(from));
-        AvatarMP::Core::Trace("%s on swap chain %p (vtable %p) from %s, frame %d", method, swapChain, *reinterpret_cast<void **>(swapChain), from, gFrames);
+        AvatarMP::Core::DescribeAddress(*reinterpret_cast<void **>(swapChain), vtable, sizeof(vtable));
+        AvatarMP::Core::Trace("%s on swap chain %p (vtable %s) from %s, frame %d", method, swapChain, vtable, from, gFrames);
     }
 
     void OnPresent(IDXGISwapChain3 *swapChain) {
@@ -214,6 +249,11 @@ namespace {
         return Present_original(swapChain, syncInterval, flags);
     }
 
+    UINT STDMETHODCALLTYPE GetCurrentBackBufferIndex(IDXGISwapChain3 *swapChain) {
+        TracePresentPath(swapChain, "GetCurrentBackBufferIndex", _ReturnAddress());
+        return GetCurrentBackBufferIndex_original(swapChain);
+    }
+
     HRESULT STDMETHODCALLTYPE Present1(IDXGISwapChain3 *swapChain, UINT syncInterval, UINT flags, const DXGI_PRESENT_PARAMETERS *parameters) {
         TracePresentPath(swapChain, "Present1", _ReturnAddress());
         OnPresent(swapChain);
@@ -221,7 +261,7 @@ namespace {
     }
 
     // Reads the vtables of a device, queue and swap chain made on a hidden window.
-    bool FindTargets(void *&present, void *&present1, void *&executeCommandLists, void *&createSwapChain, void *&createSwapChainForHwnd) {
+    bool FindTargets(void *&present, void *&present1, void *&getCurrentBackBufferIndex, void *&executeCommandLists, void *&createSwapChain, void *&createSwapChainForHwnd) {
         using AvatarMP::Core::Trace;
         Trace("probe: window");
         WNDCLASSEXW wc {sizeof(wc)};
@@ -252,6 +292,11 @@ namespace {
                 if (SUCCEEDED(factory->CreateSwapChainForHwnd(queue, window, &swapDesc, nullptr, nullptr, &swap))) {
                     present                = (*reinterpret_cast<void ***>(swap))[8];
                     present1               = (*reinterpret_cast<void ***>(swap))[22];
+                    IDXGISwapChain3 *swap3 = nullptr;
+                    if (SUCCEEDED(swap->QueryInterface(IID_PPV_ARGS(&swap3)))) {
+                        getCurrentBackBufferIndex = (*reinterpret_cast<void ***>(swap3))[36];
+                        swap3->Release();
+                    }
                     executeCommandLists    = (*reinterpret_cast<void ***>(queue))[10];
                     createSwapChain        = (*reinterpret_cast<void ***>(factory))[10];
                     createSwapChainForHwnd = (*reinterpret_cast<void ***>(factory))[15];
@@ -265,20 +310,26 @@ namespace {
         if (factory) factory->Release();
         DestroyWindow(window);
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
-        Trace("probe: %s, Present %p, ExecuteCommandLists %p", found ? "done" : "FAILED", present, executeCommandLists);
+        char presentAt[128], vtableAt[128];
+        AvatarMP::Core::DescribeAddress(present, presentAt, sizeof(presentAt));
+        AvatarMP::Core::DescribeAddress(present1, vtableAt, sizeof(vtableAt));
+        Trace("probe: %s, Present at %s, Present1 at %s", found ? "done" : "FAILED", presentAt, vtableAt);
         return found;
     }
 } // namespace
 
 static InitFunction init(
     []() {
-        void *present = nullptr, *present1 = nullptr, *executeCommandLists = nullptr, *createSwapChain = nullptr, *createSwapChainForHwnd = nullptr;
-        if (!FindTargets(present, present1, executeCommandLists, createSwapChain, createSwapChainForHwnd)) {
+        void *present = nullptr, *present1 = nullptr, *getCurrentBackBufferIndex = nullptr, *executeCommandLists = nullptr, *createSwapChain = nullptr, *createSwapChainForHwnd = nullptr;
+        if (!FindTargets(present, present1, getCurrentBackBufferIndex, executeCommandLists, createSwapChain, createSwapChainForHwnd)) {
             Framework::Logging::GetLogger("AvatarMP")->error("D3D12 probe failed: the client will not start");
             return;
         }
         MH_CreateHook(present, reinterpret_cast<LPVOID>(Present), reinterpret_cast<void **>(&Present_original));
         MH_CreateHook(present1, reinterpret_cast<LPVOID>(Present1), reinterpret_cast<void **>(&Present1_original));
+        if (getCurrentBackBufferIndex) {
+            MH_CreateHook(getCurrentBackBufferIndex, reinterpret_cast<LPVOID>(GetCurrentBackBufferIndex), reinterpret_cast<void **>(&GetCurrentBackBufferIndex_original));
+        }
         MH_CreateHook(executeCommandLists, reinterpret_cast<LPVOID>(ExecuteCommandLists), reinterpret_cast<void **>(&ExecuteCommandLists_original));
         MH_CreateHook(createSwapChain, reinterpret_cast<LPVOID>(CreateSwapChain), reinterpret_cast<void **>(&CreateSwapChain_original));
         MH_CreateHook(createSwapChainForHwnd, reinterpret_cast<LPVOID>(CreateSwapChainForHwnd), reinterpret_cast<void **>(&CreateSwapChainForHwnd_original));
