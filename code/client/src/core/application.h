@@ -2,6 +2,7 @@
 
 #include <utils/safe_win32.h>
 
+#include <input/window_input.h>
 #include <integrations/client/instance.h>
 
 #include <memory>
@@ -16,6 +17,30 @@ namespace AvatarMP::Core {
 
         void OnConnectionFinalized(float serverTickRate) override;
         void OnConnectionClosed() override;
+
+        Framework::Input::IInput *GetBaseInput() const override {
+            return _input.get();
+        }
+
+        // Takes the game window's messages: they feed the Framework input and ImGui first, and the
+        // game does not see the ones the overlay uses.
+        void AttachWindow(HWND window);
+        // True when the message is the overlay's and must not reach the game.
+        bool OnWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+
+      private:
+        void DrawConnectWindow();
+        void Connect();
+        // Whether the overlay currently owns the keyboard and mouse.
+        bool OverlayHasInput() const;
+
+        std::unique_ptr<Framework::Input::WindowInput> _input = std::make_unique<Framework::Input::WindowInput>();
+
+        bool _connectWindowVisible = true;
+        char _host[128]            = "127.0.0.1";
+        int _port                  = 27015;
+        char _nickname[64]         = "Player";
+        std::string _status;
     };
 
     extern std::unique_ptr<Application> gApplication;

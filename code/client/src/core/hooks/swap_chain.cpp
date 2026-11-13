@@ -203,6 +203,9 @@ namespace {
             AvatarMP::Core::gApplication.reset();
             gStartFailed = true;
         }
+        else {
+            AvatarMP::Core::gApplication->AttachWindow(desc.OutputWindow);
+        }
         device->Release();
         AvatarMP::Core::Trace("Framework client %s", gStartFailed ? "FAILED" : "started");
     }
