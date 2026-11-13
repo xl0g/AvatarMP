@@ -6,6 +6,7 @@
 #include <MinHook.h>
 #include <graphics/backend/d3d12.h>
 #include <graphics/renderer.h>
+#include <external/imgui/wrapper.h>
 #include <logging/logger.h>
 #include <utils/hooking/hook_function.h>
 
@@ -275,6 +276,19 @@ namespace {
             FollowSwapChain(app, swapChain);
             app->Update();
             app->Render();
+            // The overlay goes on the back buffer about to be presented, recorded and submitted on
+            // the game's queue after its frame.
+            if (auto *backend = app->GetRenderer()->GetD3D12Backend()) {
+                backend->Begin();
+                if (const auto result = app->GetImGUI()->Render(); !result) {
+                    static bool reported = false;
+                    if (!reported) {
+                        AvatarMP::Core::Trace("ImGui render failed: %s", result.GetError().message.c_str());
+                        reported = true;
+                    }
+                }
+                backend->End();
+            }
         }
     }
 
