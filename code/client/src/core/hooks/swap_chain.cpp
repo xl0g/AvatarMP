@@ -17,6 +17,7 @@
 #include "shared/version.h"
 
 #include <atomic>
+#include <intrin.h>
 
 // Snowdrop renders with D3D12 only. The client starts the Framework on the game's own device, swap
 // chain and the direct queue that swap chain presents on, a few frames in (past the first,
@@ -25,10 +26,12 @@
 // methods are found through the vtables of a throwaway factory, device and swap chain.
 namespace {
     using Present_t                = HRESULT(STDMETHODCALLTYPE *)(IDXGISwapChain3 *, UINT, UINT);
+    using Present1_t               = HRESULT(STDMETHODCALLTYPE *)(IDXGISwapChain3 *, UINT, UINT, const DXGI_PRESENT_PARAMETERS *);
     using ExecuteCommandLists_t    = void(STDMETHODCALLTYPE *)(ID3D12CommandQueue *, UINT, ID3D12CommandList *const *);
     using CreateSwapChain_t        = HRESULT(STDMETHODCALLTYPE *)(IDXGIFactory *, IUnknown *, DXGI_SWAP_CHAIN_DESC *, IDXGISwapChain **);
     using CreateSwapChainForHwnd_t = HRESULT(STDMETHODCALLTYPE *)(IDXGIFactory2 *, IUnknown *, HWND, const DXGI_SWAP_CHAIN_DESC1 *, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *, IDXGIOutput *, IDXGISwapChain1 **);
     Present_t Present_original                               = nullptr;
+    Present1_t Present1_original                             = nullptr;
     ExecuteCommandLists_t ExecuteCommandLists_original       = nullptr;
     CreateSwapChain_t CreateSwapChain_original               = nullptr;
     CreateSwapChainForHwnd_t CreateSwapChainForHwnd_original = nullptr;
@@ -169,7 +172,30 @@ namespace {
         }
     }
 
-    HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain3 *swapChain, UINT syncInterval, UINT flags) {
+    // Each way the game presents, the first time it is seen: the swap chain, the method and the caller.
+    void TracePresentPath(IDXGISwapChain3 *swapChain, const char *method, void *caller) {
+        struct Path {
+            void *swapChain;
+            const char *method;
+            void *caller;
+        };
+        static Path seen[16];
+        static int count = 0;
+        for (int i = 0; i < count; ++i) {
+            if (seen[i].swapChain == swapChain && seen[i].method == method && seen[i].caller == caller) {
+                return;
+            }
+        }
+        if (count == 16) {
+            return;
+        }
+        seen[count++] = {swapChain, method, caller};
+        char from[128];
+        AvatarMP::Core::DescribeAddress(caller, from, sizeof(from));
+        AvatarMP::Core::Trace("%s on swap chain %p (vtable %p) from %s, frame %d", method, swapChain, *reinterpret_cast<void **>(swapChain), from, gFrames);
+    }
+
+    void OnPresent(IDXGISwapChain3 *swapChain) {
         DumpIfAsked();
         if (!AvatarMP::Core::gApplication && !gStartFailed && ++gFrames >= kStartFrame) {
             StartApplication(swapChain);
@@ -180,11 +206,22 @@ namespace {
             app->Update();
             app->Render();
         }
+    }
+
+    HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain3 *swapChain, UINT syncInterval, UINT flags) {
+        TracePresentPath(swapChain, "Present", _ReturnAddress());
+        OnPresent(swapChain);
         return Present_original(swapChain, syncInterval, flags);
     }
 
+    HRESULT STDMETHODCALLTYPE Present1(IDXGISwapChain3 *swapChain, UINT syncInterval, UINT flags, const DXGI_PRESENT_PARAMETERS *parameters) {
+        TracePresentPath(swapChain, "Present1", _ReturnAddress());
+        OnPresent(swapChain);
+        return Present1_original(swapChain, syncInterval, flags, parameters);
+    }
+
     // Reads the vtables of a device, queue and swap chain made on a hidden window.
-    bool FindTargets(void *&present, void *&executeCommandLists, void *&createSwapChain, void *&createSwapChainForHwnd) {
+    bool FindTargets(void *&present, void *&present1, void *&executeCommandLists, void *&createSwapChain, void *&createSwapChainForHwnd) {
         using AvatarMP::Core::Trace;
         Trace("probe: window");
         WNDCLASSEXW wc {sizeof(wc)};
@@ -214,6 +251,7 @@ namespace {
                 Trace("probe: swap chain");
                 if (SUCCEEDED(factory->CreateSwapChainForHwnd(queue, window, &swapDesc, nullptr, nullptr, &swap))) {
                     present                = (*reinterpret_cast<void ***>(swap))[8];
+                    present1               = (*reinterpret_cast<void ***>(swap))[22];
                     executeCommandLists    = (*reinterpret_cast<void ***>(queue))[10];
                     createSwapChain        = (*reinterpret_cast<void ***>(factory))[10];
                     createSwapChainForHwnd = (*reinterpret_cast<void ***>(factory))[15];
@@ -234,12 +272,13 @@ namespace {
 
 static InitFunction init(
     []() {
-        void *present = nullptr, *executeCommandLists = nullptr, *createSwapChain = nullptr, *createSwapChainForHwnd = nullptr;
-        if (!FindTargets(present, executeCommandLists, createSwapChain, createSwapChainForHwnd)) {
+        void *present = nullptr, *present1 = nullptr, *executeCommandLists = nullptr, *createSwapChain = nullptr, *createSwapChainForHwnd = nullptr;
+        if (!FindTargets(present, present1, executeCommandLists, createSwapChain, createSwapChainForHwnd)) {
             Framework::Logging::GetLogger("AvatarMP")->error("D3D12 probe failed: the client will not start");
             return;
         }
         MH_CreateHook(present, reinterpret_cast<LPVOID>(Present), reinterpret_cast<void **>(&Present_original));
+        MH_CreateHook(present1, reinterpret_cast<LPVOID>(Present1), reinterpret_cast<void **>(&Present1_original));
         MH_CreateHook(executeCommandLists, reinterpret_cast<LPVOID>(ExecuteCommandLists), reinterpret_cast<void **>(&ExecuteCommandLists_original));
         MH_CreateHook(createSwapChain, reinterpret_cast<LPVOID>(CreateSwapChain), reinterpret_cast<void **>(&CreateSwapChain_original));
         MH_CreateHook(createSwapChainForHwnd, reinterpret_cast<LPVOID>(CreateSwapChainForHwnd), reinterpret_cast<void **>(&CreateSwapChainForHwnd_original));

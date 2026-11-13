@@ -57,6 +57,15 @@ namespace AvatarMP::Core {
         fclose(file);
     }
 
+    void DescribeAddress(const void *address, char *out, size_t size) {
+        HMODULE module = nullptr;
+        char name[MAX_PATH] {"?"};
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(address), &module)) {
+            GetModuleBaseNameA(GetCurrentProcess(), module, name, sizeof(name));
+        }
+        snprintf(out, size, "%s+%llx", name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(module)));
+    }
+
     void InstallExceptionTrace() {
         AddVectoredExceptionHandler(1, TraceException);
     }
