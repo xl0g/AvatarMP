@@ -63,12 +63,17 @@ MafiaHub's CONTRIBUTING.md also requires written permission for a custom launche
 
 - **Reverse engineering** (`tools/re`). The client can dump the unpacked game image on its first frame, with `dump.flag` in its folder. There is a Ghidra headless import and decompile pair for the dump, and MafiaMP's Python PE helpers: strings, vtables, `.pdata`, callers, signatures.
 
-None of this has been run against the game yet.
+### First runs in the game (2026-11-14, GE-Proton, Ubisoft Connect in Heroic)
+
+- **Loading works.** The game loads `dinput8.dll`, and on its first `DirectInput8Create` the proxy loads the client. Loading it as the DLL attached kept the game from starting.
+- **Proton's C++ runtime is Wine's reimplementation.** Its `MSVCP140` crashed the client, so the game folder gets Microsoft's runtime, with DLL overrides for `afop.exe` (`scripts/deploy_game.sh --registry`).
+- **The game presents through Streamline** (`sl.interposer.dll`), from another thread than the one submitting its frames, on a single direct queue. The client starts on that queue and on the real swap chain (3440x1440, 3 buffers). It records the overlay on the back buffer (`D3D12Backend::Begin`, ImGui, `End`) just before `Present`. The overlay shows: the AvatarMP version in the corner.
+- **The dump works.** `dump.flag` produced `afop_dump.exe` (350 MB) on the first frame.
 
 ## Next steps
 
 1. Analyse `afop.exe` in Ghidra (`tools/re/ghidra_import.sh`) and find the game's main loop and its entity and player classes, from strings and vtables.
-2. Load the client through the proxy, and check that the D3D12 hooks fire and that ImGui draws over the game under Proton (vkd3d-proton).
+2. Done: the client loads and draws over the game. Still to do: the game's window messages to ImGui and the Framework input (a `WndProc` hook), and a connection to the server.
 3. Dump the unpacked executable (`dump.flag`, see [tools/re](../tools/re/README.md)) and import it into Ghidra with `tools/re/ghidra_import.sh`.
 4. Find the local player: its entity, position, rotation and the main update loop to drive the client from, instead of `Present`.
 5. Spawn a second Na'vi in the world: the entity or character spawn path, and a model.
