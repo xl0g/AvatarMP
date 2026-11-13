@@ -1,0 +1,14 @@
+set(AVATARMP_CLIENT_FILES
+    src/main.cpp
+    src/core/application.cpp
+    src/core/dump.cpp
+    src/core/hooks/swap_chain.cpp
+    ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
+)
+
+add_library(AvatarMPClient SHARED ${AVATARMP_CLIENT_FILES})
+target_include_directories(AvatarMPClient PRIVATE src)
+target_link_libraries(AvatarMPClient Framework::Client d3d12 dxgi)
+target_link_options(AvatarMPClient PRIVATE /SAFESEH:NO /MANIFEST:NO)
+# CEF, libnode and the helper executables next to the DLL
+fw_stage_runtime(AvatarMPClient CLIENT)

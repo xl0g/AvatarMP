@@ -1,0 +1,9 @@
+#define AVATARMP_GIT_VERSION_LONG "@AVATARMP_GIT_VERSION_LONG@"
+#define AVATARMP_GIT_VERSION "@AVATARMP_GIT_VERSION@"
+#define AVATARMP_VERSION "@AVATARMP_VERSION@"
+
+namespace AvatarMP::Version {
+    const char *git     = AVATARMP_GIT_VERSION;
+    const char *gitLong = AVATARMP_GIT_VERSION_LONG;
+    const char *rel     = AVATARMP_VERSION;
+}; // namespace AvatarMP::Version
