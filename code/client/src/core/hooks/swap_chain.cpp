@@ -17,6 +17,7 @@
 #include "shared/version.h"
 
 #include <atomic>
+#include <cstdint>
 #include <intrin.h>
 
 // Snowdrop renders with D3D12 only. The client starts the Framework on the game's own device, swap
@@ -46,6 +47,28 @@ namespace {
     bool gStartFailed = false;
     int gFrames       = 0;
 
+    // The hooked functions, to check that their hooks stay in place.
+    struct HookedTarget {
+        const char *name;
+        void *address;
+    };
+    HookedTarget gTargets[8];
+    int gTargetCount = 0;
+
+    // A protection or overlay that writes the original bytes back removes a hook without a word:
+    // put it back, and say so.
+    void CheckHooks() {
+        for (int i = 0; i < gTargetCount; ++i) {
+            const auto *code = static_cast<const uint8_t *>(gTargets[i].address);
+            if (code[0] != 0xE9) {
+                AvatarMP::Core::Trace("hook on %s was removed (first byte %02x): putting it back", gTargets[i].name, code[0]);
+                MH_DisableHook(gTargets[i].address);
+                const auto status = MH_EnableHook(gTargets[i].address);
+                AvatarMP::Core::Trace("hook on %s %s (first byte now %02x)", gTargets[i].name, status == MH_OK ? "restored" : "NOT restored", code[0]);
+            }
+        }
+    }
+
     // Submissions per direct queue, traced every few seconds: whether the game still renders, and where.
     void CountSubmission(ID3D12CommandQueue *queue) {
         struct Count {
@@ -69,6 +92,7 @@ namespace {
         }
         if (const ULONGLONG now = GetTickCount64(); now - lastReport >= 5000) {
             lastReport = now;
+            CheckHooks();
             for (int j = 0; j < queues; ++j) {
                 AvatarMP::Core::Trace("queue %p: %d submissions in 5 s", counts[j].queue, counts[j].submissions);
                 counts[j].submissions = 0;
@@ -325,6 +349,12 @@ static InitFunction init(
             Framework::Logging::GetLogger("AvatarMP")->error("D3D12 probe failed: the client will not start");
             return;
         }
+        gTargets[gTargetCount++] = {"Present", present};
+        gTargets[gTargetCount++] = {"Present1", present1};
+        if (getCurrentBackBufferIndex) {
+            gTargets[gTargetCount++] = {"GetCurrentBackBufferIndex", getCurrentBackBufferIndex};
+        }
+        gTargets[gTargetCount++] = {"ExecuteCommandLists", executeCommandLists};
         MH_CreateHook(present, reinterpret_cast<LPVOID>(Present), reinterpret_cast<void **>(&Present_original));
         MH_CreateHook(present1, reinterpret_cast<LPVOID>(Present1), reinterpret_cast<void **>(&Present1_original));
         if (getCurrentBackBufferIndex) {
