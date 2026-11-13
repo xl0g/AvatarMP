@@ -1,15 +1,20 @@
 #include <Windows.h>
 #include <Unknwn.h>
 
+#include <atomic>
+#include <cstdio>
 #include <string>
 
-// Stands in for the system dinput8.dll in the game folder. The game's own DirectInput8Create calls
-// go to the real one; on load, the AvatarMP client is loaded from the folder named by
-// avatarmp_path.txt beside this DLL (default: the AvatarMP folder beside it).
+// Stands in for the system dinput8.dll in the game folder; the game's DirectInput8Create calls go
+// to the real one. The AvatarMP client is loaded on the game's first such call, once the game is
+// set up, from the folder named by avatarmp_path.txt beside this DLL (default: the AvatarMP folder
+// beside it). With noclient.flag in that folder the client is not loaded. Every step is logged to
+// avatarmp_proxy.log beside this DLL.
 namespace {
     using DirectInput8Create_t = HRESULT(WINAPI *)(HINSTANCE, DWORD, REFIID, LPVOID *, IUnknown *);
     DirectInput8Create_t gRealCreate = nullptr;
     HMODULE gSelf                    = nullptr;
+    std::atomic_bool gClientRequested {false};
 
     std::wstring ModuleFolder(HMODULE module) {
         wchar_t path[MAX_PATH] {};
@@ -18,10 +23,34 @@ namespace {
         return folder.substr(0, folder.find_last_of(L"\\/"));
     }
 
+    void Log(const char *format, ...) {
+        static const std::wstring path = ModuleFolder(gSelf) + L"\\avatarmp_proxy.log";
+        FILE *file                     = nullptr;
+        if (_wfopen_s(&file, path.c_str(), L"a") != 0 || !file) {
+            return;
+        }
+        SYSTEMTIME now;
+        GetLocalTime(&now);
+        fprintf(file, "[%02d:%02d:%02d.%03d] [pid %lu tid %lu] ", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentProcessId(), GetCurrentThreadId());
+        va_list args;
+        va_start(args, format);
+        vfprintf(file, format, args);
+        va_end(args);
+        fputc('\n', file);
+        fclose(file);
+    }
+
+    std::string Narrow(const std::wstring &text) {
+        const int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        std::string out(length > 0 ? length - 1 : 0, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, out.data(), length, nullptr, nullptr);
+        return out;
+    }
+
     std::wstring ClientFolder() {
-        const auto here = ModuleFolder(gSelf);
+        const auto here     = ModuleFolder(gSelf);
         std::wstring folder = here + L"\\AvatarMP";
-        const HANDLE file = CreateFileW((here + L"\\avatarmp_path.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        const HANDLE file   = CreateFileW((here + L"\\avatarmp_path.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (file != INVALID_HANDLE_VALUE) {
             char buffer[MAX_PATH] {};
             DWORD read = 0;
@@ -39,19 +68,28 @@ namespace {
         return folder;
     }
 
-    DWORD WINAPI LoadClient(LPVOID) {
+    void LoadClient() {
         const auto folder = ClientFolder();
+        if (GetFileAttributesW((folder + L"\\noclient.flag").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            Log("noclient.flag found in %s: the client is not loaded", Narrow(folder).c_str());
+            return;
+        }
+        Log("loading %s\\AvatarMPClient.dll", Narrow(folder).c_str());
         SetDllDirectoryW(folder.c_str());
         const HMODULE client = LoadLibraryExW((folder + L"\\AvatarMPClient.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!client) {
-            MessageBoxW(nullptr, (L"Could not load AvatarMPClient.dll from\n" + folder).c_str(), L"AvatarMP", MB_ICONERROR);
-            return 1;
+            Log("LoadLibrary failed: error %lu", GetLastError());
+            return;
         }
         using InitClient_t = void (*)(const wchar_t *);
-        if (const auto init = reinterpret_cast<InitClient_t>(GetProcAddress(client, "InitClient"))) {
-            init(folder.c_str());
+        const auto init    = reinterpret_cast<InitClient_t>(GetProcAddress(client, "InitClient"));
+        if (!init) {
+            Log("InitClient not exported");
+            return;
         }
-        return 0;
+        Log("calling InitClient");
+        init(folder.c_str());
+        Log("InitClient returned");
     }
 } // namespace
 
@@ -62,6 +100,10 @@ extern "C" HRESULT WINAPI ProxyDirectInput8Create(HINSTANCE instance, DWORD vers
         if (const HMODULE real = LoadLibraryW((std::wstring(system) + L"\\dinput8.dll").c_str())) {
             gRealCreate = reinterpret_cast<DirectInput8Create_t>(GetProcAddress(real, "DirectInput8Create"));
         }
+        Log("DirectInput8Create: real dinput8 %s", gRealCreate ? "found" : "NOT found");
+    }
+    if (!gClientRequested.exchange(true)) {
+        LoadClient();
     }
     return gRealCreate ? gRealCreate(instance, version, riid, out, outer) : E_FAIL;
 }
@@ -70,10 +112,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         gSelf = instance;
         DisableThreadLibraryCalls(instance);
-        // Not from DllMain itself: loading the client takes the loader lock.
-        if (const HANDLE thread = CreateThread(nullptr, 0, LoadClient, nullptr, 0, nullptr)) {
-            CloseHandle(thread);
-        }
+        wchar_t exe[MAX_PATH] {};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        Log("attached to %s", Narrow(exe).c_str());
     }
     return TRUE;
 }
