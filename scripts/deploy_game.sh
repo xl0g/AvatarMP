@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Usage: scripts/deploy_game.sh [--registry]
+# Copies the built client into the game folder: dinput8.dll and the Microsoft C++ runtime beside
+# afop.exe, the rest of builds/build-prod-64/bin in AvatarMP/ beside it. --registry also sets the
+# prefix's DLL overrides for afop.exe (the C++ runtime and dinput8 native first, as Proton's
+# MSVCP140 is Wine's reimplementation); it needs the Proton build in AVATARMP_PROTON.
+#
+# AVATARMP_GAME_DIR   the folder holding afop.exe
+# AVATARMP_PREFIX     the Wine prefix the game runs in
+# AVATARMP_PROTON     the Proton folder (with files/bin/wine)
+# The Microsoft C++ runtime is taken from _external/redist (copied out of the MSVC builder image).
+set -euo pipefail
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+prefix=${AVATARMP_PREFIX:-$HOME/Games/Heroic/Prefixes/default/Title}
+game=${AVATARMP_GAME_DIR:-$prefix/drive_c/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/AFOP}
+proton=${AVATARMP_PROTON:-$HOME/.config/heroic/tools/proton/GE-Proton-latest}
+bin=$repo/builds/build-prod-64/bin
+runtime=(msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids vcruntime140 vcruntime140_1 concrt140)
+
+[[ -f "$game/afop.exe" ]] || { echo "afop.exe not found in $game" >&2; exit 1; }
+[[ -f "$bin/AvatarMPClient.dll" && -f "$bin/dinput8.dll" ]] || { echo "Build AvatarMPClient and AvatarMPProxy first" >&2; exit 1; }
+if [[ ! -f "$repo/_external/redist/msvcp140.dll" ]]; then
+    mkdir -p "$repo/_external/redist"
+    docker run --rm --user "$(id -u):$(id -g)" --mount "type=bind,src=$repo/_external/redist,dst=/out" --entrypoint /bin/bash \
+        "${FW_WINDOWS_IMAGE:-localhost/mafiahub-msvc-wine:vs2022}" -c 'cp /opt/msvc/VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT/*.dll /out/'
+fi
+
+mkdir -p "$game/AvatarMP"
+# CEF's software Vulkan would take the place of the one vkd3d-proton needs.
+rsync -a --exclude dinput8.dll --exclude 'vulkan-1.dll' --exclude 'vk_swiftshader*' "$bin/" "$game/AvatarMP/"
+cp "$bin/dinput8.dll" "$game/"
+for dll in "${runtime[@]}"; do
+    cp "$repo/_external/redist/$dll.dll" "$game/"
+done
+echo "Deployed to $game"
+
+if [[ ${1:-} == --registry ]]; then
+    key='HKCU\Software\Wine\AppDefaults\afop.exe\DllOverrides'
+    for dll in dinput8 "${runtime[@]}"; do
+        WINEPREFIX=$prefix "$proton/files/bin/wine" reg add "$key" /v "$dll" /d native,builtin /f >/dev/null 2>&1
+    done
+    echo "DLL overrides set for afop.exe"
+fi

@@ -26,8 +26,8 @@ The Windows builds expect `_external/msvc-wine` and a Framework checkout in `_ex
 ## Running
 
 1. Run the server: `./scripts/run_server.sh`.
-2. Copy `dinput8.dll` next to `afop.exe`, and put the contents of `builds/build-prod-64/bin` in an `AvatarMP` folder beside it, or write the folder's path in `avatarmp_path.txt` next to `dinput8.dll`.
-3. Start the game. The client log is written to `AvatarMP/logs`.
+2. Run `./scripts/deploy_game.sh --registry` (the first time; later builds need no `--registry`). It puts `dinput8.dll` and the Microsoft C++ runtime beside `afop.exe` and the client in `AvatarMP/` beside it. It also makes the prefix load them for `afop.exe` rather than Wine's own: Proton's MSVCP140 is Wine's reimplementation, which crashes the client.
+3. Start the game. `avatarmp_proxy.log` beside `afop.exe` and `AvatarMP/trace.log` record the client's startup; the client log is written to `AvatarMP/logs`.
 
 ## Licence
 
