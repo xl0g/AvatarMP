@@ -1,6 +1,7 @@
 #include "core/server.h"
 
 #include "shared/constants.h"
+#include "shared/entities/register_entities.h"
 #include "shared/version.h"
 
 #include <logging/logger.h>
@@ -24,6 +25,8 @@ int main(int argc, char **argv) {
 
     opts.argc = argc;
     opts.argv = argv;
+
+    AvatarMP::Shared::Entities::RegisterEntities();
 
     AvatarMP::Server server;
     if (const auto result = server.Init(opts); !result) {

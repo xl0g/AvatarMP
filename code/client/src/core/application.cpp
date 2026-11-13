@@ -2,6 +2,7 @@
 
 #include "trace.h"
 
+#include "shared/entities/register_entities.h"
 #include "shared/version.h"
 
 #include <external/imgui/widgets/corner_text.h>
@@ -32,6 +33,7 @@ namespace AvatarMP::Core {
     } // namespace
 
     void Application::PostInit() {
+        Shared::Entities::RegisterEntities();
         Framework::Logging::GetLogger("AvatarMP")->info("Client initialized");
     }
 
