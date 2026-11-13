@@ -26,11 +26,12 @@ if [[ ! -f "$repo/_external/redist/msvcp140.dll" ]]; then
 fi
 
 mkdir -p "$game/AvatarMP"
+# rsync replaces files instead of writing into them, so a game still running keeps its copies.
 # CEF's software Vulkan would take the place of the one vkd3d-proton needs.
-rsync -a --exclude dinput8.dll --exclude 'vulkan-1.dll' --exclude 'vk_swiftshader*' "$bin/" "$game/AvatarMP/"
-cp "$bin/dinput8.dll" "$game/"
+rsync -a --exclude dinput8.dll --exclude afop_dump.exe --exclude '*.flag' --exclude logs --exclude trace.log --exclude 'vulkan-1.dll' --exclude 'vk_swiftshader*' "$bin/" "$game/AvatarMP/"
+rsync -a "$bin/dinput8.dll" "$game/"
 for dll in "${runtime[@]}"; do
-    cp "$repo/_external/redist/$dll.dll" "$game/"
+    rsync -a "$repo/_external/redist/$dll.dll" "$game/"
 done
 echo "Deployed to $game"
 
