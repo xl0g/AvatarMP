@@ -1,5 +1,6 @@
 #include <Windows.h>
 #include <Unknwn.h>
+#include <psapi.h>
 
 #include <atomic>
 #include <cstdio>
@@ -9,7 +10,8 @@
 // to the real one. The AvatarMP client is loaded on the game's first such call, once the game is
 // set up, from the folder named by avatarmp_path.txt beside this DLL (default: the AvatarMP folder
 // beside it). With noclient.flag in that folder the client is not loaded. Every step is logged to
-// avatarmp_proxy.log beside this DLL.
+// avatarmp_proxy.log beside this DLL, along with the first exceptions once the client loads;
+// noinit.flag loads the client without starting it.
 namespace {
     using DirectInput8Create_t = HRESULT(WINAPI *)(HINSTANCE, DWORD, REFIID, LPVOID *, IUnknown *);
     DirectInput8Create_t gRealCreate = nullptr;
@@ -68,12 +70,46 @@ namespace {
         return folder;
     }
 
+    std::atomic_int gExceptionsLogged {0};
+
+    // The first exceptions raised in the process once the client starts loading, with their module.
+    LONG CALLBACK LogException(EXCEPTION_POINTERS *info) {
+        const auto code = info->ExceptionRecord->ExceptionCode;
+        if (code == 0x406D1388 || code == DBG_PRINTEXCEPTION_C || code == 0x4001000A || gExceptionsLogged.fetch_add(1) >= 64) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        auto *address  = info->ExceptionRecord->ExceptionAddress;
+        HMODULE module = nullptr;
+        char name[MAX_PATH] {"?"};
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(address), &module)) {
+            GetModuleBaseNameA(GetCurrentProcess(), module, name, sizeof(name));
+        }
+        const auto &record = *info->ExceptionRecord;
+        Log("exception %08lx at %p (%s+%llx) info %llx %llx", code, address, name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(module)),
+            record.NumberParameters > 0 ? static_cast<unsigned long long>(record.ExceptionInformation[0]) : 0ull, record.NumberParameters > 1 ? static_cast<unsigned long long>(record.ExceptionInformation[1]) : 0ull);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    using InitClient_t = void (*)(const wchar_t *);
+
+    // No C++ objects here: __try cannot unwind them.
+    DWORD CallInitClient(InitClient_t init, const wchar_t *folder) {
+        __try {
+            init(folder);
+            return 0;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return GetExceptionCode();
+        }
+    }
+
     void LoadClient() {
         const auto folder = ClientFolder();
         if (GetFileAttributesW((folder + L"\\noclient.flag").c_str()) != INVALID_FILE_ATTRIBUTES) {
             Log("noclient.flag found in %s: the client is not loaded", Narrow(folder).c_str());
             return;
         }
+        AddVectoredExceptionHandler(1, LogException);
         Log("loading %s\\AvatarMPClient.dll", Narrow(folder).c_str());
         SetDllDirectoryW(folder.c_str());
         const HMODULE client = LoadLibraryExW((folder + L"\\AvatarMPClient.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -81,14 +117,20 @@ namespace {
             Log("LoadLibrary failed: error %lu", GetLastError());
             return;
         }
-        using InitClient_t = void (*)(const wchar_t *);
-        const auto init    = reinterpret_cast<InitClient_t>(GetProcAddress(client, "InitClient"));
+        const auto init = reinterpret_cast<InitClient_t>(GetProcAddress(client, "InitClient"));
         if (!init) {
             Log("InitClient not exported");
             return;
         }
+        if (GetFileAttributesW((folder + L"\\noinit.flag").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            Log("noinit.flag found: InitClient is not called");
+            return;
+        }
         Log("calling InitClient");
-        init(folder.c_str());
+        if (const DWORD failure = CallInitClient(init, folder.c_str())) {
+            Log("InitClient raised exception %08lx", failure);
+            return;
+        }
         Log("InitClient returned");
     }
 } // namespace
