@@ -41,7 +41,9 @@ namespace {
 
     constexpr int kStartFrame = 120;
 
-    thread_local ID3D12CommandQueue *tLastDirectQueue = nullptr;
+    // The last direct queue anything was submitted to. The game presents from another thread (through
+    // Streamline) than the one submitting its frames.
+    std::atomic<ID3D12CommandQueue *> gLastDirectQueue {nullptr};
     std::atomic<IUnknown *> gCreatedSwapChain {nullptr};
     std::atomic<ID3D12CommandQueue *> gCreatedSwapChainQueue {nullptr};
     bool gStartFailed = false;
@@ -103,7 +105,7 @@ namespace {
 
     void STDMETHODCALLTYPE ExecuteCommandLists(ID3D12CommandQueue *queue, UINT count, ID3D12CommandList *const *lists) {
         if (queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-            tLastDirectQueue = queue;
+            gLastDirectQueue = queue;
             CountSubmission(queue);
         }
         ExecuteCommandLists_original(queue, count, lists);
@@ -147,17 +149,26 @@ namespace {
             return gCreatedSwapChainQueue.load();
         }
         source = "last submission";
-        return tLastDirectQueue;
+        return gLastDirectQueue.load();
     }
 
     void StartApplication(IDXGISwapChain3 *swapChain) {
         const char *source = nullptr;
         auto *queue        = PresentQueue(swapChain, source);
+        static bool reported = false;
         if (!queue) {
+            if (!reported) {
+                AvatarMP::Core::Trace("cannot start yet: no direct queue seen");
+                reported = true;
+            }
             return;
         }
         ID3D12Device *device = nullptr;
         if (FAILED(swapChain->GetDevice(IID_PPV_ARGS(&device)))) {
+            if (!reported) {
+                AvatarMP::Core::Trace("cannot start: the swap chain gives no D3D12 device");
+                reported = true;
+            }
             return;
         }
         DXGI_SWAP_CHAIN_DESC desc {};
