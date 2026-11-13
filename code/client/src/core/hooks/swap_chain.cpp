@@ -9,6 +9,7 @@
 
 #include "core/application.h"
 #include "core/dump.h"
+#include "core/trace.h"
 
 #include "shared/constants.h"
 #include "shared/version.h"
@@ -69,6 +70,7 @@ namespace {
         opts.rpcIdentifierSalt = AVATARMP_RPC_IDENTIFIER_SALT;
 #endif
 
+        AvatarMP::Core::Trace("starting the Framework client (window %p, queue %p)", desc.OutputWindow, queue);
         AvatarMP::Core::gApplication = std::make_unique<AvatarMP::Core::Application>();
         if (const auto result = AvatarMP::Core::gApplication->Init(opts); !result) {
             Framework::Logging::GetLogger("AvatarMP")->error("Failed to initialize the client: {}", result.GetError().message);
@@ -76,6 +78,7 @@ namespace {
             gStartFailed = true;
         }
         device->Release();
+        AvatarMP::Core::Trace("Framework client %s", gStartFailed ? "FAILED" : "started");
     }
 
     // With dump.flag in the client folder, the game image is dumped once its code is unpacked: by
@@ -107,6 +110,8 @@ namespace {
 
     // Reads the vtables of a device, queue and swap chain made on a hidden window.
     bool FindTargets(void *&present, void *&executeCommandLists) {
+        using AvatarMP::Core::Trace;
+        Trace("probe: window");
         WNDCLASSEXW wc {sizeof(wc)};
         wc.lpfnWndProc   = DefWindowProcW;
         wc.hInstance     = GetModuleHandleW(nullptr);
@@ -119,7 +124,9 @@ namespace {
         ID3D12Device *device      = nullptr;
         ID3D12CommandQueue *queue = nullptr;
         IDXGISwapChain1 *swap     = nullptr;
+        Trace("probe: factory and device");
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
+            Trace("probe: queue");
             D3D12_COMMAND_QUEUE_DESC queueDesc {};
             queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
             if (SUCCEEDED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue)))) {
@@ -129,6 +136,7 @@ namespace {
                 swapDesc.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
                 swapDesc.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_DISCARD;
                 swapDesc.SampleDesc.Count = 1;
+                Trace("probe: swap chain");
                 if (SUCCEEDED(factory->CreateSwapChainForHwnd(queue, window, &swapDesc, nullptr, nullptr, &swap))) {
                     present             = (*reinterpret_cast<void ***>(swap))[8];
                     executeCommandLists = (*reinterpret_cast<void ***>(queue))[10];
@@ -142,6 +150,7 @@ namespace {
         if (factory) factory->Release();
         DestroyWindow(window);
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        Trace("probe: %s, Present %p, ExecuteCommandLists %p", found ? "done" : "FAILED", present, executeCommandLists);
         return found;
     }
 } // namespace
