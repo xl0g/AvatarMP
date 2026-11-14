@@ -177,19 +177,22 @@ namespace AvatarMP::Core {
         if (!down && key != ImGuiKey_None) {
             ImGui::GetIO().AddKeyEvent(key, false);
         }
-        // Test: F9 spawns an NPC 3 m from the player, F10 removes it (docs/re/spawn.md).
-        if (down && vk == VK_F9 && !OverlayHasInput()) {
-            Game::LocalPlayerState player;
-            if (Game::ReadLocalPlayer(player)) {
-                const float position[3] {player.position[0] + 3.0f, player.position[1], player.position[2]};
-                Game::RequestTestSpawn(position, player.heading);
-                Trace("test spawn requested");
-            }
-            return;
-        }
+        // Test: F10 spawns an NPC 3 m from the player, and removes it the next time
+        // (docs/re/spawn.md). F9 does not reach the client on this setup.
         if (down && vk == VK_F10 && !OverlayHasInput()) {
-            Game::RequestTestDespawn();
-            Trace("test despawn requested");
+            if (_testNpcOut) {
+                Game::RequestTestDespawn();
+                Trace("test despawn requested");
+            }
+            else {
+                Game::LocalPlayerState player;
+                if (Game::ReadLocalPlayer(player)) {
+                    const float position[3] {player.position[0] + 3.0f, player.position[1], player.position[2]};
+                    Game::RequestTestSpawn(position, player.heading);
+                    Trace("test spawn requested");
+                }
+            }
+            _testNpcOut = !_testNpcOut;
             return;
         }
         if (down && vk == VK_F8) {

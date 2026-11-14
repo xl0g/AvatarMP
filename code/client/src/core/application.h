@@ -61,6 +61,7 @@ namespace AvatarMP::Core {
         std::string _status;
         int _charactersTraced = 0;
         int _keyEdgesTraced   = 0;
+        bool _testNpcOut      = false;
         HWND _window = nullptr;
         bool _keysDown[256] {};
         ULONGLONG _keyRepeatAt[256] {};

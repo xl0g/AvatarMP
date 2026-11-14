@@ -136,6 +136,7 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kEntityPosition    = 0x94;
 
         std::mutex gRequestMutex;
+        std::atomic_bool gRequestPending {false};
         bool gSpawnRequested   = false;
         bool gDespawnRequested = false;
         float gSpawnPosition[3] {};
@@ -195,6 +196,11 @@ namespace AvatarMP::Game {
         }
 
         void ProcessTestRequests() {
+            // Nothing asked and nothing out: the server tick goes on untouched.
+            if (!gRequestPending.load(std::memory_order_relaxed) && !gSpawnedRecord) {
+                return;
+            }
+            gRequestPending = false;
             bool spawn = false, despawn = false;
             float position[3] {};
             float heading = 0.0f;
@@ -236,7 +242,7 @@ namespace AvatarMP::Game {
                 }
             }
             // Where the spawned agent is, a few times after the spawn.
-            if (gSpawnedRecord && gSpawnedAt) {
+            if (gSpawnedRecord && gSpawnedAt && GetTickCount64() - gSpawnedAt < 6000) {
                 const ULONGLONG age = GetTickCount64() - gSpawnedAt;
                 static ULONGLONG lastAge = 0;
                 if (age < 6000 && age / 1000 != lastAge / 1000) {
@@ -332,11 +338,13 @@ namespace AvatarMP::Game {
         std::memcpy(gSpawnPosition, position, sizeof(gSpawnPosition));
         gSpawnHeading   = heading;
         gSpawnRequested = true;
+        gRequestPending = true;
     }
 
     void RequestTestDespawn() {
         std::lock_guard lock(gRequestMutex);
         gDespawnRequested = true;
+        gRequestPending   = true;
     }
 
     bool ReadAgentConfigName(uintptr_t agent, char *name, size_t size) {
