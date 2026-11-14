@@ -34,10 +34,10 @@ namespace AvatarMP::Core {
         void FlushInput();
 
       private:
-        // A key from either path; true when the overlay takes it.
-        bool OnKey(HWND window, UINT vk, UINT scanCode, bool down, bool repeat);
+        void PollKeyboard();
+        // A key going down (or repeating) or up, from PollKeyboard.
+        void OnKey(int vk, bool down);
         void QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
-        void QueueImGuiCharacter(wchar_t character);
         void DrawConnectWindow();
         void Connect();
         // Whether the overlay currently owns the keyboard and mouse.
@@ -51,10 +51,9 @@ namespace AvatarMP::Core {
         char _nickname[64]         = "Player";
         std::string _status;
         int _charactersTraced = 0;
-        // How keys reach the window: key messages, or raw input only.
-        bool _legacyKeys    = false;
-        bool _rawKeys       = false;
-        bool _keysDown[256] = {};
+        HWND _window = nullptr;
+        bool _keysDown[256] {};
+        ULONGLONG _keyRepeatAt[256] {};
 
         // Window events for ImGui, from the window's thread to the rendering one.
         struct PendingEvent {
@@ -62,11 +61,9 @@ namespace AvatarMP::Core {
             UINT message;
             WPARAM wParam;
             LPARAM lParam;
-            wchar_t character; // nonzero: a character to type
         };
         std::mutex _pendingMutex;
         std::vector<PendingEvent> _pending;
-        std::atomic_bool _openChatRequested {false};
     };
 
     extern std::unique_ptr<Application> gApplication;

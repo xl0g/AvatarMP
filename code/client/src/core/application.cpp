@@ -45,22 +45,18 @@ namespace AvatarMP::Core {
             return;
         }
         _input->SetWindow(window);
+        _window = window;
         gGameWindowProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(WindowProc)));
         Trace("window %p attached (game window procedure %p)", window, gGameWindowProc);
     }
 
     bool Application::OverlayHasInput() const {
-        return _connectWindowVisible || _openChatRequested || GetChatBox().IsInputActive();
+        return _connectWindowVisible || GetChatBox().IsInputActive();
     }
 
     void Application::QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
         std::lock_guard lock(_pendingMutex);
-        _pending.push_back({window, message, wParam, lParam, 0});
-    }
-
-    void Application::QueueImGuiCharacter(wchar_t character) {
-        std::lock_guard lock(_pendingMutex);
-        _pending.push_back({nullptr, 0, 0, 0, character});
+        _pending.push_back({window, message, wParam, lParam});
     }
 
     void Application::FlushInput() {
@@ -69,112 +65,150 @@ namespace AvatarMP::Core {
             std::lock_guard lock(_pendingMutex);
             pending.swap(_pending);
         }
-        if (_openChatRequested.exchange(false)) {
-            GetChatBox().OpenInput();
-        }
         for (const auto &event : pending) {
-            if (event.character) {
-                ImGui::GetIO().AddInputCharacterUTF16(event.character);
-            }
-            else {
-                GetImGUI()->ProcessEvent(event.window, event.message, event.wParam, event.lParam);
-            }
+            GetImGUI()->ProcessEvent(event.window, event.message, event.wParam, event.lParam);
         }
+        PollKeyboard();
         // ImGui draws its own cursor while the overlay has the mouse: the game hides the system one.
         ImGui::GetIO().MouseDrawCursor = OverlayHasInput();
     }
 
-    bool Application::OnKey(HWND window, UINT vk, UINT scanCode, bool down, bool repeat) {
+    namespace {
+        ImGuiKey ToImGuiKey(int vk) {
+            if (vk >= 'A' && vk <= 'Z') {
+                return static_cast<ImGuiKey>(ImGuiKey_A + (vk - 'A'));
+            }
+            switch (vk) {
+            case VK_BACK: return ImGuiKey_Backspace;
+            case VK_RETURN: return ImGuiKey_Enter;
+            case VK_ESCAPE: return ImGuiKey_Escape;
+            case VK_TAB: return ImGuiKey_Tab;
+            case VK_LEFT: return ImGuiKey_LeftArrow;
+            case VK_RIGHT: return ImGuiKey_RightArrow;
+            case VK_UP: return ImGuiKey_UpArrow;
+            case VK_DOWN: return ImGuiKey_DownArrow;
+            case VK_HOME: return ImGuiKey_Home;
+            case VK_END: return ImGuiKey_End;
+            case VK_DELETE: return ImGuiKey_Delete;
+            case VK_PRIOR: return ImGuiKey_PageUp;
+            case VK_NEXT: return ImGuiKey_PageDown;
+            default: return ImGuiKey_None;
+            }
+        }
+
+        bool IsModifier(int vk) {
+            switch (vk) {
+            case VK_SHIFT:
+            case VK_LSHIFT:
+            case VK_RSHIFT:
+            case VK_CONTROL:
+            case VK_LCONTROL:
+            case VK_RCONTROL:
+            case VK_MENU:
+            case VK_LMENU:
+            case VK_RMENU:
+            case VK_LWIN:
+            case VK_RWIN:
+            case VK_CAPITAL: return true;
+            default: return false;
+            }
+        }
+
+        bool IsDown(int vk) {
+            return (GetAsyncKeyState(vk) & 0x8000) != 0;
+        }
+    } // namespace
+
+    void Application::PollKeyboard() {
+        // The game reads the keyboard without most key messages reaching its window, so the overlay
+        // reads the key state itself, once a frame, while the game window has the focus.
+        if (!_window || GetForegroundWindow() != _window) {
+            static bool reported = false;
+            if (OverlayHasInput() && !reported) {
+                reported = true;
+                Trace("keyboard: not read, the foreground window is %p, not the game's %p", GetForegroundWindow(), _window);
+            }
+            std::fill(std::begin(_keysDown), std::end(_keysDown), false);
+            return;
+        }
+        auto &io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Ctrl, IsDown(VK_CONTROL));
+        io.AddKeyEvent(ImGuiMod_Shift, IsDown(VK_SHIFT));
+        io.AddKeyEvent(ImGuiMod_Alt, IsDown(VK_MENU));
+
+        const ULONGLONG now = GetTickCount64();
+        for (int vk = 0x08; vk < 0xFF; ++vk) {
+            if (IsModifier(vk)) {
+                continue;
+            }
+            const bool down = IsDown(vk);
+            const bool was  = _keysDown[vk];
+            _keysDown[vk]   = down;
+            if (down && !was) {
+                _keyRepeatAt[vk] = now + 400;
+                OnKey(vk, true);
+            }
+            else if (down && now >= _keyRepeatAt[vk]) {
+                _keyRepeatAt[vk] = now + 40;
+                OnKey(vk, true);
+            }
+            else if (!down && was) {
+                OnKey(vk, false);
+            }
+        }
+    }
+
+    void Application::OnKey(int vk, bool down) {
         // F8 shows or hides the connection window; T or Enter starts a chat line once in a session.
-        if (down && !repeat) {
-            if (vk == VK_F8) {
-                _connectWindowVisible = !_connectWindowVisible;
-                return true;
-            }
-            auto &chat = GetChatBox();
-            if (!OverlayHasInput() && chat.IsSessionActive() && (vk == 'T' || vk == VK_RETURN)) {
-                _openChatRequested = true;
-                return true;
-            }
+        auto &chat = GetChatBox();
+        if (down && vk == VK_F8) {
+            _connectWindowVisible = !_connectWindowVisible;
+            return;
+        }
+        if (down && !OverlayHasInput() && chat.IsSessionActive() && (vk == 'T' || vk == VK_RETURN)) {
+            chat.OpenInput();
+            return;
         }
         if (!OverlayHasInput()) {
-            return false;
+            return;
         }
 
-        const LPARAM flags = 1 | (static_cast<LPARAM>(scanCode & 0xFF) << 16) | (repeat ? (1L << 30) : 0) | (down ? 0 : (3L << 30));
-        QueueImGuiMessage(window, down ? WM_KEYDOWN : WM_KEYUP, vk, flags);
-
-        // The game translates only some of its keys into WM_CHAR, so the overlay turns every key
-        // into text itself, from the modifier keys as they are now (raw input leaves the thread's
-        // keyboard state behind), and leaves the game's WM_CHAR out.
-        if (down) {
-            BYTE keyboard[256] {};
-            for (const int key : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) {
-                keyboard[key] = (GetAsyncKeyState(key) & 0x8000) ? 0x80 : 0;
-            }
-            keyboard[VK_CAPITAL] = (GetKeyState(VK_CAPITAL) & 1) ? 1 : 0;
-            keyboard[vk]         = 0x80;
-            wchar_t text[8] {};
-            const int count = ToUnicode(vk, scanCode, keyboard, text, 8, 0);
-            for (int i = 0; i < count; ++i) {
-                if (text[i] >= 0x20) {
-                    QueueImGuiCharacter(text[i]);
-                    if (_charactersTraced < 20) {
-                        ++_charactersTraced;
-                        Trace("typed U+%04X (key %02X, chat %s)", text[i], vk, GetChatBox().IsInputActive() ? "open" : "closed");
-                    }
+        auto &io = ImGui::GetIO();
+        if (const ImGuiKey key = ToImGuiKey(vk); key != ImGuiKey_None) {
+            io.AddKeyEvent(key, down);
+        }
+        if (!down || IsDown(VK_CONTROL) && !IsDown(VK_MENU)) {
+            return;
+        }
+        // The text the key types with the modifiers held now (AltGr is Ctrl+Alt).
+        BYTE keyboard[256] {};
+        for (const int modifier : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) {
+            keyboard[modifier] = IsDown(modifier) ? 0x80 : 0;
+        }
+        keyboard[VK_CAPITAL] = (GetKeyState(VK_CAPITAL) & 1) ? 1 : 0;
+        keyboard[vk]         = 0x80;
+        wchar_t text[8] {};
+        const int count = ToUnicode(static_cast<UINT>(vk), MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC), keyboard, text, 8, 0);
+        for (int i = 0; i < count; ++i) {
+            if (text[i] >= 0x20) {
+                io.AddInputCharacterUTF16(text[i]);
+                if (_charactersTraced < 20) {
+                    ++_charactersTraced;
+                    Trace("typed U+%04X (key %02X, chat %s)", text[i], vk, chat.IsInputActive() ? "open" : "closed");
                 }
             }
         }
-        return true;
     }
 
     bool Application::OnWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
-        // This runs on the window's thread and ImGui renders on the presenting one: what ImGui must
-        // see is queued for FlushInput.
+        // This runs on the window's thread and ImGui renders on the presenting one: the mouse
+        // messages ImGui must see are queued for FlushInput. The keyboard is polled there instead.
         _input->ProcessEvent(window, message, wParam, lParam);
-
-        switch (message) {
-        case WM_KEYDOWN:
-        case WM_SYSKEYDOWN:
-        case WM_KEYUP:
-        case WM_SYSKEYUP: {
-            if (!_legacyKeys) {
-                _legacyKeys = true;
-                Trace("keyboard: window key messages");
-            }
-            const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-            return OnKey(window, static_cast<UINT>(wParam), (lParam >> 16) & 0xFF, down, down && (lParam & (1L << 30)));
+        const bool overlay  = OverlayHasInput();
+        const bool keyboard = (message >= WM_KEYFIRST && message <= WM_KEYLAST) || message == WM_INPUT;
+        if (!keyboard) {
+            QueueImGuiMessage(window, message, wParam, lParam);
         }
-        case WM_CHAR:
-        case WM_SYSCHAR:
-        case WM_DEADCHAR:
-            // Typed from the key messages already (OnKey).
-            return OverlayHasInput();
-        case WM_INPUT: {
-            // The game reads the keyboard as raw input, which can leave no key message at all.
-            RAWINPUT input {};
-            UINT size = sizeof(input);
-            if (!_legacyKeys && GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) && input.header.dwType == RIM_TYPEKEYBOARD) {
-                if (!_rawKeys) {
-                    _rawKeys = true;
-                    Trace("keyboard: raw input only");
-                }
-                const auto &key = input.data.keyboard;
-                if (key.VKey != 0 && key.VKey != 0xFF) {
-                    const bool down   = !(key.Flags & RI_KEY_BREAK);
-                    const bool repeat = down && _keysDown[key.VKey & 0xFF];
-                    _keysDown[key.VKey & 0xFF] = down;
-                    if (OnKey(window, key.VKey, key.MakeCode, down, repeat)) {
-                        return true;
-                    }
-                }
-            }
-        } break;
-        }
-
-        const bool overlay = OverlayHasInput();
-        QueueImGuiMessage(window, message, wParam, lParam);
         return overlay && IsInputMessage(message);
     }
 
