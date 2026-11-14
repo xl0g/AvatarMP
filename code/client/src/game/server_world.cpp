@@ -298,6 +298,8 @@ namespace AvatarMP::Game {
             uintptr_t action = 0;
             uintptr_t target = 0;
             ULONGLONG reportedAt = 0;
+            float lastWhere[3] {};
+            ULONGLONG lastWhereAt = 0;
         };
 
         // --- Locomotion orders (docs/re/locomotion.md) ---
@@ -477,6 +479,9 @@ namespace AvatarMP::Game {
                 const float noFacing[3] {0.0f, 0.0f, 0.0f};
                 auto *made = static_cast<uint8_t *>(gMoveTargetCtor(gOperatorNew(0x60), navPos, noFacing));
                 SetTargetSpeed(made, speed);
+                // Lets an explicit speed past the motion pattern's walking cap (what the game's own
+                // move orders set for speeds over 0.5).
+                request[0x23A9] = speed > 0.5f ? 1 : 0;
                 auto **holder = static_cast<void **>(gOperatorNew(0x18));
                 holder[0]     = reinterpret_cast<void *>(gBase + kTargetHolderVtableRva);
                 *reinterpret_cast<int32_t *>(&holder[1]) = 1;
@@ -504,6 +509,12 @@ namespace AvatarMP::Game {
             __try {
                 std::memcpy(reinterpret_cast<void *>(target + kTargetNavPos), navPos, sizeof(NavPos));
                 SetTargetSpeed(reinterpret_cast<uint8_t *>(target), speed);
+                // The action resubmits its own copies of the request: they get the uncapped flag too.
+                const auto *requests = *reinterpret_cast<uint8_t *const *>(action + 0x58);
+                const uint32_t count = *reinterpret_cast<const uint32_t *>(action + 0x60);
+                for (uint32_t i = 0; requests && i < count && i < 4; ++i) {
+                    const_cast<uint8_t *>(requests)[i * kMoveRequestSize + 0x23A9] = speed > 0.5f ? 1 : 0;
+                }
                 *reinterpret_cast<uint8_t *>(action + kActionResubmit) = 1;
                 return true;
             }
@@ -622,9 +633,13 @@ namespace AvatarMP::Game {
                 const ProjectionProbe goal = ProbeNav(agent, pose.position);
                 const float above[3] {pose.position[0], pose.position[1] + 1.0f, pose.position[2]};
                 const ProjectionProbe high = ProbeNav(agent, above);
-                Core::Trace("puppet %llu: at %.1f %.1f %.1f, pose %.1f %.1f %.1f (%.1f m apart); project self %d/%08x, pose %d/%08x, pose+1m %d/%08x->%.1f; action %p",
-                    static_cast<unsigned long long>(puppet.playerId), where[0], where[1], where[2], pose.position[0], pose.position[1], pose.position[2], Horizontal(where, pose.position), self.result, self.navA, goal.result,
-                    goal.navA, high.result, high.navA, high.snapped, reinterpret_cast<void *>(puppet.action));
+                const float moved = puppet.lastWhereAt ? Horizontal(where, puppet.lastWhere) / (static_cast<float>(now - puppet.lastWhereAt) / 1000.0f) : 0.0f;
+                std::memcpy(puppet.lastWhere, where, sizeof(puppet.lastWhere));
+                puppet.lastWhereAt = now;
+                Core::Trace("puppet %llu: at %.1f %.1f %.1f, pose %.1f %.1f %.1f (%.1f m apart); player %.1f m/s, character %.1f m/s; project self %d, pose %d; action %p",
+                    static_cast<unsigned long long>(puppet.playerId), where[0], where[1], where[2], pose.position[0], pose.position[1], pose.position[2], Horizontal(where, pose.position), puppet.speed, moved, self.result,
+                    goal.result, reinterpret_cast<void *>(puppet.action));
+                (void)high;
             }
             if (!located || !HasLocomotion() || Horizontal(where, pose.position) > 15.0f) {
                 CallTeleport(agent, pose.position, pose.heading);
@@ -640,7 +655,13 @@ namespace AvatarMP::Game {
             const bool moved   = !puppet.hasOrder || Horizontal(pose.position, puppet.ordered) > 0.3f;
             const bool refresh = Horizontal(where, pose.position) > 1.0f && now - puppet.orderedAt > 1000;
             if (moved || refresh) {
-                const float speed = puppet.speed > 0.2f ? std::clamp(puppet.speed, 1.2f, 7.0f) : 0.0f;
+                // The player's own speed, plus enough to make up the distance the character is behind.
+                const float behind = Horizontal(where, pose.position);
+                float speed        = puppet.speed > 0.2f ? puppet.speed : 0.0f;
+                if (behind > 1.5f) {
+                    speed = std::max(speed, 1.5f) + 0.6f * (behind - 1.5f);
+                }
+                speed = speed > 0.0f ? std::clamp(speed, 1.2f, 9.0f) : 0.0f;
                 NavPos navPos {};
                 const char *what = "";
                 if (!ProjectNav(agent, pose.position, &navPos)) {
