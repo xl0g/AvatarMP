@@ -5,6 +5,8 @@
 #include <input/window_input.h>
 #include <integrations/client/instance.h>
 
+#include <glm/vec3.hpp>
+
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -46,6 +48,14 @@ namespace AvatarMP::Core {
         // Sends the character's pose on our avatar and lists the other players.
         void SyncPlayers();
         std::vector<std::string> _remotePlayers;
+
+        // Names over the other players' characters.
+        struct Nametag {
+            std::string name;
+            glm::vec3 position;
+        };
+        std::vector<Nametag> _nametags;
+        void DrawNametags();
 
         void DrawConnectWindow();
         void Connect();

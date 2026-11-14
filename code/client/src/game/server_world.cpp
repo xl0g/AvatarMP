@@ -340,7 +340,9 @@ namespace AvatarMP::Game {
         }
 
         // One move order to a position at a speed (<= 0: the NPC's own), the way the game's follow
-        // behaviour retargets. Returns the request id, 0 when it failed.
+        // behaviour retargets: the position is first projected on the nav-mesh, which the position
+        // target needs to count as valid (docs/re/locomotion.md section 9). Returns the request id,
+        // -2 when the position is off the nav-mesh, 0 when the call faulted.
         alignas(16) uint8_t gMoveRequestBuffer[kMoveRequestSize]; // server thread only
         int CallMoveTo(uintptr_t agent, const float *position, float speed) {
             __try {
@@ -348,18 +350,29 @@ namespace AvatarMP::Game {
                 if (!movement) {
                     return 0;
                 }
-                uint8_t *request = gMoveRequestBuffer;
-                gMoveRequestCtor(request, 0);
+                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+                if (!npc) {
+                    return 0;
+                }
                 struct {
                     float x, y, z;
                     uint32_t navA, navB;
-                } navPos {position[0], position[1], position[2], 0xFFFFFFFFu, 0xFFFFFFFFu};
+                } navPos {0.0f, 0.0f, 0.0f, 0xFFFFFFFFu, 0xFFFFFFFFu};
+                using NavType_t      = uint64_t(__fastcall *)(uintptr_t);
+                using NavProject_t   = bool(__fastcall *)(uintptr_t, void *, const float *, uint64_t, int, int, void *);
+                const auto navType   = reinterpret_cast<NavType_t>((*reinterpret_cast<void ***>(agent))[0x2A0 / sizeof(void *)])(agent);
+                const uintptr_t navq = npc + 0x370;
+                const auto project   = reinterpret_cast<NavProject_t>((*reinterpret_cast<void ***>(navq))[0x30 / sizeof(void *)]);
+                if (!project(navq, &navPos, position, navType, 0, 0, nullptr) || navPos.navA == 0xFFFFFFFFu) {
+                    return -2;
+                }
+                uint8_t *request = gMoveRequestBuffer;
+                gMoveRequestCtor(request, 0);
                 const float noFacing[3] {0.0f, 0.0f, 0.0f};
                 auto *target = static_cast<uint8_t *>(gMoveTargetCtor(gOperatorNew(0x60), &navPos, noFacing));
                 if (speed > 0.0f) {
                     *reinterpret_cast<float *>(target + 0x4C) = speed;
                     target[0x50]                              = 1;
-                    request[0x23A9]                           = 1;
                 }
                 auto **holder = static_cast<void **>(gOperatorNew(0x18));
                 holder[0]     = reinterpret_cast<void *>(gBase + kTargetHolderVtableRva);
@@ -464,6 +477,10 @@ namespace AvatarMP::Game {
             if (moved || refresh) {
                 const float speed = puppet.speed > 0.2f ? std::clamp(puppet.speed, 1.2f, 7.0f) : 0.0f;
                 const int id      = CallMoveTo(agent, pose.position, speed);
+                if (id == -2) {
+                    // Off the nav-mesh (a branch, a ledge): where the player is, the character is put.
+                    CallTeleport(agent, pose.position, pose.heading);
+                }
                 static int traced = 0;
                 if (traced < 10) {
                     ++traced;
@@ -471,7 +488,7 @@ namespace AvatarMP::Game {
                 }
                 std::memcpy(puppet.ordered, pose.position, sizeof(puppet.ordered));
                 puppet.orderedAt = now;
-                puppet.hasOrder  = id != 0;
+                puppet.hasOrder  = id > 0;
                 return;
             }
             // Standing where the player stands: turning on the spot is a snap to its heading.

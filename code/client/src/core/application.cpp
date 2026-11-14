@@ -2,6 +2,7 @@
 
 #include "trace.h"
 
+#include "game/camera.h"
 #include "game/local_player.h"
 #include "game/server_world.h"
 
@@ -44,6 +45,7 @@ namespace AvatarMP::Core {
         Shared::Entities::RegisterEntities();
         Game::InitLocalPlayer();
         Game::InitServerWorld();
+        Game::InitCamera();
         Framework::Logging::GetLogger("AvatarMP")->info("Client initialized");
     }
 
@@ -272,6 +274,7 @@ namespace AvatarMP::Core {
         const glm::vec3 localPosition {local.position[0], local.position[1], local.position[2]};
         const auto self = replication->GetMyGUID();
         _remotePlayers.clear();
+        _nametags.clear();
         std::vector<Game::RemotePlayerPose> poses;
         static ULONGLONG lastReport = 0;
         const bool report           = GetTickCount64() - lastReport >= 5000;
@@ -302,6 +305,7 @@ namespace AvatarMP::Core {
             pose.position[2] = player->position.z;
             pose.heading     = HeadingOf(player->rotation);
             poses.push_back(pose);
+            _nametags.push_back({player->nickname, player->position});
             _remotePlayers.push_back(fmt::format("{}  {:.1f} m  ({:.1f}, {:.1f}, {:.1f})  heading {:.0f} deg", player->nickname, hasLocal ? glm::distance(player->position, localPosition) : 0.0f, player->position.x, player->position.y,
                 player->position.z, HeadingOf(player->rotation) * 57.2957795f));
         });
@@ -328,11 +332,33 @@ namespace AvatarMP::Core {
             else {
                 Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_LEFT_BOTTOM, "player: none");
             }
+            DrawNametags();
             GetChatBox().Render();
             if (_connectWindowVisible) {
                 DrawConnectWindow();
             }
         });
+    }
+
+    void Application::DrawNametags() {
+        // Above the character's feet, at a Na'vi's height (docs/re/camera.md: the game itself uses
+        // the entity position plus 2.5 m when it has no head bone).
+        constexpr float kTagHeight = 3.2f;
+        const ImVec2 screen        = ImGui::GetIO().DisplaySize;
+        auto *draw                 = ImGui::GetBackgroundDrawList();
+        for (const auto &tag : _nametags) {
+            const float above[3] {tag.position.x, tag.position.y + kTagHeight, tag.position.z};
+            float x = 0.0f, y = 0.0f, depth = 0.0f;
+            if (!Game::WorldToScreen(above, screen.x, screen.y, x, y, depth) || depth > 80.0f) {
+                continue;
+            }
+            const float scale  = std::clamp(12.0f / depth, 0.7f, 1.4f);
+            const float size   = ImGui::GetFontSize() * scale;
+            const ImVec2 extent = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, tag.name.c_str());
+            const ImVec2 at {x - extent.x * 0.5f, y - extent.y};
+            draw->AddText(ImGui::GetFont(), size, ImVec2(at.x + 1.0f, at.y + 1.0f), IM_COL32(0, 0, 0, 200), tag.name.c_str());
+            draw->AddText(ImGui::GetFont(), size, at, IM_COL32(255, 255, 255, 255), tag.name.c_str());
+        }
     }
 
     void Application::DrawConnectWindow() {

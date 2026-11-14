@@ -6,6 +6,7 @@ set(AVATARMP_CLIENT_FILES
     src/core/trace.cpp
     src/core/hooks/direct_input.cpp
     src/core/hooks/swap_chain.cpp
+    src/game/camera.cpp
     src/game/local_player.cpp
     src/game/patterns.cpp
     src/game/server_world.cpp
