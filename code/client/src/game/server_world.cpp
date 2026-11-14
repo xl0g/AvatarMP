@@ -399,6 +399,10 @@ namespace AvatarMP::Game {
         // neither interrupt it nor start actions of its own while it runs, and it is retargeted in
         // place. ---
 
+        // Move orders (the character walks to the player with its own locomotion) or exact
+        // placement every tick (stuck to the player, sliding without a walk animation).
+        std::atomic_bool gExactPlacement {false};
+
         struct NavPos {
             float x, y, z;
             uint32_t navA, navB;
@@ -641,6 +645,30 @@ namespace AvatarMP::Game {
                     goal.result, reinterpret_cast<void *>(puppet.action));
                 (void)high;
             }
+            // The character stands exactly where the server says the player is. Move orders give it
+            // its walk but trail the player by metres (the game's NPC locomotion caps its speed and
+            // reacts late), so they stay off until the animation can be driven separately.
+            if (gExactPlacement.load(std::memory_order_relaxed)) {
+                if (puppet.action) {
+                    CallReleaseAction(puppet.action, puppet.target);
+                    puppet.action = puppet.target = 0;
+                }
+                if (Horizontal(where, pose.position) > 0.01f || std::fabs(where[1] - pose.position[1]) > 0.01f || !puppet.hasOrder) {
+                    CallTeleport(agent, pose.position, pose.heading);
+                    puppet.hasOrder = true;
+                }
+                else {
+                    uint32_t headingBits = 0;
+                    float heading        = 0.0f;
+                    if (ReadU32(agent + 0xA0, &headingBits)) {
+                        std::memcpy(&heading, &headingBits, sizeof(heading));
+                        if (std::fabs(std::remainder(pose.heading - heading, 6.2831853f)) > 0.01f) {
+                            CallTeleport(agent, pose.position, pose.heading);
+                        }
+                    }
+                }
+                return;
+            }
             if (!located || !HasLocomotion() || Horizontal(where, pose.position) > 15.0f) {
                 CallTeleport(agent, pose.position, pose.heading);
                 puppet.hasOrder = false;
@@ -879,6 +907,10 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gRequestMutex);
         gRemoteCount = poses.size();
         gRemotePoses = std::move(poses);
+    }
+
+    void SetExactPlacement(bool exact) {
+        gExactPlacement = exact;
     }
 
     void SetNpcConfig(const std::string &name) {

@@ -20,6 +20,10 @@ namespace AvatarMP::Game {
     // server, moved to its pose every server tick, and removed once it is no longer listed.
     void SetRemotePlayers(std::vector<RemotePlayerPose> poses);
 
+    // Remote characters placed exactly at the player's pose every tick (no walk animation), or
+    // walked there with move orders (the default).
+    void SetExactPlacement(bool exact);
+
     // The NPC config remote players' characters (and the F10 test) are spawned from.
     void SetNpcConfig(const std::string &name);
 

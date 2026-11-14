@@ -69,6 +69,7 @@ namespace AvatarMP::Core {
         int _port                  = 27015;
         char _nickname[64]         = "Player";
         char _npcConfig[96]        = "navi_rainforest_hunter_male1";
+        bool _exactPlacement       = false;
         std::string _status;
         int _charactersTraced = 0;
         int _keyEdgesTraced   = 0;

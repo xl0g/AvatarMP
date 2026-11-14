@@ -376,6 +376,9 @@ namespace AvatarMP::Core {
         if (ImGui::InputText("Remote NPC", _npcConfig, sizeof(_npcConfig))) {
             Game::SetNpcConfig(_npcConfig);
         }
+        if (ImGui::Checkbox("Exact position (no walk animation)", &_exactPlacement)) {
+            Game::SetExactPlacement(_exactPlacement);
+        }
 
         if (offline) {
             if (ImGui::Button("Connect")) {
