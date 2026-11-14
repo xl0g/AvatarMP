@@ -299,6 +299,9 @@ namespace AvatarMP::Game {
             uintptr_t target = 0;
             ULONGLONG reportedAt = 0;
             float lastWhere[3] {};
+            float previousPose[3] {}; // the pose of the previous order, for its direction
+            float placed[3] {};       // where the character was last placed
+            ULONGLONG placedAt = 0;
             ULONGLONG lastWhereAt = 0;
         };
 
@@ -432,6 +435,34 @@ namespace AvatarMP::Game {
                 const uintptr_t navq = npc + 0x370;
                 const auto project   = reinterpret_cast<NavProject_t>((*reinterpret_cast<void ***>(navq))[0x30 / sizeof(void *)]);
                 return project(navq, out, position, navType, 0, 0, nullptr) && out->navA != 0xFFFFFFFFu;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Placement that leaves the move request running (what the game's path follower does
+        // mid-request, docs/re/player_state.md section 0): position, heading, then the animation
+        // side's copy of the matrix.
+        using SetPosition_t  = void(__fastcall *)(uintptr_t, const float *);
+        using SetHeading_t   = void(__fastcall *)(uintptr_t, float);
+        using SyncMatrix_t   = void(__fastcall *)(uintptr_t, uintptr_t);
+        SetPosition_t gSetPosition = nullptr;
+        SetHeading_t gSetHeading   = nullptr;
+        SyncMatrix_t gSyncMatrix   = nullptr;
+
+        bool CallPlace(uintptr_t agent, const float *position, const float *heading) {
+            __try {
+                gSetPosition(agent, position);
+                if (heading) {
+                    gSetHeading(agent, *heading);
+                }
+                const uintptr_t anim = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
+                const uintptr_t pose = anim ? *reinterpret_cast<const uintptr_t *>(anim + 0x28) : 0;
+                if (pose) {
+                    gSyncMatrix(pose, agent + 0x40);
+                }
+                return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
@@ -674,11 +705,36 @@ namespace AvatarMP::Game {
                 }
                 return;
             }
-            if (!located || !HasLocomotion() || Horizontal(where, pose.position) > 15.0f) {
+            const bool canPlace = gSetPosition && gSetHeading && gSyncMatrix;
+            if (!located || !HasLocomotion() || (!canPlace && Horizontal(where, pose.position) > 15.0f)) {
                 CallTeleport(agent, pose.position, pose.heading);
                 puppet.hasOrder = false;
                 return;
             }
+            // Exactly where the server says: placed every tick without stopping the walk, which only
+            // drives the animation from here on.
+            const bool placing = canPlace;
+            if (placing) {
+                // Eased towards the latest pose (about a tenth of a second behind it), so the
+                // character glides between network updates instead of stepping from one to the next.
+                const float seconds = puppet.placedAt ? std::min(static_cast<float>(now - puppet.placedAt) / 1000.0f, 0.1f) : 0.1f;
+                const float follow  = 1.0f - std::exp(-seconds / 0.08f);
+                if (!puppet.placedAt) {
+                    std::memcpy(puppet.placed, where, sizeof(puppet.placed));
+                }
+                for (int i = 0; i < 3; ++i) {
+                    puppet.placed[i] += (pose.position[i] - puppet.placed[i]) * follow;
+                }
+                puppet.placedAt = now;
+                static bool reported = false;
+                const float *heading = puppet.speed < 0.2f ? &pose.heading : nullptr;
+                if (!CallPlace(agent, puppet.placed, heading) && !reported) {
+                    reported = true;
+                    Core::Trace("puppets: placing agent %p faulted", reinterpret_cast<void *>(agent));
+                }
+                std::memcpy(where, puppet.placed, sizeof(where));
+            }
+
             // A finished action (arrived, failed, or the game ended it) is let go of.
             if (puppet.action && !ActionRunning(puppet.action)) {
                 CallReleaseAction(puppet.action, puppet.target);
@@ -697,9 +753,19 @@ namespace AvatarMP::Game {
                 speed = speed > 0.0f ? std::clamp(speed, 1.2f, 9.0f) : 0.0f;
                 NavPos navPos {};
                 const char *what = "";
-                if (!ProjectNav(agent, pose.position, &navPos)) {
-                    // Off the nav-mesh (a branch, a ledge): where the player is, the character is put.
-                    what = CallTeleport(agent, pose.position, pose.heading) ? "off the nav-mesh, teleported" : "off the nav-mesh, teleport FAILED";
+                // A destination a second ahead along the player's way, so the walk does not wind
+                // down between updates: the placement above keeps the character where it belongs.
+                float goal[3] {pose.position[0], pose.position[1], pose.position[2]};
+                const float step = Horizontal(pose.position, puppet.previousPose);
+                if (placing && puppet.speed > 0.2f && step > 0.01f) {
+                    const float lead = puppet.speed * 1.0f / step;
+                    goal[0] += (pose.position[0] - puppet.previousPose[0]) * lead;
+                    goal[2] += (pose.position[2] - puppet.previousPose[2]) * lead;
+                }
+                if (!ProjectNav(agent, goal, &navPos)) {
+                    // Off the nav-mesh (a branch, a ledge): no walk to give, the placement alone
+                    // keeps the character there.
+                    what = placing ? "off the nav-mesh, placed only" : (CallTeleport(agent, pose.position, pose.heading) ? "off the nav-mesh, teleported" : "off the nav-mesh, teleport FAILED");
                 }
                 else if (puppet.action) {
                     what = CallRetarget(puppet.action, puppet.target, &navPos, speed) ? "retargeted" : "retarget FAULTED";
@@ -718,6 +784,7 @@ namespace AvatarMP::Game {
                         reinterpret_cast<void *>(puppet.action), state);
                 }
                 std::memcpy(puppet.ordered, pose.position, sizeof(puppet.ordered));
+                std::memcpy(puppet.previousPose, puppet.ordered, sizeof(puppet.previousPose));
                 puppet.orderedAt = now;
                 puppet.hasOrder  = puppet.action != 0;
                 return;
@@ -728,7 +795,7 @@ namespace AvatarMP::Game {
                 float heading = 0.0f;
                 std::memcpy(&heading, &headingBits, sizeof(heading));
                 const float turn = std::remainder(pose.heading - heading, 6.2831853f);
-                if (std::fabs(turn) > 0.35f) {
+                if (std::fabs(turn) > 0.35f && !canPlace) {
                     CallTeleport(agent, where, pose.heading);
                 }
             }
@@ -882,6 +949,9 @@ namespace AvatarMP::Game {
         gMoveRequestDtor = reinterpret_cast<MoveRequestDtor_t>(expect("MoveRequest dtor", "48 89 5C 24 08 57 48 83 EC 20 48 8B D9 48 8B 89 08", 0x8C1490));
         gMoveTargetCtor  = reinterpret_cast<MoveTargetCtor_t>(gBase + 0x1AC2800); // its pattern also matches 0x141ABDA90
         gMoveRequest     = reinterpret_cast<MoveRequestFn_t>(expect("MoveComp::Request", "48 89 5C 24 18 56 57 41 56 48 83 EC 20 48 8B F1 49", 0x132E9B0));
+        gSetPosition     = reinterpret_cast<SetPosition_t>(expect("Entity::SetPosition", "40 53 48 83 EC 40 8B 02 48 8B", 0x2E02530));
+        gSetHeading      = reinterpret_cast<SetHeading_t>(expect("Entity::SetHeading", "48 83 EC 38 F3 0F 10 81", 0x9D7A40));
+        gSyncMatrix      = reinterpret_cast<SyncMatrix_t>(expect("anim matrix sync", "48 89 5C 24 08 57 48 83 EC 40 0F 10 02 48 8B F9", 0x295D5D0));
         gPushMoveTo      = reinterpret_cast<PushMoveTo_t>(expect("ActionCtl::PushMoveTo", "40 56 41 56 48 83 EC 28 48 89", 0x9C3710));
         gRelease         = reinterpret_cast<Release_t>(expect("RefCounted::Release", "40 53 48 83 EC 20 8B 41 08 48 8D", 0x3261190));
         gPerceptionOff   = reinterpret_cast<PerceptionOff_t>(expect("Perception off", "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 48 8B F1 E8", 0xC24A90));
