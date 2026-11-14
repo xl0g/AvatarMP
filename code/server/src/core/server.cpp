@@ -57,11 +57,25 @@ namespace AvatarMP {
             if (bot) {
                 replication->DestroyEntity(bot);
                 _botId = 0;
+                _botTrail.clear();
                 Framework::Logging::GetLogger("AvatarMP")->info("Bot removed");
             }
             return;
         }
+        // The bot replays the player's own movement a few seconds late: a real player's path,
+        // speeds, stops and turns, on ground the player just walked.
+        const double now = Seconds();
+        if (_botTrail.empty() || _botTrail.back().position != anchor->position || _botTrail.back().rotation != anchor->rotation) {
+            _botTrail.push_back({now, anchor->position, anchor->velocity, anchor->rotation});
+        }
+        const double replayAt = now - kBotDelaySeconds;
+        while (_botTrail.size() > 1 && _botTrail[1].time <= replayAt) {
+            _botTrail.pop_front();
+        }
         if (!bot) {
+            if (_botTrail.front().time > replayAt) {
+                return; // not enough of the player's path yet
+            }
             bot = replication->CreateEntity<Shared::Entities::PlayerEntity>();
             if (!bot) {
                 return;
@@ -70,13 +84,10 @@ namespace AvatarMP {
             _botId        = bot->GetNetworkID();
             Framework::Logging::GetLogger("AvatarMP")->info("Bot created near {}", anchor->nickname);
         }
-        // A 4 m circle around the player, once every 12 s, facing where it goes. The game is y-up.
-        constexpr float kRadius = 4.0f;
-        constexpr float kPeriod = 12.0f;
-        const float angle       = static_cast<float>(std::fmod(Seconds(), kPeriod) / kPeriod * 2.0 * 3.14159265358979);
-        bot->position           = anchor->position + glm::vec3(std::cos(angle) * kRadius, 0.0f, std::sin(angle) * kRadius);
-        bot->velocity           = glm::vec3(-std::sin(angle), 0.0f, std::cos(angle)) * (kRadius * 2.0f * 3.14159265f / kPeriod);
-        bot->rotation           = glm::angleAxis(angle + 3.14159265f / 2.0f, glm::vec3(0.0f, 1.0f, 0.0f));
+        const auto &pose = _botTrail.front();
+        bot->position = pose.position;
+        bot->velocity = pose.velocity;
+        bot->rotation = pose.rotation;
     }
 
     void Server::LogPlayerPositions() {
