@@ -464,9 +464,14 @@ namespace AvatarMP::Game {
             return probe;
         }
 
+        // The desired speed (+0x4C/+0x50) and the speed cap (+0x44/+0x48, docs/re/player_state.md
+        // section 0): without the cap the motion pattern's walking speed limits the character.
         void SetTargetSpeed(uint8_t *target, float speed) {
-            *reinterpret_cast<float *>(target + kTargetSpeed) = speed > 0.0f ? speed : 0.0f;
-            target[0x50]                                      = speed > 0.0f ? 1 : 0;
+            const float wanted                                 = speed > 0.0f ? speed : 0.0f;
+            *reinterpret_cast<float *>(target + kTargetSpeed)  = wanted;
+            target[0x50]                                       = speed > 0.0f ? 1 : 0;
+            *reinterpret_cast<float *>(target + 0x44)          = wanted;
+            target[0x48]                                       = speed > 0.0f ? 1 : 0;
         }
 
         // Pushes a locked MoveTo action to a projected position. Keeps a reference on the action and
