@@ -131,10 +131,9 @@ namespace AvatarMP::Core {
             std::fill(std::begin(_keysDown), std::end(_keysDown), false);
             return;
         }
-        auto &io = ImGui::GetIO();
-        io.AddKeyEvent(ImGuiMod_Ctrl, IsDown(VK_CONTROL));
-        io.AddKeyEvent(ImGuiMod_Shift, IsDown(VK_SHIFT));
-        io.AddKeyEvent(ImGuiMod_Alt, IsDown(VK_MENU));
+        // Shift only: ImGui drops typed characters while it believes Ctrl is held, and Ctrl and
+        // Alt are no use to the overlay's text fields (AltGr text comes from ToUnicode).
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, IsDown(VK_SHIFT));
 
         const ULONGLONG now = GetTickCount64();
         for (int vk = 0x08; vk < 0xFF; ++vk) {
@@ -198,7 +197,8 @@ namespace AvatarMP::Core {
                 io.AddInputCharacterUTF16(text[i]);
                 if (_charactersTraced < 20) {
                     ++_charactersTraced;
-                    Trace("typed U+%04X (key %02X, chat %s)", text[i], vk, chat.IsInputActive() ? "open" : "closed");
+                    Trace("typed U+%04X (key %02X, chat %s) - async ctrl %d alt %d shift %d, imgui ctrl %d alt %d, text input %d, focus lost %d", text[i], vk, chat.IsInputActive() ? "open" : "closed", IsDown(VK_CONTROL), IsDown(VK_MENU),
+                        IsDown(VK_SHIFT), io.KeyCtrl, io.KeyAlt, io.WantTextInput, io.AppFocusLost);
                 }
             }
         }
