@@ -14,6 +14,8 @@
 #include <vector>
 #include <mutex>
 #include <utility>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -282,7 +284,113 @@ namespace AvatarMP::Game {
             uintptr_t record  = 0;
             uint64_t group[2] {};
             bool seen         = false;
+            bool prepared     = false; // perception switched off
+            // The remote pose as last seen changing, to tell its speed.
+            float lastPose[3] {};
+            ULONGLONG lastPoseAt = 0;
+            float speed          = 0.0f;
+            // The position the last move order went to.
+            float ordered[3] {};
+            ULONGLONG orderedAt = 0;
+            bool hasOrder       = false;
         };
+
+        // --- Locomotion orders (docs/re/locomotion.md) ---
+
+        using OperatorNew_t     = void *(__fastcall *)(size_t);
+        using MoveRequestCtor_t = void(__fastcall *)(void *, uint8_t);
+        using MoveRequestDtor_t = void(__fastcall *)(void *);
+        using MoveTargetCtor_t  = void *(__fastcall *)(void *, const void *, const float *);
+        using MoveRequestFn_t   = void(__fastcall *)(uintptr_t, int *, const void *);
+        using PerceptionOff_t   = void(__fastcall *)(uintptr_t);
+        OperatorNew_t gOperatorNew           = nullptr;
+        MoveRequestCtor_t gMoveRequestCtor   = nullptr;
+        MoveRequestDtor_t gMoveRequestDtor   = nullptr;
+        MoveTargetCtor_t gMoveTargetCtor     = nullptr;
+        MoveRequestFn_t gMoveRequest         = nullptr;
+        PerceptionOff_t gPerceptionOff       = nullptr;
+        constexpr uintptr_t kTargetHolderVtableRva = 0x58DF998; // build-specific: Holder<MoveTarget>
+        constexpr uintptr_t kAgentNpc              = 0x690;
+        constexpr uintptr_t kNpcPerception         = 0x2848;
+        constexpr uintptr_t kNpcMovement           = 0x27F8;
+        constexpr size_t kMoveRequestSize          = 0x2550;
+
+        bool HasLocomotion() {
+            return gOperatorNew && gMoveRequestCtor && gMoveRequestDtor && gMoveTargetCtor && gMoveRequest;
+        }
+
+        // Switches the NPC's perception off, so it never notices anyone (no combat, no fleeing).
+        bool CallPerceptionOff(uintptr_t agent) {
+            __try {
+                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+                if (!npc || !gPerceptionOff) {
+                    return false;
+                }
+                const uintptr_t perception = *reinterpret_cast<const uintptr_t *>(npc + kNpcPerception);
+                if (!perception) {
+                    return false;
+                }
+                *reinterpret_cast<uint8_t *>(perception + 0x58) = 0;
+                gPerceptionOff(perception);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // One move order to a position at a speed (<= 0: the NPC's own), the way the game's follow
+        // behaviour retargets. Returns the request id, 0 when it failed.
+        alignas(16) uint8_t gMoveRequestBuffer[kMoveRequestSize]; // server thread only
+        int CallMoveTo(uintptr_t agent, const float *position, float speed) {
+            __try {
+                const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + kAgentMovement);
+                if (!movement) {
+                    return 0;
+                }
+                uint8_t *request = gMoveRequestBuffer;
+                gMoveRequestCtor(request, 0);
+                struct {
+                    float x, y, z;
+                    uint32_t navA, navB;
+                } navPos {position[0], position[1], position[2], 0xFFFFFFFFu, 0xFFFFFFFFu};
+                const float noFacing[3] {0.0f, 0.0f, 0.0f};
+                auto *target = static_cast<uint8_t *>(gMoveTargetCtor(gOperatorNew(0x60), &navPos, noFacing));
+                if (speed > 0.0f) {
+                    *reinterpret_cast<float *>(target + 0x4C) = speed;
+                    target[0x50]                              = 1;
+                    request[0x23A9]                           = 1;
+                }
+                auto **holder = static_cast<void **>(gOperatorNew(0x18));
+                holder[0]     = reinterpret_cast<void *>(gBase + kTargetHolderVtableRva);
+                *reinterpret_cast<int32_t *>(&holder[1]) = 1;
+                holder[2]                                = target;
+                ++*reinterpret_cast<int32_t *>(target + 8);
+                *reinterpret_cast<void **>(request + 0x23A0) = holder;
+                int id = 0;
+                gMoveRequest(movement, &id, request);
+                gMoveRequestDtor(request);
+                return id ? id : -1;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        bool ReadPosition(uintptr_t agent, float *out) {
+            __try {
+                std::memcpy(out, reinterpret_cast<const void *>(agent + kEntityPosition), sizeof(float) * 3);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        float Horizontal(const float *a, const float *b) {
+            const float dx = a[0] - b[0], dz = a[2] - b[2];
+            return std::sqrt(dx * dx + dz * dz);
+        }
 
         std::vector<RemotePlayerPose> gRemotePoses; // written by the client, under gRequestMutex
         std::vector<Puppet> gPuppets;               // server thread only
@@ -313,6 +421,70 @@ namespace AvatarMP::Game {
         }
 
         std::atomic_size_t gRemoteCount {0};
+
+        // Moves a remote player's character towards the player's pose with its own locomotion:
+        // a move order whenever the player moved on, a teleport when it fell far behind.
+        void DrivePuppet(Puppet &puppet, uintptr_t agent, const RemotePlayerPose &pose) {
+            const ULONGLONG now = GetTickCount64();
+            if (!puppet.prepared) {
+                puppet.prepared = true;
+                uintptr_t npc = 0, npcMovement = 0, movement = 0;
+                ReadPointer(agent + kAgentNpc, &npc);
+                if (npc) {
+                    ReadPointer(npc + kNpcMovement, &npcMovement);
+                }
+                ReadPointer(agent + kAgentMovement, &movement);
+                Core::Trace("puppets: agent %p, npc %p, movement %p (npc's %p: %s), perception off: %s", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(npc), reinterpret_cast<void *>(movement),
+                    reinterpret_cast<void *>(npcMovement), movement == npcMovement ? "same" : "DIFFERENT", CallPerceptionOff(agent) ? "yes" : "no");
+            }
+
+            // The remote player's speed, from its last two distinct poses.
+            if (Horizontal(pose.position, puppet.lastPose) > 0.01f || !puppet.lastPoseAt) {
+                if (puppet.lastPoseAt) {
+                    const float seconds = static_cast<float>(now - puppet.lastPoseAt) / 1000.0f;
+                    if (seconds > 0.0f) {
+                        puppet.speed = puppet.speed * 0.5f + 0.5f * (Horizontal(pose.position, puppet.lastPose) / seconds);
+                    }
+                }
+                std::memcpy(puppet.lastPose, pose.position, sizeof(puppet.lastPose));
+                puppet.lastPoseAt = now;
+            }
+            else if (now - puppet.lastPoseAt > 300) {
+                puppet.speed = 0.0f;
+            }
+
+            float where[3] {};
+            if (!ReadPosition(agent, where) || !HasLocomotion() || Horizontal(where, pose.position) > 15.0f) {
+                CallTeleport(agent, pose.position, pose.heading);
+                puppet.hasOrder = false;
+                return;
+            }
+            const bool moved   = !puppet.hasOrder || Horizontal(pose.position, puppet.ordered) > 0.3f;
+            const bool refresh = Horizontal(where, pose.position) > 1.0f && now - puppet.orderedAt > 1000;
+            if (moved || refresh) {
+                const float speed = puppet.speed > 0.2f ? std::clamp(puppet.speed, 1.2f, 7.0f) : 0.0f;
+                const int id      = CallMoveTo(agent, pose.position, speed);
+                static int traced = 0;
+                if (traced < 10) {
+                    ++traced;
+                    Core::Trace("puppets: move order to %.1f %.1f %.1f at %.1f m/s (%.1f m away): id %d", pose.position[0], pose.position[1], pose.position[2], speed, Horizontal(where, pose.position), id);
+                }
+                std::memcpy(puppet.ordered, pose.position, sizeof(puppet.ordered));
+                puppet.orderedAt = now;
+                puppet.hasOrder  = id != 0;
+                return;
+            }
+            // Standing where the player stands: turning on the spot is a snap to its heading.
+            uint32_t headingBits = 0;
+            if (puppet.speed == 0.0f && Horizontal(where, pose.position) < 0.5f && ReadU32(agent + 0xA0, &headingBits)) {
+                float heading = 0.0f;
+                std::memcpy(&heading, &headingBits, sizeof(heading));
+                const float turn = std::remainder(pose.heading - heading, 6.2831853f);
+                if (std::fabs(turn) > 0.35f) {
+                    CallTeleport(agent, where, pose.heading);
+                }
+            }
+        }
 
         void UpdatePuppets() {
             // Nobody to show and nothing shown: the server tick goes on untouched.
@@ -370,11 +542,7 @@ namespace AvatarMP::Game {
                 }
                 puppet->seen = true;
                 if (const uintptr_t agent = AgentOf(puppet->record)) {
-                    static bool reported = false;
-                    if (!CallTeleport(agent, pose.position, pose.heading) && !reported) {
-                        reported = true;
-                        Core::Trace("puppets: teleport of agent %p failed", reinterpret_cast<void *>(agent));
-                    }
+                    DrivePuppet(*puppet, agent, pose);
                 }
             }
             // Players gone: their characters go too.
@@ -449,6 +617,15 @@ namespace AvatarMP::Game {
         gSpawnNPC     = reinterpret_cast<SpawnNPC_t>(FindPattern("48 8B C4 55 53 48 8D A8 68 FF FF FF 48 81 EC 88 01 00 00 48 89 70"));
         gDespawnGroup = reinterpret_cast<DespawnGroup_t>(FindPattern("48 89 74 24 10 57 48 83 EC 20 48 8B F1 48 8B 49 28 E8"));
         Core::Trace("server: SpawnNPC at %p, DespawnGroup at %p", reinterpret_cast<void *>(gSpawnNPC), reinterpret_cast<void *>(gDespawnGroup));
+
+        gOperatorNew     = reinterpret_cast<OperatorNew_t>(FindPattern("33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33"));
+        gMoveRequestCtor = reinterpret_cast<MoveRequestCtor_t>(FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 33 ED 48 8B F1 89"));
+        gMoveRequestDtor = reinterpret_cast<MoveRequestDtor_t>(FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B D9 48 8B 89 08"));
+        gMoveTargetCtor  = reinterpret_cast<MoveTargetCtor_t>(FindPattern("45 33 C9 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ? 48 89 01 44 89 49 08 4C 89 49 10 4C 89 49 18 8B 02 89 41 20"));
+        gMoveRequest     = reinterpret_cast<MoveRequestFn_t>(FindPattern("48 89 5C 24 18 56 57 41 56 48 83 EC 20 48 8B F1 49"));
+        gPerceptionOff   = reinterpret_cast<PerceptionOff_t>(FindPattern("48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 48 8B F1 E8"));
+        Core::Trace("server: locomotion new %p, request ctor %p dtor %p, target ctor %p, request %p, perception off %p", reinterpret_cast<void *>(gOperatorNew), reinterpret_cast<void *>(gMoveRequestCtor),
+            reinterpret_cast<void *>(gMoveRequestDtor), reinterpret_cast<void *>(gMoveTargetCtor), reinterpret_cast<void *>(gMoveRequest), reinterpret_cast<void *>(gPerceptionOff));
 
         if (const auto ctor = FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B EA 48 8B D9 E8 ? ? ? ? 33")) {
             if (MH_CreateHook(reinterpret_cast<void *>(ctor), reinterpret_cast<LPVOID>(&SpawnManagerCtor), reinterpret_cast<void **>(&SpawnManagerCtor_original)) == MH_OK) {
