@@ -260,7 +260,10 @@ namespace AvatarMP::Core {
     void Application::SyncPlayers() {
         auto *replication = Framework::CoreModules::GetReplication();
         if (!replication) {
-            _remotePlayers.clear();
+            if (!_remotePlayers.empty()) {
+                _remotePlayers.clear();
+                Game::SetRemotePlayers({});
+            }
             return;
         }
         // Our avatar carries the character's pose; the Framework sends it upstream as it changes.
@@ -269,6 +272,7 @@ namespace AvatarMP::Core {
         const glm::vec3 localPosition {local.position[0], local.position[1], local.position[2]};
         const auto self = replication->GetMyGUID();
         _remotePlayers.clear();
+        std::vector<Game::RemotePlayerPose> poses;
         static ULONGLONG lastReport = 0;
         const bool report           = GetTickCount64() - lastReport >= 5000;
         if (report) {
@@ -291,9 +295,17 @@ namespace AvatarMP::Core {
                 }
                 return;
             }
+            Game::RemotePlayerPose pose;
+            pose.playerId    = player->GetNetworkID();
+            pose.position[0] = player->position.x;
+            pose.position[1] = player->position.y;
+            pose.position[2] = player->position.z;
+            pose.heading     = HeadingOf(player->rotation);
+            poses.push_back(pose);
             _remotePlayers.push_back(fmt::format("{}  {:.1f} m  ({:.1f}, {:.1f}, {:.1f})  heading {:.0f} deg", player->nickname, hasLocal ? glm::distance(player->position, localPosition) : 0.0f, player->position.x, player->position.y,
                 player->position.z, HeadingOf(player->rotation) * 57.2957795f));
         });
+        Game::SetRemotePlayers(std::move(poses));
     }
 
     void Application::PostUpdate() {
@@ -334,6 +346,10 @@ namespace AvatarMP::Core {
         ImGui::InputInt("Port", &_port);
         ImGui::InputText("Nickname", _nickname, sizeof(_nickname));
         ImGui::EndDisabled();
+        // Test: the NPC config other players appear as (docs/re/npc_configs.txt).
+        if (ImGui::InputText("Remote NPC", _npcConfig, sizeof(_npcConfig))) {
+            Game::SetNpcConfig(_npcConfig);
+        }
 
         if (offline) {
             if (ImGui::Button("Connect")) {

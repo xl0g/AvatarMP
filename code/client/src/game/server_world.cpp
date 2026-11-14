@@ -10,6 +10,8 @@
 #include <MinHook.h>
 
 #include <atomic>
+#include <string>
+#include <vector>
 #include <mutex>
 #include <utility>
 #include <cstdio>
@@ -136,6 +138,7 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kEntityPosition    = 0x94;
 
         std::mutex gRequestMutex;
+        std::string gNpcConfigName = "navi_rainforest_hunter_male1";
         std::atomic_bool gRequestPending {false};
         bool gSpawnRequested   = false;
         bool gDespawnRequested = false;
@@ -225,7 +228,12 @@ namespace AvatarMP::Game {
                 Core::Trace("test spawn: one is already out (F10 removes it)");
             }
             else if (spawn) {
-                const uintptr_t config = FindConfig("navi_fake_player");
+                std::string wanted;
+                {
+                    std::lock_guard lock(gRequestMutex);
+                    wanted = gNpcConfigName;
+                }
+                const uintptr_t config = FindConfig(wanted.c_str());
                 uint32_t faction       = 0;
                 if (config) {
                     ReadU32(config + kConfigFaction, &faction);
@@ -263,9 +271,130 @@ namespace AvatarMP::Game {
             }
         }
 
+        // --- Remote players' characters ---
+
+        using Teleport_t                 = void(__fastcall *)(uintptr_t, const float *, float);
+        constexpr uintptr_t kAgentMovement = 0x388;
+        constexpr size_t kTeleportSlot     = 0xC8 / sizeof(void *);
+
+        struct Puppet {
+            uint64_t playerId = 0;
+            uintptr_t record  = 0;
+            uint64_t group[2] {};
+            bool seen         = false;
+        };
+
+        std::vector<RemotePlayerPose> gRemotePoses; // written by the client, under gRequestMutex
+        std::vector<Puppet> gPuppets;               // server thread only
+        uintptr_t gPuppetManager = 0;               // the spawn manager the puppets belong to
+
+        uintptr_t AgentOf(uintptr_t record) {
+            uintptr_t handle = 0, agent = 0;
+            if (record && ReadPointer(record + kRecordAgentHandle, &handle) && handle) {
+                ReadPointer(handle + kHandleEntity, &agent);
+            }
+            return agent;
+        }
+
+        // The movement component's teleport (vtable +0xC8, docs/re/player.md 3). Guarded.
+        bool CallTeleport(uintptr_t agent, const float *position, float heading) {
+            __try {
+                const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + kAgentMovement);
+                if (!movement) {
+                    return false;
+                }
+                const auto teleport = reinterpret_cast<Teleport_t>((*reinterpret_cast<void ***>(movement))[kTeleportSlot]);
+                teleport(movement, position, heading);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        std::atomic_size_t gRemoteCount {0};
+
+        void UpdatePuppets() {
+            // Nobody to show and nothing shown: the server tick goes on untouched.
+            if (gRemoteCount.load(std::memory_order_relaxed) == 0 && gPuppets.empty()) {
+                return;
+            }
+            std::vector<RemotePlayerPose> poses;
+            std::string wanted;
+            {
+                std::lock_guard lock(gRequestMutex);
+                poses  = gRemotePoses;
+                wanted = gNpcConfigName;
+            }
+            const uintptr_t manager = CurrentSpawnManager();
+            if (manager != gPuppetManager) {
+                // A new world (or none): the old records went with the old one.
+                if (!gPuppets.empty()) {
+                    Core::Trace("puppets: spawn manager changed, %zu dropped", gPuppets.size());
+                }
+                gPuppets.clear();
+                gPuppetManager = manager;
+            }
+            if (!manager || !gSpawnNPC || !gDespawnGroup) {
+                return;
+            }
+            for (auto &puppet : gPuppets) {
+                puppet.seen = false;
+            }
+            for (const auto &pose : poses) {
+                Puppet *puppet = nullptr;
+                for (auto &candidate : gPuppets) {
+                    if (candidate.playerId == pose.playerId) {
+                        puppet = &candidate;
+                    }
+                }
+                if (!puppet) {
+                    const uintptr_t config = FindConfig(wanted.c_str());
+                    uint32_t faction       = 0;
+                    if (config) {
+                        ReadU32(config + kConfigFaction, &faction);
+                    }
+                    uintptr_t record = 0;
+                    const bool ok    = config && CallSpawn(manager, config, pose.position, pose.heading, static_cast<int>(faction), &record);
+                    Core::Trace("puppets: player %llu as %s (%p): %s, record %p", static_cast<unsigned long long>(pose.playerId), wanted.c_str(), reinterpret_cast<void *>(config), !config ? "NO CONFIG" : (ok ? "spawned" : "CRASHED (caught)"),
+                        reinterpret_cast<void *>(record));
+                    Puppet added;
+                    added.playerId = pose.playerId;
+                    added.record   = ok ? record : 0;
+                    if (added.record) {
+                        ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&added.group[0]));
+                        ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&added.group[1]));
+                    }
+                    gPuppets.push_back(added);
+                    puppet = &gPuppets.back();
+                }
+                puppet->seen = true;
+                if (const uintptr_t agent = AgentOf(puppet->record)) {
+                    static bool reported = false;
+                    if (!CallTeleport(agent, pose.position, pose.heading) && !reported) {
+                        reported = true;
+                        Core::Trace("puppets: teleport of agent %p failed", reinterpret_cast<void *>(agent));
+                    }
+                }
+            }
+            // Players gone: their characters go too.
+            for (auto it = gPuppets.begin(); it != gPuppets.end();) {
+                if (it->seen) {
+                    ++it;
+                    continue;
+                }
+                if (it->record) {
+                    const bool ok = CallDespawn(manager, it->group);
+                    Core::Trace("puppets: player %llu left, character removed: %s", static_cast<unsigned long long>(it->playerId), ok ? "yes" : "CRASHED (caught)");
+                }
+                it = gPuppets.erase(it);
+            }
+        }
+
         // On the server thread, after the game's own tick.
         void OnServerTick(uintptr_t worldOwner) {
             ProcessTestRequests();
+            UpdatePuppets();
             static ULONGLONG lastReport = 0;
             const ULONGLONG now         = GetTickCount64();
             if (now - lastReport < 10000) {
@@ -339,6 +468,17 @@ namespace AvatarMP::Game {
         gSpawnHeading   = heading;
         gSpawnRequested = true;
         gRequestPending = true;
+    }
+
+    void SetRemotePlayers(std::vector<RemotePlayerPose> poses) {
+        std::lock_guard lock(gRequestMutex);
+        gRemoteCount = poses.size();
+        gRemotePoses = std::move(poses);
+    }
+
+    void SetNpcConfig(const std::string &name) {
+        std::lock_guard lock(gRequestMutex);
+        gNpcConfigName = name;
     }
 
     void RequestTestDespawn() {
