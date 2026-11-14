@@ -262,3 +262,175 @@ its own copies.)
   `0x1409E4390`. BT node Execute is vtable slot 82; the BT context's agent is `*(ctx_entity+0x188)`.
 - Follow-entity action update `0x141342970` (re-requests when the target entity moved more than a
   threshold; "Target too far … Interrupting", "Target too close … success").
+
+## 9. Corrections (in-game failure analysis)
+
+Static follow-up to the first in-game test (§6 recipe, both constructor variants failed). Everything
+below was read from `afop.exe`; confidence is per item.
+
+### 9.1 Diagnosis
+
+**Crash with `0x141AC2800` (fault at `0x140DCC5F4` reading `0x34`): the target was rejected as
+invalid because it had no nav-mesh location, and the planner then dereferenced a null target.**
+High confidence; every link was read in the code:
+
+1. `PositionMoveTarget` vtable `0x145C54718`, slot 2 (`+0x10`) `IsValid` = `0x141DADDB0`:
+   `return *(u32*)(t+0x40) != 0 && *(u32*)(t+0x2C) != 0xFFFFFFFF;`. **A position target whose navA is
+   `0xFFFFFFFF` is invalid.** The holder's `IsValid` (`0x140968350`, holder vtable `0x1458DF998`
+   slot 2) just forwards to it.
+2. Submit `0x1412F35C0` → `0x1415A3C30` → `0x1415BBE50` → `0x14159CD30` calls the path interface
+   (vtable `0x145AF4C90`) slot 1 = `0x1412F10E0(iface, holder = req+0x23A0, startPos, …)`, which builds a
+   goal struct with `goal+0x10 = holder->IsValid() ? holder->target : nullptr` (`goal+0x30` = nav query).
+3. `0x141CEA6D0` dispatches on `planner+0x2438`: 0 → planner slot 8 `0x141CE9C00` (nav-mesh
+   planner, the normal case), 1 → slot 7 `0x141C87E80`. Neither checks the target for null.
+   `0x141CE9C00` does `t = goal+0x10; FUN_140DCC500(route, start, t+0x20, t+0x34)`; the call at
+   `0x141CE9CBA` is the faulting one (`r9 = t+0x34 = 0x34`). `FUN_140DCC500` is a route ctor
+   `(route*, const NavPos* from, const NavPos* to, const float facing[3])`.
+
+So the recipe's "No nav projection is done (navA/navB stay 0xFFFFFFFF)" is what kills it: **nav
+projection is mandatory for position targets**, not optional (§1 was wrong).
+
+**`0x141ABDA90` is not the position target, it's the `WaypointMoveTarget` ctor**, and using it with
+the §6 arguments corrupts the heap. High confidence:
+
+| | `0x141AC2800` PositionMoveTarget | `0x141ABDA90` WaypointMoveTarget | (`0x141ABE860`, type 4, VA orders) |
+|---|---|---|---|
+| vtable | `0x145C54718` | `0x145C54798` | `0x145C54758` |
+| size (`operator new`) | **0x60** | **0x68** (`0x1410DCBD0`, `0x141C87E80` allocate 0x68) | 0x60 |
+| ctor args | `(mem, const NavPos*, const float facing[3])` | `(mem, const NavPos*, bool straightLine)`; **no facing** (`+0x34..+0x3C` zeroed) | as position |
+| `+0x40` type | 1 | 5 | 4 |
+| `+0x54` dword | `0x01010000` | `0x01000000` | `0x01010000` |
+| extra fields | – | `+0x60` u8 = 0, `+0x61` u8 = straightLine | – |
+| `IsValid` | navA != -1 | always true (`0x141DADD80`) | navA != -1 |
+
+With `operator_new(0x60)` + `0x141ABDA90(mem, &navPos, zeroFacing)`:
+- the ctor writes `+0x60` and `+0x61` past the end of the 0x60 block: 2 bytes of heap overflow into
+  the neighbouring 0x60-size-class block (on a typical size-class heap, the low 16 bits of the next
+  object's vtable pointer). That fits the crash ~1.5 s later as a jump to a non-module address
+  (`0x75AC71C8`): an indirect call through a corrupted vtable. Medium-high confidence for that link;
+  the overflow itself is certain.
+- `r8` is a pointer, so `+0x61` = its low byte (non-zero): "straight line" mode.
+- `IsValid` is always true, so the request was accepted (ids 19, 20, …), but the end point had no
+  nav location and the NPC didn't really move (distance grew about as fast as the target moved).
+
+The §1 pattern for "PositionMoveTarget ctor" matches **all three** ctors (it stops before the bytes
+that differ). Unique replacement (verified unique in `afop.exe` and `afop_dump.exe`, → `0x141AC2800`):
+
+```
+45 33 C9 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ? 48 89 01 44 89 49 08 4C 89 49 10 4C 89 49 18 8B 02 89 41 20 8B 42 04 89 41 24 8B 42 08 89 41 28 8B 42 0C 89 41 2C 8B 42 10 89 41 30 41 8B 00 89 41 34 41 8B 40 04 89 41 38 41 8B 40 08 80 49 58 01 89 41 3C 48 8D 05 ? ? ? ? 48 89 01 48 8B C1 48 C7 41 40 01 00 00 00
+```
+
+(Waypoint ctor, if ever needed: the shared prefix up to `8B 42 10` followed by `80 49 58 01`, unique,
+→ `0x141ABDA90`.)
+
+### 9.2 What was right
+
+- **Holder**: correct. `operator_new(0x18)`, `[0]` = `0x1458DF998`, `+8` refcount, `+0x10` target;
+  vtable = dtor `0x1408E3CE0` (releases the target, frees 0x18), `0x14017C900`, `IsValid`
+  `0x140968350`, `GetPosition` `0x14094D740` (copies `target+0x20..+0x28` only if `IsValid`). The
+  holder is generic (it calls through the target's own vtable), so it matches every target class.
+  Same holder construction in the follow behaviour `0x14132E390` and `BT:MoveToPosition`
+  `0x140D65250`.
+- **Refcounts / ownership**: correct. Target starts at 0 → 1 when the holder takes it; holder 0 → 1 when
+  stored in `req+0x23A0`. `MoveRequest_dtor` `0x1408C1490` releases `+0x2508`, `+0x23A0`,
+  `+0x2398`, `+0x2340` and is the right call after `MoveComp_Request`; the component copies the
+  request into its own slot (0x4980 B slots, request at slot+0x2400) and takes its own references.
+  The game's callers build the request on the stack and destroy it right after the call, so a static
+  buffer is fine as long as ctor/dtor are paired and only the server thread uses it. The second
+  crash is explained by the overflow above, not by a double release.
+- `MoveComp_Request` `0x14132E9B0` = exactly the follow behaviour's inline sequence
+  (`0x14130E190`, `0x14132A410`, Submit, Activate, `mc+0x52C`).
+
+### 9.3 Other corrections to §1
+
+- `req+0x2398` is **not** a look-at entity: it is a holder (vtable `0x1458DF930`) of the **motion
+  pattern** handle. Submit's prep `0x14131CAC0` fills it with `mc+0x520` when it's null (BT input 8 /
+  the follow action's `+0x40` are motion patterns). Leave it null.
+- `0x14131CAC0` also derives from the target: `req+0x23CC` = `max(t+0x4C, 0)` and `req+0x23D0 = 1`
+  when `t+0x50`; `req+0x23C0` = `t+0x44` when `t+0x48` and `t+0x44 > 0` (otherwise pattern
+  `+0x78`); copies the target facing to `req+0x2388/+0x2394` when the facing is non-zero (so setting
+  the facing in the target is enough); sets `req+0x23A9 = 1` only for **type 4** targets with a speed
+  above a global threshold (setting it by hand is harmless).
+- The game's own position-move callers set nothing else in the request (`0x14132E390` also sets
+  `req+0x2520` = action flag and `req+0x2521 = 1`, which only matter in a fallback branch of
+  `0x141349710`; optional). `target+0x58` bit0 is set from the global byte `0x148DD5A72` (debug, optional).
+- The planner also needs the NPC's **own** nav location (`FUN_141D4B610`; `pfVar7[3] != -1`). If the NPC
+  itself is off the nav-mesh the move fails cleanly (status `{4,2}`), no crash.
+
+### 9.4 Nav projection (required)
+
+Exact call as in `0x1413199F0` (follow), `0x140D65250` (BT:MoveToPosition), `0x1410DCBD0` (waypoints):
+
+```cpp
+using NavProjectFn = bool(__fastcall*)(void* navq, NavPos* out, const float* in,
+                                       uint64_t navType, int a5, int a6, void* a7);
+void*    npc     = *(void**)(agent + 0x690);
+void*    navq    = (char*)npc + 0x370;                         // embedded object, not a pointer
+auto     project = *(NavProjectFn*)(*(uintptr_t*)navq + 0x30); // vtable slot 6
+uint64_t navType = (*(uint64_t(__fastcall**)(void*))(*(uintptr_t*)agent + 0x2A0))(agent);
+NavPos   np      = { 0.f, 0.f, 0.f, 0xFFFFFFFF, 0xFFFFFFFF }; // the game zero-inits this way
+bool ok = project(navq, &np, pos /*float[3]*/, navType, 0, 0, nullptr);
+```
+
+- `navq` = `npc+0x370`; `out` = NavPos (x, y, z snapped onto the mesh + navA/navB); `in` = the wanted
+  position; `navType` = agent vfunc `+0x2A0` (agent/nav-mesh type, returned in `rax`, passed through
+  unchanged); `a5` and `a6` are dwords, 0 at every position-move call site; `a7` is 0 in the
+  follow/BT callers (the waypoint executor passes a pointer to a local, likely an optional output).
+  Meanings of a5..a7 are unknown; passing 0/0/null is what the follow behaviour does (high
+  confidence for the call, medium for the argument meanings).
+- Returns false when the point is off the mesh: the game then **does not move** (the follow logs the point with the
+  format string at `0x145AF5830`); do the same (skip the request, keep the previous one or teleport if far).
+- `np` (with the snapped position, not the raw one) is what goes into the target ctor.
+- Optional (follow only): `0x14276DD60(agent, &np, radius, 0)` returns true if another actor stands on
+  the spot; the follow behaviour then skips the request.
+
+### 9.5 Corrected recipe
+
+What the follow behaviour `0x141342970` → `0x1413199F0` → `0x14132E390` does, minus the action
+bookkeeping:
+
+```cpp
+int RequestMove(uint8_t* agent, const float pos[3], const float facing[3] /*{0,0,0} = none*/, float speed) {
+    uint8_t* npc = *(uint8_t**)(agent + 0x690);
+    uint8_t* mc  = *(uint8_t**)(agent + 0x388);
+
+    // 1. nav projection (mandatory)
+    NavPos np = { 0, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF };
+    void* navq = npc + 0x370;
+    uint64_t navType = VCALL<uint64_t>(agent, 0x2A0);
+    if (!(*(NavProjectFn*)(*(uintptr_t*)navq + 0x30))(navq, &np, pos, navType, 0, 0, nullptr))
+        return 0;                                   // off-mesh: don't request
+    if (np.navA == 0xFFFFFFFF) return 0;             // paranoia: IsValid would fail -> planner crash
+
+    // 2. request
+    alignas(16) static uint8_t req[0x2550];
+    MoveRequest_ctor(req, 0);                        // 0x1408A8490
+
+    // 3. target: PositionMoveTarget, 0x60 bytes, ctor 0x141AC2800 (use the long pattern in 9.1)
+    static const float kZero[3] = {0, 0, 0};          // game passes the global 0x148DB4E58
+    uint8_t* t = (uint8_t*)operator_new(0x60);       // 0x14007C270
+    PositionMoveTarget_ctor(t, &np, facing ? facing : kZero);  // refcount 0, type 1
+    if (speed > 0) { *(float*)(t + 0x4C) = speed; t[0x50] = 1; }
+
+    // 4. holder (refcounts: holder 1, target 1)
+    void** h = (void**)operator_new(0x18);
+    h[0] = (void*)0x1458DF998; *(int*)&h[1] = 1; h[2] = t; *(int*)(t + 8) += 1;
+    *(void***)(req + 0x23A0) = h;
+    // leave req+0x2398 null (the component fills in its motion pattern)
+
+    // 5. submit
+    int id = 0;
+    MoveComp_Request(mc, &id, req);                  // 0x14132E9B0
+    MoveRequest_dtor(req);                           // 0x1408C1490, drops our holder ref
+    return id;
+}
+```
+
+The game increments refcounts with `lock inc`; plain increments are fine on fresh objects that no
+other thread can see yet. Don't set `req+0x23A9` unless high speeds turn out capped (it's only derived for type 4).
+To retarget a moving player, re-request when the projected point moved more than ~0.3–0.5 m; each
+re-request costs a projection plus a path query.
+
+Confidence: high that the missing projection caused the first crash and that the waypoint ctor
+caused heap corruption; high that the recipe above matches what the follow behaviour builds;
+medium that it produces smooth locomotion at ~6 Hz re-requests (not run).
