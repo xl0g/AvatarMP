@@ -1,11 +1,11 @@
-"""Shortest unique byte pattern (in .text) starting at a function VA; '?' masks rip-relative disp32 of call/jmp/lea/mov."""
+"""Shortest unique byte pattern (in .text, or the first executable section) starting at a function VA; '?' masks rip-relative disp32 of call/jmp/lea/mov."""
 import struct, sys, re
 d = open(sys.argv[1], 'rb').read()
 pe = struct.unpack_from('<I', d, 0x3c)[0]; nsec = struct.unpack_from('<H', d, pe + 6)[0]; opt = struct.unpack_from('<H', d, pe + 20)[0]
 base = struct.unpack_from('<Q', d, pe + 48)[0]
-for i in range(nsec):
-    o = pe + 24 + opt + 40 * i
-    if d[o:o+5] == b'.text': vs, va, rs, ro = struct.unpack_from('<IIII', d, o + 8); break
+secs = [pe + 24 + opt + 40 * i for i in range(nsec)]
+o = next((o for o in secs if d[o:o+6] == b'.text\0'), None) or next(o for o in secs if struct.unpack_from('<I', d, o + 36)[0] & 0x20000000)  # .text, else first executable section (.xpdata)
+vs, va, rs, ro = struct.unpack_from('<IIII', d, o + 8)
 text = d[ro:ro+rs]
 for arg in sys.argv[2:]:
     start = int(arg, 16) - base - va

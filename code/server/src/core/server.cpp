@@ -70,13 +70,13 @@ namespace AvatarMP {
             _botId        = bot->GetNetworkID();
             Framework::Logging::GetLogger("AvatarMP")->info("Bot created near {}", anchor->nickname);
         }
-        // A 4 m circle around the player, once every 12 s, facing where it goes (z up).
+        // A 4 m circle around the player, once every 12 s, facing where it goes. The game is y-up.
         constexpr float kRadius = 4.0f;
         constexpr float kPeriod = 12.0f;
         const float angle       = static_cast<float>(std::fmod(Seconds(), kPeriod) / kPeriod * 2.0 * 3.14159265358979);
-        bot->position           = anchor->position + glm::vec3(std::cos(angle) * kRadius, std::sin(angle) * kRadius, 0.0f);
-        bot->velocity           = glm::vec3(-std::sin(angle), std::cos(angle), 0.0f) * (kRadius * 2.0f * 3.14159265f / kPeriod);
-        bot->rotation           = glm::angleAxis(angle + 3.14159265f / 2.0f, glm::vec3(0.0f, 0.0f, 1.0f));
+        bot->position           = anchor->position + glm::vec3(std::cos(angle) * kRadius, 0.0f, std::sin(angle) * kRadius);
+        bot->velocity           = glm::vec3(-std::sin(angle), 0.0f, std::cos(angle)) * (kRadius * 2.0f * 3.14159265f / kPeriod);
+        bot->rotation           = glm::angleAxis(angle + 3.14159265f / 2.0f, glm::vec3(0.0f, 1.0f, 0.0f));
     }
 
     void Server::LogPlayerPositions() {

@@ -228,12 +228,12 @@ namespace AvatarMP::Core {
     }
 
     namespace {
-        // Heading in radians about the up axis (z) of a rotation, and back.
+        // Heading in radians about the up axis of a rotation, and back. The game is y-up.
         float HeadingOf(const glm::quat &rotation) {
-            return std::atan2(2.0f * (rotation.w * rotation.z + rotation.x * rotation.y), 1.0f - 2.0f * (rotation.y * rotation.y + rotation.z * rotation.z));
+            return std::atan2(2.0f * (rotation.w * rotation.y + rotation.x * rotation.z), 1.0f - 2.0f * (rotation.x * rotation.x + rotation.y * rotation.y));
         }
         glm::quat RotationOf(float heading) {
-            return glm::angleAxis(heading, glm::vec3(0.0f, 0.0f, 1.0f));
+            return glm::angleAxis(heading, glm::vec3(0.0f, 1.0f, 0.0f));
         }
     } // namespace
 
@@ -249,7 +249,17 @@ namespace AvatarMP::Core {
         const glm::vec3 localPosition {local.position[0], local.position[1], local.position[2]};
         const auto self = replication->GetMyGUID();
         _remotePlayers.clear();
+        static ULONGLONG lastReport = 0;
+        const bool report           = GetTickCount64() - lastReport >= 5000;
+        if (report) {
+            lastReport = GetTickCount64();
+        }
         replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+            if (report) {
+                auto *asPlayer = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
+                Trace("entity %llu: %s, owner %s, at %.1f %.1f %.1f", static_cast<unsigned long long>(entity->GetNetworkID()), asPlayer ? asPlayer->nickname.c_str() : "(not a player)",
+                    entity->ownerGUID == self ? "us" : (entity->ownerGUID == MafiaNet::UNASSIGNED_PEER_GUID ? "server" : "another player"), entity->position.x, entity->position.y, entity->position.z);
+            }
             auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
             if (!player) {
                 return;
