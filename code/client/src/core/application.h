@@ -41,6 +41,7 @@ namespace AvatarMP::Core {
         int _port                  = 27015;
         char _nickname[64]         = "Player";
         std::string _status;
+        bool _gameTranslatesKeys = false;
     };
 
     extern std::unique_ptr<Application> gApplication;

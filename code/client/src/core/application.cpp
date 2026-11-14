@@ -70,6 +70,24 @@ namespace AvatarMP::Core {
         // ImGui draws its own cursor while the overlay has the mouse: the game hides the system one.
         ImGui::GetIO().MouseDrawCursor = overlay;
         GetImGUI()->ProcessEvent(window, message, wParam, lParam);
+
+        // The game does not translate its key messages, so no WM_CHAR comes: the overlay turns its
+        // keys into text itself, unless the game turns out to translate them after all.
+        if (message == WM_CHAR) {
+            _gameTranslatesKeys = true;
+        }
+        else if (overlay && !_gameTranslatesKeys && (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)) {
+            BYTE keyboard[256] {};
+            wchar_t text[8] {};
+            if (GetKeyboardState(keyboard)) {
+                const int count = ToUnicode(static_cast<UINT>(wParam), (lParam >> 16) & 0xFF, keyboard, text, 8, 0);
+                for (int i = 0; i < count; ++i) {
+                    if (text[i] >= 0x20) {
+                        ImGui::GetIO().AddInputCharacterUTF16(text[i]);
+                    }
+                }
+            }
+        }
         return overlay && IsInputMessage(message);
     }
 
