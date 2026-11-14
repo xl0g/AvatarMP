@@ -10,6 +10,8 @@
 #include <MinHook.h>
 
 #include <atomic>
+#include <mutex>
+#include <utility>
 #include <cstdio>
 #include <cstring>
 
@@ -145,8 +147,145 @@ namespace AvatarMP::Game {
             }
         }
 
+        // --- Test spawn (F9) and despawn (F10) of an NPC near the player ---
+
+        // SpawnMgr::SpawnNPC (docs/re/spawn.md 3a): returns the spawn record or null.
+        using SpawnNPC_t     = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, const float *, float, const int *, void *, const int *, const int *, const uint64_t *, const uint64_t *, const int *, const uint64_t *, const int *);
+        using DespawnGroup_t = void(__fastcall *)(uintptr_t, const uint64_t *);
+        SpawnNPC_t gSpawnNPC         = nullptr;
+        DespawnGroup_t gDespawnGroup = nullptr;
+        constexpr uintptr_t kNullGuidRva       = 0x9A832E8; // build-specific: the null 128-bit GUID
+        constexpr uintptr_t kConfigFaction     = 0x1554;
+        constexpr uintptr_t kRecordAgentHandle = 0x08;
+        constexpr uintptr_t kHandleEntity      = 0x28;
+        constexpr uintptr_t kRecordGroup       = 0x50;
+        constexpr uintptr_t kEntityPosition    = 0x94;
+
+        std::mutex gRequestMutex;
+        bool gSpawnRequested   = false;
+        bool gDespawnRequested = false;
+        float gSpawnPosition[3] {};
+        float gSpawnHeading = 0.0f;
+        uintptr_t gSpawnedRecord = 0;
+        uint64_t gSpawnedGroup[2] {};
+        ULONGLONG gSpawnedAt = 0;
+
+        // The config named `wanted` in the server's NPC config database, or 0.
+        uintptr_t FindConfig(const char *wanted) {
+            uintptr_t realm = 0, db = 0, entries = 0;
+            uint32_t count = 0;
+            if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmConfigDatabase, &db) || !db || !ReadPointer(db + kMapEntries, &entries) || !ReadU32(db + kMapCount, &count)) {
+                return 0;
+            }
+            for (uint32_t i = 0; i < count; ++i) {
+                uintptr_t config = 0;
+                char name[160] {};
+                if (ReadPointer(entries + i * 0x18 + 0x10, &config) && config && ReadEngineString(config + kConfigName, name, sizeof(name)) && std::strcmp(name, wanted) == 0) {
+                    return config;
+                }
+            }
+            return 0;
+        }
+
+        // No C++ objects: guarded calls into the game.
+        bool CallSpawn(uintptr_t manager, uintptr_t config, const float *position, float heading, int faction, uintptr_t *record) {
+            __try {
+                const int reason = 5; // ScriptedSpawn
+                const int mode   = 3; // create the agent now
+                const int zero   = 0;
+                const uint64_t recordId[2] {0, 0};
+                const auto *nullGuid = reinterpret_cast<const uint64_t *>(gBase + kNullGuidRva);
+                *record              = gSpawnNPC(manager, config, position, heading, &reason, nullptr, &mode, &faction, recordId, nullGuid, &zero, nullGuid, &zero);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool CallDespawn(uintptr_t manager, const uint64_t *group) {
+            __try {
+                gDespawnGroup(manager, group);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // The spawn manager last built, if it still belongs to its world.
+        uintptr_t CurrentSpawnManager() {
+            const uintptr_t manager = gLastSpawnManager.load();
+            uintptr_t back          = 0;
+            return manager && ReadPointer(manager + kSpawnManagerWorld, &back) && back == gLastSpawnManagerWorld.load() ? manager : 0;
+        }
+
+        void ProcessTestRequests() {
+            bool spawn = false, despawn = false;
+            float position[3] {};
+            float heading = 0.0f;
+            {
+                std::lock_guard lock(gRequestMutex);
+                spawn   = std::exchange(gSpawnRequested, false);
+                despawn = std::exchange(gDespawnRequested, false);
+                std::memcpy(position, gSpawnPosition, sizeof(position));
+                heading = gSpawnHeading;
+            }
+            const uintptr_t manager = CurrentSpawnManager();
+            if ((spawn || despawn) && (!manager || !gSpawnNPC || !gDespawnGroup)) {
+                Core::Trace("test spawn: no spawn manager (%p) or functions", reinterpret_cast<void *>(manager));
+                return;
+            }
+            if (despawn && gSpawnedRecord) {
+                const bool ok = CallDespawn(manager, gSpawnedGroup);
+                Core::Trace("test spawn: despawn group %016llX%016llX: %s", static_cast<unsigned long long>(gSpawnedGroup[0]), static_cast<unsigned long long>(gSpawnedGroup[1]), ok ? "done" : "CRASHED (caught)");
+                gSpawnedRecord = 0;
+            }
+            if (spawn && gSpawnedRecord) {
+                Core::Trace("test spawn: one is already out (F10 removes it)");
+            }
+            else if (spawn) {
+                const uintptr_t config = FindConfig("navi_fake_player");
+                uint32_t faction       = 0;
+                if (config) {
+                    ReadU32(config + kConfigFaction, &faction);
+                }
+                uintptr_t record = 0;
+                const bool ok    = config && CallSpawn(manager, config, position, heading, static_cast<int>(faction), &record);
+                Core::Trace("test spawn: config %p (faction %u) at %.1f %.1f %.1f: %s, record %p", reinterpret_cast<void *>(config), faction, position[0], position[1], position[2],
+                    !config ? "NO CONFIG" : (ok ? "called" : "CRASHED (caught)"), reinterpret_cast<void *>(record));
+                if (ok && record) {
+                    gSpawnedRecord = record;
+                    ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&gSpawnedGroup[0]));
+                    ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&gSpawnedGroup[1]));
+                    gSpawnedAt = GetTickCount64();
+                }
+            }
+            // Where the spawned agent is, a few times after the spawn.
+            if (gSpawnedRecord && gSpawnedAt) {
+                const ULONGLONG age = GetTickCount64() - gSpawnedAt;
+                static ULONGLONG lastAge = 0;
+                if (age < 6000 && age / 1000 != lastAge / 1000) {
+                    lastAge          = age;
+                    uintptr_t handle = 0, agent = 0;
+                    float where[3] {};
+                    ReadPointer(gSpawnedRecord + kRecordAgentHandle, &handle);
+                    if (handle) {
+                        ReadPointer(handle + kHandleEntity, &agent);
+                    }
+                    if (agent) {
+                        ReadPointer(agent + kEntityPosition, reinterpret_cast<uintptr_t *>(where));
+                        ReadU32(agent + kEntityPosition + 8, reinterpret_cast<uint32_t *>(&where[2]));
+                    }
+                    Core::Trace("test spawn: after %llu ms, record %p, agent handle %p, agent %p at %.1f %.1f %.1f", age, reinterpret_cast<void *>(gSpawnedRecord), reinterpret_cast<void *>(handle), reinterpret_cast<void *>(agent),
+                        where[0], where[1], where[2]);
+                }
+            }
+        }
+
         // On the server thread, after the game's own tick.
         void OnServerTick(uintptr_t worldOwner) {
+            ProcessTestRequests();
             static ULONGLONG lastReport = 0;
             const ULONGLONG now         = GetTickCount64();
             if (now - lastReport < 10000) {
@@ -204,6 +343,10 @@ namespace AvatarMP::Game {
         }
         Core::Trace("server: WorldOwner::Tick at %p hooked: %s (render thread %lu)", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no", GetCurrentThreadId());
 
+        gSpawnNPC     = reinterpret_cast<SpawnNPC_t>(FindPattern("48 8B C4 55 53 48 8D A8 68 FF FF FF 48 81 EC 88 01 00 00 48 89 70"));
+        gDespawnGroup = reinterpret_cast<DespawnGroup_t>(FindPattern("48 89 74 24 10 57 48 83 EC 20 48 8B F1 48 8B 49 28 E8"));
+        Core::Trace("server: SpawnNPC at %p, DespawnGroup at %p", reinterpret_cast<void *>(gSpawnNPC), reinterpret_cast<void *>(gDespawnGroup));
+
         if (const auto ctor = FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B EA 48 8B D9 E8 ? ? ? ? 33")) {
             if (MH_CreateHook(reinterpret_cast<void *>(ctor), reinterpret_cast<LPVOID>(&SpawnManagerCtor), reinterpret_cast<void **>(&SpawnManagerCtor_original)) == MH_OK) {
                 MH_EnableHook(reinterpret_cast<void *>(ctor));
@@ -214,6 +357,18 @@ namespace AvatarMP::Game {
             Core::Trace("server: spawn manager constructor pattern not found");
         }
         return status == MH_OK;
+    }
+
+    void RequestTestSpawn(const float position[3], float heading) {
+        std::lock_guard lock(gRequestMutex);
+        std::memcpy(gSpawnPosition, position, sizeof(gSpawnPosition));
+        gSpawnHeading   = heading;
+        gSpawnRequested = true;
+    }
+
+    void RequestTestDespawn() {
+        std::lock_guard lock(gRequestMutex);
+        gDespawnRequested = true;
     }
 
     bool ReadAgentConfigName(uintptr_t agent, char *name, size_t size) {

@@ -177,6 +177,21 @@ namespace AvatarMP::Core {
         if (!down && key != ImGuiKey_None) {
             ImGui::GetIO().AddKeyEvent(key, false);
         }
+        // Test: F9 spawns an NPC 3 m from the player, F10 removes it (docs/re/spawn.md).
+        if (down && vk == VK_F9 && !OverlayHasInput()) {
+            Game::LocalPlayerState player;
+            if (Game::ReadLocalPlayer(player)) {
+                const float position[3] {player.position[0] + 3.0f, player.position[1], player.position[2]};
+                Game::RequestTestSpawn(position, player.heading);
+                Trace("test spawn requested");
+            }
+            return;
+        }
+        if (down && vk == VK_F10 && !OverlayHasInput()) {
+            Game::RequestTestDespawn();
+            Trace("test despawn requested");
+            return;
+        }
         if (down && vk == VK_F8) {
             _connectWindowVisible = !_connectWindowVisible;
             return;
