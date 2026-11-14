@@ -9,6 +9,7 @@
 
 #include <MinHook.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -34,6 +35,20 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kConfigHolderConfig    = 0x20;
 
         uintptr_t gBase = 0;
+
+        // Spawn managers as the game builds them, with the world each belongs to.
+        using SpawnManagerCtor_t                    = uintptr_t(__fastcall *)(uintptr_t, uintptr_t);
+        SpawnManagerCtor_t SpawnManagerCtor_original = nullptr;
+        std::atomic<uintptr_t> gLastSpawnManager {0};
+        std::atomic<uintptr_t> gLastSpawnManagerWorld {0};
+
+        uintptr_t __fastcall SpawnManagerCtor(uintptr_t self, uintptr_t world) {
+            const uintptr_t result = SpawnManagerCtor_original(self, world);
+            gLastSpawnManager      = self;
+            gLastSpawnManagerWorld = world;
+            Core::Trace("server: spawn manager %p built for world %p on thread %lu", reinterpret_cast<void *>(self), reinterpret_cast<void *>(world), GetCurrentThreadId());
+            return result;
+        }
 
         // Guarded reads: no C++ objects in these functions, __try cannot unwind them.
         bool ReadPointer(uintptr_t address, uintptr_t *out) {
@@ -154,9 +169,16 @@ namespace AvatarMP::Game {
                 reinterpret_cast<void *>(world), reinterpret_cast<void *>(spawner), reinterpret_cast<void *>(spawnerWorld), spawner && spawnerWorld == world ? "consistent" : "MISMATCH");
             DumpConfigDatabase();
 
-            static bool searched = false;
-            if (!spawner && world && !searched) {
-                searched = true;
+            if (const uintptr_t manager = gLastSpawnManager.load()) {
+                uintptr_t back = 0;
+                ReadPointer(manager + kSpawnManagerWorld, &back);
+                Core::Trace("server: last spawn manager built %p, world %p (now points at %p), the server's world is %p", reinterpret_cast<void *>(manager), reinterpret_cast<void *>(gLastSpawnManagerWorld.load()),
+                    reinterpret_cast<void *>(back), reinterpret_cast<void *>(world));
+            }
+
+            static int searches = 0;
+            if (!spawner && world && searches < 6) {
+                ++searches;
                 SearchSpawnManager("world owner", worldOwner, 0x400);
                 SearchSpawnManager("server", rogue, 0x800);
                 SearchSpawnManager("world", world, 0x800);
@@ -181,6 +203,16 @@ namespace AvatarMP::Game {
             MH_EnableHook(reinterpret_cast<void *>(target));
         }
         Core::Trace("server: WorldOwner::Tick at %p hooked: %s (render thread %lu)", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no", GetCurrentThreadId());
+
+        if (const auto ctor = FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B EA 48 8B D9 E8 ? ? ? ? 33")) {
+            if (MH_CreateHook(reinterpret_cast<void *>(ctor), reinterpret_cast<LPVOID>(&SpawnManagerCtor), reinterpret_cast<void **>(&SpawnManagerCtor_original)) == MH_OK) {
+                MH_EnableHook(reinterpret_cast<void *>(ctor));
+                Core::Trace("server: spawn manager constructor at %p hooked", reinterpret_cast<void *>(ctor));
+            }
+        }
+        else {
+            Core::Trace("server: spawn manager constructor pattern not found");
+        }
         return status == MH_OK;
     }
 
