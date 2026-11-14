@@ -50,7 +50,7 @@ namespace AvatarMP::Core {
         int _port                  = 27015;
         char _nickname[64]         = "Player";
         std::string _status;
-        bool _gameTranslatesKeys = false;
+        int _charactersTraced = 0;
         // How keys reach the window: key messages, or raw input only.
         bool _legacyKeys    = false;
         bool _rawKeys       = false;

@@ -104,10 +104,10 @@ namespace AvatarMP::Core {
         const LPARAM flags = 1 | (static_cast<LPARAM>(scanCode & 0xFF) << 16) | (repeat ? (1L << 30) : 0) | (down ? 0 : (3L << 30));
         QueueImGuiMessage(window, down ? WM_KEYDOWN : WM_KEYUP, vk, flags);
 
-        // The game does not translate its keys, so no WM_CHAR comes: the overlay turns them into
-        // text itself, from the modifier keys as they are now (raw input leaves the thread's
-        // keyboard state behind).
-        if (down && !_gameTranslatesKeys) {
+        // The game translates only some of its keys into WM_CHAR, so the overlay turns every key
+        // into text itself, from the modifier keys as they are now (raw input leaves the thread's
+        // keyboard state behind), and leaves the game's WM_CHAR out.
+        if (down) {
             BYTE keyboard[256] {};
             for (const int key : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) {
                 keyboard[key] = (GetAsyncKeyState(key) & 0x8000) ? 0x80 : 0;
@@ -119,6 +119,10 @@ namespace AvatarMP::Core {
             for (int i = 0; i < count; ++i) {
                 if (text[i] >= 0x20) {
                     QueueImGuiCharacter(text[i]);
+                    if (_charactersTraced < 20) {
+                        ++_charactersTraced;
+                        Trace("typed U+%04X (key %02X, chat %s)", text[i], vk, GetChatBox().IsInputActive() ? "open" : "closed");
+                    }
                 }
             }
         }
@@ -143,11 +147,10 @@ namespace AvatarMP::Core {
             return OnKey(window, static_cast<UINT>(wParam), (lParam >> 16) & 0xFF, down, down && (lParam & (1L << 30)));
         }
         case WM_CHAR:
-            if (!_gameTranslatesKeys) {
-                _gameTranslatesKeys = true;
-                Trace("keyboard: the game translates its keys");
-            }
-            break;
+        case WM_SYSCHAR:
+        case WM_DEADCHAR:
+            // Typed from the key messages already (OnKey).
+            return OverlayHasInput();
         case WM_INPUT: {
             // The game reads the keyboard as raw input, which can leave no key message at all.
             RAWINPUT input {};
