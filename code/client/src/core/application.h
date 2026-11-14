@@ -29,6 +29,8 @@ namespace AvatarMP::Core {
         bool OnWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 
       private:
+        // A key from either path; true when the overlay takes it.
+        bool OnKey(HWND window, UINT vk, UINT scanCode, bool down, bool repeat);
         void DrawConnectWindow();
         void Connect();
         // Whether the overlay currently owns the keyboard and mouse.
@@ -42,6 +44,10 @@ namespace AvatarMP::Core {
         char _nickname[64]         = "Player";
         std::string _status;
         bool _gameTranslatesKeys = false;
+        // How keys reach the window: key messages, or raw input only.
+        bool _legacyKeys    = false;
+        bool _rawKeys       = false;
+        bool _keysDown[256] = {};
     };
 
     extern std::unique_ptr<Application> gApplication;

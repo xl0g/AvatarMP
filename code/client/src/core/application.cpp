@@ -50,44 +50,94 @@ namespace AvatarMP::Core {
         return _connectWindowVisible || GetChatBox().IsInputActive();
     }
 
-    bool Application::OnWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
-        _input->ProcessEvent(window, message, wParam, lParam);
-
+    bool Application::OnKey(HWND window, UINT vk, UINT scanCode, bool down, bool repeat) {
         // F8 shows or hides the connection window; T or Enter starts a chat line once in a session.
-        if (message == WM_KEYDOWN && !(lParam & (1L << 30))) {
-            if (wParam == VK_F8) {
+        if (down && !repeat) {
+            if (vk == VK_F8) {
                 _connectWindowVisible = !_connectWindowVisible;
                 return true;
             }
             auto &chat = GetChatBox();
-            if (!OverlayHasInput() && chat.IsSessionActive() && (wParam == 'T' || wParam == VK_RETURN)) {
+            if (!OverlayHasInput() && chat.IsSessionActive() && (vk == 'T' || vk == VK_RETURN)) {
                 chat.OpenInput();
                 return true;
             }
         }
-
-        const bool overlay = OverlayHasInput();
-        // ImGui draws its own cursor while the overlay has the mouse: the game hides the system one.
-        ImGui::GetIO().MouseDrawCursor = overlay;
-        GetImGUI()->ProcessEvent(window, message, wParam, lParam);
-
-        // The game does not translate its key messages, so no WM_CHAR comes: the overlay turns its
-        // keys into text itself, unless the game turns out to translate them after all.
-        if (message == WM_CHAR) {
-            _gameTranslatesKeys = true;
+        if (!OverlayHasInput()) {
+            return false;
         }
-        else if (overlay && !_gameTranslatesKeys && (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)) {
+
+        const LPARAM flags = 1 | (static_cast<LPARAM>(scanCode & 0xFF) << 16) | (repeat ? (1L << 30) : 0) | (down ? 0 : (3L << 30));
+        GetImGUI()->ProcessEvent(window, down ? WM_KEYDOWN : WM_KEYUP, vk, flags);
+
+        // The game does not translate its keys, so no WM_CHAR comes: the overlay turns them into
+        // text itself, from the modifier keys as they are now (raw input leaves the thread's
+        // keyboard state behind).
+        if (down && !_gameTranslatesKeys) {
             BYTE keyboard[256] {};
+            for (const int key : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) {
+                keyboard[key] = (GetAsyncKeyState(key) & 0x8000) ? 0x80 : 0;
+            }
+            keyboard[VK_CAPITAL] = (GetKeyState(VK_CAPITAL) & 1) ? 1 : 0;
+            keyboard[vk]         = 0x80;
             wchar_t text[8] {};
-            if (GetKeyboardState(keyboard)) {
-                const int count = ToUnicode(static_cast<UINT>(wParam), (lParam >> 16) & 0xFF, keyboard, text, 8, 0);
-                for (int i = 0; i < count; ++i) {
-                    if (text[i] >= 0x20) {
-                        ImGui::GetIO().AddInputCharacterUTF16(text[i]);
-                    }
+            const int count = ToUnicode(vk, scanCode, keyboard, text, 8, 0);
+            for (int i = 0; i < count; ++i) {
+                if (text[i] >= 0x20) {
+                    ImGui::GetIO().AddInputCharacterUTF16(text[i]);
                 }
             }
         }
+        return true;
+    }
+
+    bool Application::OnWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+        _input->ProcessEvent(window, message, wParam, lParam);
+        // ImGui draws its own cursor while the overlay has the mouse: the game hides the system one.
+        ImGui::GetIO().MouseDrawCursor = OverlayHasInput();
+
+        switch (message) {
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+        case WM_KEYUP:
+        case WM_SYSKEYUP: {
+            if (!_legacyKeys) {
+                _legacyKeys = true;
+                Trace("keyboard: window key messages");
+            }
+            const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+            return OnKey(window, static_cast<UINT>(wParam), (lParam >> 16) & 0xFF, down, down && (lParam & (1L << 30)));
+        }
+        case WM_CHAR:
+            if (!_gameTranslatesKeys) {
+                _gameTranslatesKeys = true;
+                Trace("keyboard: the game translates its keys");
+            }
+            break;
+        case WM_INPUT: {
+            // The game reads the keyboard as raw input, which can leave no key message at all.
+            RAWINPUT input {};
+            UINT size = sizeof(input);
+            if (!_legacyKeys && GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) && input.header.dwType == RIM_TYPEKEYBOARD) {
+                if (!_rawKeys) {
+                    _rawKeys = true;
+                    Trace("keyboard: raw input only");
+                }
+                const auto &key = input.data.keyboard;
+                if (key.VKey != 0 && key.VKey != 0xFF) {
+                    const bool down   = !(key.Flags & RI_KEY_BREAK);
+                    const bool repeat = down && _keysDown[key.VKey & 0xFF];
+                    _keysDown[key.VKey & 0xFF] = down;
+                    if (OnKey(window, key.VKey, key.MakeCode, down, repeat)) {
+                        return true;
+                    }
+                }
+            }
+        } break;
+        }
+
+        const bool overlay = OverlayHasInput();
+        GetImGUI()->ProcessEvent(window, message, wParam, lParam);
         return overlay && IsInputMessage(message);
     }
 
