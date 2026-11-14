@@ -10,5 +10,6 @@ namespace AvatarMP {
 
         void OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info) override;
         void OnPlayerDisconnect(MafiaNet::PeerGuid guid) override;
+        void OnChatMessage(uint64_t senderNetworkId, const std::string &text) override;
     };
 } // namespace AvatarMP
