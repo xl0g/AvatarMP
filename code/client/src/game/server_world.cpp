@@ -618,12 +618,22 @@ namespace AvatarMP::Game {
         gDespawnGroup = reinterpret_cast<DespawnGroup_t>(FindPattern("48 89 74 24 10 57 48 83 EC 20 48 8B F1 48 8B 49 28 E8"));
         Core::Trace("server: SpawnNPC at %p, DespawnGroup at %p", reinterpret_cast<void *>(gSpawnNPC), reinterpret_cast<void *>(gDespawnGroup));
 
-        gOperatorNew     = reinterpret_cast<OperatorNew_t>(FindPattern("33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33"));
-        gMoveRequestCtor = reinterpret_cast<MoveRequestCtor_t>(FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 33 ED 48 8B F1 89"));
-        gMoveRequestDtor = reinterpret_cast<MoveRequestDtor_t>(FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B D9 48 8B 89 08"));
-        gMoveTargetCtor  = reinterpret_cast<MoveTargetCtor_t>(FindPattern("45 33 C9 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ? 48 89 01 44 89 49 08 4C 89 49 10 4C 89 49 18 8B 02 89 41 20"));
-        gMoveRequest     = reinterpret_cast<MoveRequestFn_t>(FindPattern("48 89 5C 24 18 56 57 41 56 48 83 EC 20 48 8B F1 49"));
-        gPerceptionOff   = reinterpret_cast<PerceptionOff_t>(FindPattern("48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 48 8B F1 E8"));
+        // Patterns are checked against where docs/re/locomotion.md found each function in this build:
+        // a near-identical neighbour matched one of them once, and calling it crashed the game.
+        const auto expect = [](const char *name, const char *pattern, uintptr_t rva) -> uintptr_t {
+            const uintptr_t found = FindPattern(pattern);
+            if (found != gBase + rva) {
+                Core::Trace("server: %s found at %p, expected %p: not used", name, reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + rva));
+                return 0;
+            }
+            return found;
+        };
+        gOperatorNew     = reinterpret_cast<OperatorNew_t>(expect("operator new", "33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33", 0x7C270));
+        gMoveRequestCtor = reinterpret_cast<MoveRequestCtor_t>(expect("MoveRequest ctor", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 33 ED 48 8B F1 89", 0x8A8490));
+        gMoveRequestDtor = reinterpret_cast<MoveRequestDtor_t>(expect("MoveRequest dtor", "48 89 5C 24 08 57 48 83 EC 20 48 8B D9 48 8B 89 08", 0x8C1490));
+        gMoveTargetCtor  = reinterpret_cast<MoveTargetCtor_t>(gBase + 0x1AC2800); // its pattern also matches 0x141ABDA90
+        gMoveRequest     = reinterpret_cast<MoveRequestFn_t>(expect("MoveComp::Request", "48 89 5C 24 18 56 57 41 56 48 83 EC 20 48 8B F1 49", 0x132E9B0));
+        gPerceptionOff   = reinterpret_cast<PerceptionOff_t>(expect("Perception off", "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 48 8B F1 E8", 0xC24A90));
         Core::Trace("server: locomotion new %p, request ctor %p dtor %p, target ctor %p, request %p, perception off %p", reinterpret_cast<void *>(gOperatorNew), reinterpret_cast<void *>(gMoveRequestCtor),
             reinterpret_cast<void *>(gMoveRequestDtor), reinterpret_cast<void *>(gMoveTargetCtor), reinterpret_cast<void *>(gMoveRequest), reinterpret_cast<void *>(gPerceptionOff));
 
