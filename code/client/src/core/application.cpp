@@ -2,6 +2,8 @@
 
 #include "trace.h"
 
+#include "game/local_player.h"
+
 #include "shared/entities/register_entities.h"
 #include "shared/version.h"
 
@@ -34,6 +36,7 @@ namespace AvatarMP::Core {
 
     void Application::PostInit() {
         Shared::Entities::RegisterEntities();
+        Game::InitLocalPlayer();
         Framework::Logging::GetLogger("AvatarMP")->info("Client initialized");
     }
 
@@ -47,7 +50,38 @@ namespace AvatarMP::Core {
     }
 
     bool Application::OverlayHasInput() const {
-        return _connectWindowVisible || GetChatBox().IsInputActive();
+        return _connectWindowVisible || _openChatRequested || GetChatBox().IsInputActive();
+    }
+
+    void Application::QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+        std::lock_guard lock(_pendingMutex);
+        _pending.push_back({window, message, wParam, lParam, 0});
+    }
+
+    void Application::QueueImGuiCharacter(wchar_t character) {
+        std::lock_guard lock(_pendingMutex);
+        _pending.push_back({nullptr, 0, 0, 0, character});
+    }
+
+    void Application::FlushInput() {
+        std::vector<PendingEvent> pending;
+        {
+            std::lock_guard lock(_pendingMutex);
+            pending.swap(_pending);
+        }
+        if (_openChatRequested.exchange(false)) {
+            GetChatBox().OpenInput();
+        }
+        for (const auto &event : pending) {
+            if (event.character) {
+                ImGui::GetIO().AddInputCharacterUTF16(event.character);
+            }
+            else {
+                GetImGUI()->ProcessEvent(event.window, event.message, event.wParam, event.lParam);
+            }
+        }
+        // ImGui draws its own cursor while the overlay has the mouse: the game hides the system one.
+        ImGui::GetIO().MouseDrawCursor = OverlayHasInput();
     }
 
     bool Application::OnKey(HWND window, UINT vk, UINT scanCode, bool down, bool repeat) {
@@ -59,7 +93,7 @@ namespace AvatarMP::Core {
             }
             auto &chat = GetChatBox();
             if (!OverlayHasInput() && chat.IsSessionActive() && (vk == 'T' || vk == VK_RETURN)) {
-                chat.OpenInput();
+                _openChatRequested = true;
                 return true;
             }
         }
@@ -68,7 +102,7 @@ namespace AvatarMP::Core {
         }
 
         const LPARAM flags = 1 | (static_cast<LPARAM>(scanCode & 0xFF) << 16) | (repeat ? (1L << 30) : 0) | (down ? 0 : (3L << 30));
-        GetImGUI()->ProcessEvent(window, down ? WM_KEYDOWN : WM_KEYUP, vk, flags);
+        QueueImGuiMessage(window, down ? WM_KEYDOWN : WM_KEYUP, vk, flags);
 
         // The game does not translate its keys, so no WM_CHAR comes: the overlay turns them into
         // text itself, from the modifier keys as they are now (raw input leaves the thread's
@@ -84,7 +118,7 @@ namespace AvatarMP::Core {
             const int count = ToUnicode(vk, scanCode, keyboard, text, 8, 0);
             for (int i = 0; i < count; ++i) {
                 if (text[i] >= 0x20) {
-                    ImGui::GetIO().AddInputCharacterUTF16(text[i]);
+                    QueueImGuiCharacter(text[i]);
                 }
             }
         }
@@ -92,9 +126,9 @@ namespace AvatarMP::Core {
     }
 
     bool Application::OnWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+        // This runs on the window's thread and ImGui renders on the presenting one: what ImGui must
+        // see is queued for FlushInput.
         _input->ProcessEvent(window, message, wParam, lParam);
-        // ImGui draws its own cursor while the overlay has the mouse: the game hides the system one.
-        ImGui::GetIO().MouseDrawCursor = OverlayHasInput();
 
         switch (message) {
         case WM_KEYDOWN:
@@ -137,13 +171,22 @@ namespace AvatarMP::Core {
         }
 
         const bool overlay = OverlayHasInput();
-        GetImGUI()->ProcessEvent(window, message, wParam, lParam);
+        QueueImGuiMessage(window, message, wParam, lParam);
         return overlay && IsInputMessage(message);
     }
 
     void Application::PostUpdate() {
         GetImGUI()->PushWidget([this]() {
             Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_RIGHT_BOTTOM, fmt::format("AvatarMP {}", AvatarMP::Version::rel));
+            // Test of docs/re/player.md: the local player as the game holds it.
+            Game::LocalPlayerState player;
+            if (Game::ReadLocalPlayer(player)) {
+                Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_LEFT_BOTTOM,
+                    fmt::format("player {:#x}  x {:.2f}  y {:.2f}  z {:.2f}  heading {:.1f} deg", player.entity, player.position[0], player.position[1], player.position[2], player.heading * 57.2957795f));
+            }
+            else {
+                Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_LEFT_BOTTOM, "player: none");
+            }
             GetChatBox().Render();
             if (_connectWindowVisible) {
                 DrawConnectWindow();

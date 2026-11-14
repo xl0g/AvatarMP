@@ -5,7 +5,10 @@
 #include <input/window_input.h>
 #include <integrations/client/instance.h>
 
+#include <atomic>
 #include <memory>
+#include <mutex>
+#include <vector>
 #include <string>
 
 namespace AvatarMP::Core {
@@ -27,10 +30,14 @@ namespace AvatarMP::Core {
         void AttachWindow(HWND window);
         // True when the message is the overlay's and must not reach the game.
         bool OnWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+        // Hands ImGui the window events queued since the last frame; called on the rendering thread.
+        void FlushInput();
 
       private:
         // A key from either path; true when the overlay takes it.
         bool OnKey(HWND window, UINT vk, UINT scanCode, bool down, bool repeat);
+        void QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+        void QueueImGuiCharacter(wchar_t character);
         void DrawConnectWindow();
         void Connect();
         // Whether the overlay currently owns the keyboard and mouse.
@@ -48,6 +55,18 @@ namespace AvatarMP::Core {
         bool _legacyKeys    = false;
         bool _rawKeys       = false;
         bool _keysDown[256] = {};
+
+        // Window events for ImGui, from the window's thread to the rendering one.
+        struct PendingEvent {
+            HWND window;
+            UINT message;
+            WPARAM wParam;
+            LPARAM lParam;
+            wchar_t character; // nonzero: a character to type
+        };
+        std::mutex _pendingMutex;
+        std::vector<PendingEvent> _pending;
+        std::atomic_bool _openChatRequested {false};
     };
 
     extern std::unique_ptr<Application> gApplication;

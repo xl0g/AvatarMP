@@ -277,6 +277,7 @@ namespace {
         if (auto *app = AvatarMP::Core::gApplication.get(); app && app->IsInitialized()) {
             ++gFrames;
             FollowSwapChain(app, swapChain);
+            app->FlushInput();
             app->Update();
             app->Render();
             // The overlay goes on the back buffer about to be presented, recorded and submitted on

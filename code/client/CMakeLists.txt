@@ -5,6 +5,8 @@ set(AVATARMP_CLIENT_FILES
     src/core/dump.cpp
     src/core/trace.cpp
     src/core/hooks/swap_chain.cpp
+    src/game/local_player.cpp
+    src/game/patterns.cpp
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
 )
 
