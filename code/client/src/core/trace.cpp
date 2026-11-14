@@ -15,10 +15,12 @@ namespace AvatarMP::Core {
     namespace {
         std::mutex gTraceMutex;
         std::atomic_int gExceptionsTraced {0};
+        std::atomic_uint64_t gExceptionsRaised {0};
         constexpr int kMaxExceptionsTraced = 64;
 
         LONG CALLBACK TraceException(EXCEPTION_POINTERS *info) {
             const auto code = info->ExceptionRecord->ExceptionCode;
+            gExceptionsRaised.fetch_add(1, std::memory_order_relaxed);
             // Thread naming and debug output are raised as exceptions all the time.
             if (code == 0x406D1388 || code == DBG_PRINTEXCEPTION_C || code == 0x4001000A) {
                 return EXCEPTION_CONTINUE_SEARCH;
@@ -55,6 +57,10 @@ namespace AvatarMP::Core {
         va_end(args);
         fputc('\n', file);
         fclose(file);
+    }
+
+    uint64_t ExceptionsRaised() {
+        return gExceptionsRaised.load(std::memory_order_relaxed);
     }
 
     void DescribeAddress(const void *address, char *out, size_t size) {

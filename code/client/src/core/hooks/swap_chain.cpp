@@ -225,8 +225,11 @@ namespace {
             lastReport         = now;
             const char *source = nullptr;
             auto *queue        = PresentQueue(swapChain, source);
-            AvatarMP::Core::Trace("frame %d: swap chain %p, presenting queue %p (%s), overlay queue %p%s", gFrames, swapChain, queue, source, backend->GetCommandQueue(),
-                queue && queue != backend->GetCommandQueue() ? " - MISMATCH" : "");
+            static uint64_t lastExceptions = 0;
+            const uint64_t exceptions      = AvatarMP::Core::ExceptionsRaised();
+            AvatarMP::Core::Trace("frame %d: swap chain %p, presenting queue %p (%s), overlay queue %p%s, %llu exceptions in 5 s", gFrames, swapChain, queue, source, backend->GetCommandQueue(),
+                queue && queue != backend->GetCommandQueue() ? " - MISMATCH" : "", static_cast<unsigned long long>(exceptions - lastExceptions));
+            lastExceptions = exceptions;
         }
     }
 

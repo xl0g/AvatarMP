@@ -307,10 +307,8 @@ namespace AvatarMP::Core {
             // Test of docs/re/player.md: the local player as the game holds it.
             Game::LocalPlayerState player;
             if (Game::ReadLocalPlayer(player)) {
-                char config[160] = "?";
-                Game::ReadAgentConfigName(player.entity, config, sizeof(config));
                 Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_LEFT_BOTTOM,
-                    fmt::format("player {:#x}  x {:.2f}  y {:.2f}  z {:.2f}  heading {:.1f} deg  config {}", player.entity, player.position[0], player.position[1], player.position[2], player.heading * 57.2957795f, config));
+                    fmt::format("player {:#x}  x {:.2f}  y {:.2f}  z {:.2f}  heading {:.1f} deg", player.entity, player.position[0], player.position[1], player.position[2], player.heading * 57.2957795f));
             }
             else {
                 Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_LEFT_BOTTOM, "player: none");
