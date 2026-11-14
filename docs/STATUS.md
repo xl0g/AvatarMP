@@ -70,6 +70,15 @@ MafiaHub's CONTRIBUTING.md also requires written permission for a custom launche
 - **The game presents through Streamline** (`sl.interposer.dll`), from another thread than the one submitting its frames, on a single direct queue. The client starts on that queue and on the real swap chain (3440x1440, 3 buffers). It records the overlay on the back buffer (`D3D12Backend::Begin`, ImGui, `End`) just before `Present`. The overlay shows: the AvatarMP version in the corner.
 - **The dump works.** `dump.flag` produced `afop_dump.exe` (350 MB) on the first frame.
 
+### Remote players as characters (2026-11-14)
+
+- **The game's server.** It runs in the process on its own thread (`WorldOwner::Tick`, hooked). Its spawn manager is caught when the game builds it at level load (its constructor is hooked). The path in `spawn.md` (server world +0x328) was empty in game.
+- **NPC configs.** The database lists 1,809 configs, written to [docs/re/npc_configs.txt](re/npc_configs.txt). `navi_fake_player` has no head; `navi_rainforest_hunter_male1` is a full Na'vi (the default, set in the F8 window).
+- **Remote players.** Each remote player gets a character spawned with `SpawnMgr::SpawnNPC` (create mode 3, reason 5), teleported every server tick to the replicated pose through the movement component's vtable `+0xC8`, and despawned through `DespawnGroup`. This works with the server's test bot: the character follows the bot and keeps its head.
+- **No walking animation.** Teleporting bypasses locomotion, so the character slides in its idle pose. Locomotion orders are being looked for (`docs/re/locomotion.md`).
+- **Performance.** Work on every server tick dropped the frame rate to about 10 fps, so the tick hook returns at once when it has nothing to do.
+- **F9 does not reach the client** on this setup. F10 toggles a test NPC.
+
 ## Next steps
 
 1. Analyse `afop.exe` in Ghidra (`tools/re/ghidra_import.sh`) and find the game's main loop and its entity and player classes, from strings and vtables.
