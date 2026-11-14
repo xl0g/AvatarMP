@@ -4,13 +4,18 @@
 
 #include "game/local_player.h"
 
+#include "shared/entities/player_entity.h"
 #include "shared/entities/register_entities.h"
 #include "shared/version.h"
 
 #include <external/imgui/widgets/corner_text.h>
 #include <external/imgui/wrapper.h>
 #include <logging/logger.h>
+#include <core_modules.h>
 #include <networking/network_client.h>
+#include <networking/replication/replication_manager.h>
+
+#include <glm/gtc/quaternion.hpp>
 
 #include <fmt/format.h>
 #include <imgui.h>
@@ -222,9 +227,56 @@ namespace AvatarMP::Core {
         return overlay && IsInputMessage(message);
     }
 
+    namespace {
+        // Heading in radians about the up axis (z) of a rotation, and back.
+        float HeadingOf(const glm::quat &rotation) {
+            return std::atan2(2.0f * (rotation.w * rotation.z + rotation.x * rotation.y), 1.0f - 2.0f * (rotation.y * rotation.y + rotation.z * rotation.z));
+        }
+        glm::quat RotationOf(float heading) {
+            return glm::angleAxis(heading, glm::vec3(0.0f, 0.0f, 1.0f));
+        }
+    } // namespace
+
+    void Application::SyncPlayers() {
+        auto *replication = Framework::CoreModules::GetReplication();
+        if (!replication) {
+            _remotePlayers.clear();
+            return;
+        }
+        // Our avatar carries the character's pose; the Framework sends it upstream as it changes.
+        Game::LocalPlayerState local;
+        const bool hasLocal = Game::ReadLocalPlayer(local);
+        const glm::vec3 localPosition {local.position[0], local.position[1], local.position[2]};
+        const auto self = replication->GetMyGUID();
+        _remotePlayers.clear();
+        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+            auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
+            if (!player) {
+                return;
+            }
+            if (player->ownerGUID == self) {
+                if (hasLocal) {
+                    player->position = localPosition;
+                    player->rotation = RotationOf(local.heading);
+                }
+                return;
+            }
+            _remotePlayers.push_back(fmt::format("{}  {:.1f} m  ({:.1f}, {:.1f}, {:.1f})  heading {:.0f} deg", player->nickname, hasLocal ? glm::distance(player->position, localPosition) : 0.0f, player->position.x, player->position.y,
+                player->position.z, HeadingOf(player->rotation) * 57.2957795f));
+        });
+    }
+
     void Application::PostUpdate() {
+        SyncPlayers();
         GetImGUI()->PushWidget([this]() {
             Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_RIGHT_BOTTOM, fmt::format("AvatarMP {}", AvatarMP::Version::rel));
+            if (!_remotePlayers.empty()) {
+                std::string list = "Players:";
+                for (const auto &line : _remotePlayers) {
+                    list += "\n" + line;
+                }
+                Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_LEFT_TOP, list);
+            }
             // Test of docs/re/player.md: the local player as the game holds it.
             Game::LocalPlayerState player;
             if (Game::ReadLocalPlayer(player)) {

@@ -8,6 +8,12 @@
 #include <networking/rpc/chat_message.h>
 #include <networking/replication/replication_manager.h>
 
+#include <glm/gtc/quaternion.hpp>
+
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+
 namespace AvatarMP {
     void Server::PostInit() {
         Framework::Logging::GetLogger("AvatarMP")->info("Server ready");
@@ -15,6 +21,78 @@ namespace AvatarMP {
 
     void Server::PreShutdown() {
         Framework::Logging::GetLogger("AvatarMP")->info("Server shutting down");
+    }
+
+    namespace {
+        Framework::Networking::Replication::ReplicationManager *Replication(Framework::Integrations::Server::Instance &server) {
+            auto *net = server.GetNetworkingEngine()->GetNetworkServer();
+            return net ? net->GetReplicationManager() : nullptr;
+        }
+
+        double Seconds() {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+    } // namespace
+
+    void Server::PostUpdate() {
+        UpdateBot();
+        LogPlayerPositions();
+    }
+
+    void Server::UpdateBot() {
+        auto *replication = Replication(*this);
+        if (!replication || std::getenv("AVATARMP_NO_BOT")) {
+            return;
+        }
+        // The first real player that has sent a position.
+        Shared::Entities::PlayerEntity *anchor = nullptr;
+        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+            auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
+            if (!anchor && player && player->GetNetworkID() != _botId && player->ownerGUID != MafiaNet::UNASSIGNED_PEER_GUID && player->position != glm::vec3(0.0f)) {
+                anchor = player;
+            }
+        });
+        auto *bot = _botId ? dynamic_cast<Shared::Entities::PlayerEntity *>(replication->GetEntityByNetworkID(_botId)) : nullptr;
+        if (!anchor) {
+            if (bot) {
+                replication->DestroyEntity(bot);
+                _botId = 0;
+                Framework::Logging::GetLogger("AvatarMP")->info("Bot removed");
+            }
+            return;
+        }
+        if (!bot) {
+            bot = replication->CreateEntity<Shared::Entities::PlayerEntity>();
+            if (!bot) {
+                return;
+            }
+            bot->nickname = "Bot";
+            _botId        = bot->GetNetworkID();
+            Framework::Logging::GetLogger("AvatarMP")->info("Bot created near {}", anchor->nickname);
+        }
+        // A 4 m circle around the player, once every 12 s, facing where it goes (z up).
+        constexpr float kRadius = 4.0f;
+        constexpr float kPeriod = 12.0f;
+        const float angle       = static_cast<float>(std::fmod(Seconds(), kPeriod) / kPeriod * 2.0 * 3.14159265358979);
+        bot->position           = anchor->position + glm::vec3(std::cos(angle) * kRadius, std::sin(angle) * kRadius, 0.0f);
+        bot->velocity           = glm::vec3(-std::sin(angle), std::cos(angle), 0.0f) * (kRadius * 2.0f * 3.14159265f / kPeriod);
+        bot->rotation           = glm::angleAxis(angle + 3.14159265f / 2.0f, glm::vec3(0.0f, 0.0f, 1.0f));
+    }
+
+    void Server::LogPlayerPositions() {
+        static double last = 0.0;
+        const double now   = Seconds();
+        auto *replication  = Replication(*this);
+        if (!replication || now - last < 5.0) {
+            return;
+        }
+        last = now;
+        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+            auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
+            if (player && player->GetNetworkID() != _botId) {
+                Framework::Logging::GetLogger("AvatarMP")->debug("{} at {:.2f} {:.2f} {:.2f}", player->nickname, player->position.x, player->position.y, player->position.z);
+            }
+        });
     }
 
     void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info) {

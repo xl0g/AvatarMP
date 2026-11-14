@@ -43,6 +43,10 @@ namespace AvatarMP::Core {
         // A key going down (or repeating) or up, from PollKeyboard.
         void OnKey(int vk, bool down);
         void QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+        // Sends the character's pose on our avatar and lists the other players.
+        void SyncPlayers();
+        std::vector<std::string> _remotePlayers;
+
         void DrawConnectWindow();
         void Connect();
         // Whether the overlay currently owns the keyboard and mouse.
