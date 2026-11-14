@@ -8,6 +8,7 @@
 #include "core/trace.h"
 
 #include <MinHook.h>
+#include <intrin.h>
 
 #include <atomic>
 #include <string>
@@ -293,6 +294,9 @@ namespace AvatarMP::Game {
             float ordered[3] {};
             ULONGLONG orderedAt = 0;
             bool hasOrder       = false;
+            // The locked MoveTo action driving it, and its target.
+            uintptr_t action = 0;
+            uintptr_t target = 0;
         };
 
         // --- Locomotion orders (docs/re/locomotion.md) ---
@@ -315,9 +319,7 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kNpcMovement           = 0x27F8;
         constexpr size_t kMoveRequestSize          = 0x2550;
 
-        bool HasLocomotion() {
-            return gOperatorNew && gMoveRequestCtor && gMoveRequestDtor && gMoveTargetCtor && gMoveRequest;
-        }
+        bool HasLocomotion();
 
         // Switches the NPC's perception off, so it never notices anyone (no combat, no fleeing).
         bool CallPerceptionOff(uintptr_t agent) {
@@ -388,6 +390,123 @@ namespace AvatarMP::Game {
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return 0;
             }
+        }
+
+        // --- The locked MoveTo action (docs/re/locomotion.md section 3): the behaviour tree can
+        // neither interrupt it nor start actions of its own while it runs, and it is retargeted in
+        // place. ---
+
+        struct NavPos {
+            float x, y, z;
+            uint32_t navA, navB;
+        };
+        using PushMoveTo_t                 = uintptr_t(__fastcall *)(uintptr_t, const void *, bool);
+        using Release_t                    = void(__fastcall *)(uintptr_t);
+        PushMoveTo_t gPushMoveTo           = nullptr;
+        Release_t gRelease                 = nullptr;
+        constexpr uintptr_t kNpcActions    = 0x2890;
+        constexpr uintptr_t kActionState   = 0x24; // 2 just created, 3 running, 0/1 finished
+        constexpr uintptr_t kActionLocked  = 0x37;
+        constexpr uintptr_t kActionResubmit = 0x6C;
+        constexpr uintptr_t kTargetNavPos  = 0x20; // x, y, z, navA, navB
+        constexpr uintptr_t kTargetSpeed   = 0x4C;
+
+        // The position snapped onto the nav-mesh; false when it is off the mesh.
+        bool ProjectNav(uintptr_t agent, const float *position, NavPos *out) {
+            __try {
+                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+                if (!npc) {
+                    return false;
+                }
+                *out = {0.0f, 0.0f, 0.0f, 0xFFFFFFFFu, 0xFFFFFFFFu};
+                using NavType_t      = uint64_t(__fastcall *)(uintptr_t);
+                using NavProject_t   = bool(__fastcall *)(uintptr_t, void *, const float *, uint64_t, int, int, void *);
+                const auto navType   = reinterpret_cast<NavType_t>((*reinterpret_cast<void ***>(agent))[0x2A0 / sizeof(void *)])(agent);
+                const uintptr_t navq = npc + 0x370;
+                const auto project   = reinterpret_cast<NavProject_t>((*reinterpret_cast<void ***>(navq))[0x30 / sizeof(void *)]);
+                return project(navq, out, position, navType, 0, 0, nullptr) && out->navA != 0xFFFFFFFFu;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void SetTargetSpeed(uint8_t *target, float speed) {
+            *reinterpret_cast<float *>(target + kTargetSpeed) = speed > 0.0f ? speed : 0.0f;
+            target[0x50]                                      = speed > 0.0f ? 1 : 0;
+        }
+
+        // Pushes a locked MoveTo action to a projected position. Keeps a reference on the action and
+        // on its target; false when the call faulted or the controller refused it.
+        bool CallPushMoveTo(uintptr_t agent, const NavPos *navPos, float speed, uintptr_t *action, uintptr_t *target) {
+            __try {
+                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+                const uintptr_t ctl = npc ? *reinterpret_cast<const uintptr_t *>(npc + kNpcActions) : 0;
+                if (!ctl) {
+                    return false;
+                }
+                uint8_t *request = gMoveRequestBuffer;
+                gMoveRequestCtor(request, 0);
+                const float noFacing[3] {0.0f, 0.0f, 0.0f};
+                auto *made = static_cast<uint8_t *>(gMoveTargetCtor(gOperatorNew(0x60), navPos, noFacing));
+                SetTargetSpeed(made, speed);
+                auto **holder = static_cast<void **>(gOperatorNew(0x18));
+                holder[0]     = reinterpret_cast<void *>(gBase + kTargetHolderVtableRva);
+                *reinterpret_cast<int32_t *>(&holder[1]) = 1;
+                holder[2]                                = made;
+                ++*reinterpret_cast<int32_t *>(made + 8);
+                *reinterpret_cast<void **>(request + 0x23A0) = holder;
+                const uintptr_t pushed = gPushMoveTo(ctl, request, true);
+                if (pushed) {
+                    _InterlockedIncrement(reinterpret_cast<volatile long *>(pushed + 8));
+                    _InterlockedIncrement(reinterpret_cast<volatile long *>(made + 8));
+                    *reinterpret_cast<uint8_t *>(pushed + kActionLocked) = 1;
+                }
+                gMoveRequestDtor(request);
+                *action = pushed;
+                *target = pushed ? reinterpret_cast<uintptr_t>(made) : 0;
+                return pushed != 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Moves a running action's destination; it resubmits on its next update.
+        bool CallRetarget(uintptr_t action, uintptr_t target, const NavPos *navPos, float speed) {
+            __try {
+                std::memcpy(reinterpret_cast<void *>(target + kTargetNavPos), navPos, sizeof(NavPos));
+                SetTargetSpeed(reinterpret_cast<uint8_t *>(target), speed);
+                *reinterpret_cast<uint8_t *>(action + kActionResubmit) = 1;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool ActionRunning(uintptr_t action) {
+            uint32_t state = 0;
+            return action && ReadU32(action + kActionState, &state) && state >= 2;
+        }
+
+        // Unlocks the action and drops our references.
+        void CallReleaseAction(uintptr_t action, uintptr_t target) {
+            __try {
+                if (action) {
+                    *reinterpret_cast<uint8_t *>(action + kActionLocked) = 0;
+                    gRelease(action);
+                }
+                if (target) {
+                    gRelease(target);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
+        bool HasLocomotion() {
+            return gOperatorNew && gMoveRequestCtor && gMoveRequestDtor && gMoveTargetCtor && gPushMoveTo && gRelease;
         }
 
         bool ReadPosition(uintptr_t agent, float *out) {
@@ -472,23 +591,42 @@ namespace AvatarMP::Game {
                 puppet.hasOrder = false;
                 return;
             }
+            // A finished action (arrived, failed, or the game ended it) is let go of.
+            if (puppet.action && !ActionRunning(puppet.action)) {
+                CallReleaseAction(puppet.action, puppet.target);
+                puppet.action = puppet.target = 0;
+                puppet.hasOrder              = false;
+            }
             const bool moved   = !puppet.hasOrder || Horizontal(pose.position, puppet.ordered) > 0.3f;
             const bool refresh = Horizontal(where, pose.position) > 1.0f && now - puppet.orderedAt > 1000;
             if (moved || refresh) {
                 const float speed = puppet.speed > 0.2f ? std::clamp(puppet.speed, 1.2f, 7.0f) : 0.0f;
-                const int id      = CallMoveTo(agent, pose.position, speed);
-                if (id == -2) {
+                NavPos navPos {};
+                const char *what = "";
+                if (!ProjectNav(agent, pose.position, &navPos)) {
                     // Off the nav-mesh (a branch, a ledge): where the player is, the character is put.
                     CallTeleport(agent, pose.position, pose.heading);
+                    what = "off the nav-mesh, teleported";
+                }
+                else if (puppet.action) {
+                    what = CallRetarget(puppet.action, puppet.target, &navPos, speed) ? "retargeted" : "retarget FAULTED";
+                }
+                else {
+                    what = CallPushMoveTo(agent, &navPos, speed, &puppet.action, &puppet.target) ? "pushed" : "push FAILED";
                 }
                 static int traced = 0;
-                if (traced < 10) {
+                if (traced < 20) {
                     ++traced;
-                    Core::Trace("puppets: move order to %.1f %.1f %.1f at %.1f m/s (%.1f m away): id %d", pose.position[0], pose.position[1], pose.position[2], speed, Horizontal(where, pose.position), id);
+                    uint32_t state = 0;
+                    if (puppet.action) {
+                        ReadU32(puppet.action + kActionState, &state);
+                    }
+                    Core::Trace("puppets: to %.1f %.1f %.1f at %.1f m/s (%.1f m away): %s, action %p state %u", pose.position[0], pose.position[1], pose.position[2], speed, Horizontal(where, pose.position), what,
+                        reinterpret_cast<void *>(puppet.action), state);
                 }
                 std::memcpy(puppet.ordered, pose.position, sizeof(puppet.ordered));
                 puppet.orderedAt = now;
-                puppet.hasOrder  = id > 0;
+                puppet.hasOrder  = puppet.action != 0;
                 return;
             }
             // Standing where the player stands: turning on the spot is a snap to its heading.
@@ -568,6 +706,7 @@ namespace AvatarMP::Game {
                     ++it;
                     continue;
                 }
+                CallReleaseAction(it->action, it->target);
                 if (it->record) {
                     const bool ok = CallDespawn(manager, it->group);
                     Core::Trace("puppets: player %llu left, character removed: %s", static_cast<unsigned long long>(it->playerId), ok ? "yes" : "CRASHED (caught)");
@@ -650,6 +789,8 @@ namespace AvatarMP::Game {
         gMoveRequestDtor = reinterpret_cast<MoveRequestDtor_t>(expect("MoveRequest dtor", "48 89 5C 24 08 57 48 83 EC 20 48 8B D9 48 8B 89 08", 0x8C1490));
         gMoveTargetCtor  = reinterpret_cast<MoveTargetCtor_t>(gBase + 0x1AC2800); // its pattern also matches 0x141ABDA90
         gMoveRequest     = reinterpret_cast<MoveRequestFn_t>(expect("MoveComp::Request", "48 89 5C 24 18 56 57 41 56 48 83 EC 20 48 8B F1 49", 0x132E9B0));
+        gPushMoveTo      = reinterpret_cast<PushMoveTo_t>(expect("ActionCtl::PushMoveTo", "40 56 41 56 48 83 EC 28 48 89", 0x9C3710));
+        gRelease         = reinterpret_cast<Release_t>(expect("RefCounted::Release", "40 53 48 83 EC 20 8B 41 08 48 8D", 0x3261190));
         gPerceptionOff   = reinterpret_cast<PerceptionOff_t>(expect("Perception off", "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 48 8B F1 E8", 0xC24A90));
         Core::Trace("server: locomotion new %p, request ctor %p dtor %p, target ctor %p, request %p, perception off %p", reinterpret_cast<void *>(gOperatorNew), reinterpret_cast<void *>(gMoveRequestCtor),
             reinterpret_cast<void *>(gMoveRequestDtor), reinterpret_cast<void *>(gMoveTargetCtor), reinterpret_cast<void *>(gMoveRequest), reinterpret_cast<void *>(gPerceptionOff));
