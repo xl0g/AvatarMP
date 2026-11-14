@@ -73,7 +73,12 @@ MafiaHub's CONTRIBUTING.md also requires written permission for a custom launche
 ## Next steps
 
 1. Analyse `afop.exe` in Ghidra (`tools/re/ghidra_import.sh`) and find the game's main loop and its entity and player classes, from strings and vtables.
-2. Done: the client loads and draws over the game. Still to do: the game's window messages to ImGui and the Framework input (a `WndProc` hook), and a connection to the server.
+2. Done (2026-11-14): the client loads, draws over the game, connects to the server (F8 window) and chats (T). What it took:
+   - The server makes a `PlayerEntity` the viewer of each connection, as the Framework needs one to finish connecting. It also passes chat lines on to everyone, since the Framework leaves that to the mod.
+   - Window messages come on the game's window thread, while ImGui renders on the presenting (Streamline) thread. Mouse messages are therefore queued for the rendering thread.
+   - Most keys never reach the window as messages, so the keyboard is polled once a frame (`GetAsyncKeyState`) and typed through `ToUnicode`. A key's release always goes to ImGui, or the Enter that sends a line stays held.
+   - The game's DirectInput devices read as idle while the overlay has the input.
+   - The local player read through the chain of [docs/re/player.md](re/player.md) is confirmed in game: position and heading follow the character.
 3. Dump the unpacked executable (`dump.flag`, see [tools/re](../tools/re/README.md)) and import it into Ghidra with `tools/re/ghidra_import.sh`.
 4. Find the local player: its entity, position, rotation and the main update loop to drive the client from, instead of `Present`.
 5. Spawn a second Na'vi in the world: the entity or character spawn path, and a model.
