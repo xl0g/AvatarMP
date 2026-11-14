@@ -8,6 +8,7 @@ set(AVATARMP_CLIENT_FILES
     src/core/hooks/swap_chain.cpp
     src/game/local_player.cpp
     src/game/patterns.cpp
+    src/game/server_world.cpp
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
 )
 
