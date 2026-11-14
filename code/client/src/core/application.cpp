@@ -164,6 +164,12 @@ namespace AvatarMP::Core {
     void Application::OnKey(int vk, bool down) {
         // F8 shows or hides the connection window; T or Enter starts a chat line once in a session.
         auto &chat = GetChatBox();
+        // A release always reaches ImGui: the Enter that sends a line is released after the chat
+        // closed, and ImGui would otherwise hold it down and close the next line at once.
+        const ImGuiKey key = ToImGuiKey(vk);
+        if (!down && key != ImGuiKey_None) {
+            ImGui::GetIO().AddKeyEvent(key, false);
+        }
         if (down && vk == VK_F8) {
             _connectWindowVisible = !_connectWindowVisible;
             return;
@@ -177,8 +183,8 @@ namespace AvatarMP::Core {
         }
 
         auto &io = ImGui::GetIO();
-        if (const ImGuiKey key = ToImGuiKey(vk); key != ImGuiKey_None) {
-            io.AddKeyEvent(key, down);
+        if (down && key != ImGuiKey_None) {
+            io.AddKeyEvent(key, true);
         }
         if (!down || IsDown(VK_CONTROL) && !IsDown(VK_MENU)) {
             return;
