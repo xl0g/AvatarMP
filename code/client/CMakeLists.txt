@@ -4,6 +4,7 @@ set(AVATARMP_CLIENT_FILES
     ../shared/entities/register_entities.cpp
     src/core/dump.cpp
     src/core/trace.cpp
+    src/core/hooks/direct_input.cpp
     src/core/hooks/swap_chain.cpp
     src/game/local_player.cpp
     src/game/patterns.cpp
@@ -12,7 +13,7 @@ set(AVATARMP_CLIENT_FILES
 
 add_library(AvatarMPClient SHARED ${AVATARMP_CLIENT_FILES})
 target_include_directories(AvatarMPClient PRIVATE src)
-target_link_libraries(AvatarMPClient Framework::Client d3d12 dxgi)
+target_link_libraries(AvatarMPClient Framework::Client d3d12 dxgi dxguid)
 target_link_options(AvatarMPClient PRIVATE /SAFESEH:NO /MANIFEST:NO)
 # CEF, libnode and the helper executables next to the DLL
 fw_stage_runtime(AvatarMPClient CLIENT)

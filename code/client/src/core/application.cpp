@@ -144,6 +144,10 @@ namespace AvatarMP::Core {
             const bool down = IsDown(vk);
             const bool was  = _keysDown[vk];
             _keysDown[vk]   = down;
+            if (down != was && _keyEdgesTraced < 60) {
+                ++_keyEdgesTraced;
+                Trace("key %02X %s", vk, down ? "down" : "up");
+            }
             if (down && !was) {
                 _keyRepeatAt[vk] = now + 400;
                 OnKey(vk, true);

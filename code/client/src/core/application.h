@@ -30,6 +30,11 @@ namespace AvatarMP::Core {
         void AttachWindow(HWND window);
         // True when the message is the overlay's and must not reach the game.
         bool OnWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+        // Whether the overlay owns the keyboard and mouse (its window or the chat line is open).
+        bool OverlayWantsInput() const {
+            return OverlayHasInput();
+        }
+
         // Hands ImGui the window events queued since the last frame; called on the rendering thread.
         void FlushInput();
 
@@ -51,6 +56,7 @@ namespace AvatarMP::Core {
         char _nickname[64]         = "Player";
         std::string _status;
         int _charactersTraced = 0;
+        int _keyEdgesTraced   = 0;
         HWND _window = nullptr;
         bool _keysDown[256] {};
         ULONGLONG _keyRepeatAt[256] {};
