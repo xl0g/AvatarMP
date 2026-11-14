@@ -297,6 +297,7 @@ namespace AvatarMP::Game {
             // The locked MoveTo action driving it, and its target.
             uintptr_t action = 0;
             uintptr_t target = 0;
+            ULONGLONG reportedAt = 0;
         };
 
         // --- Locomotion orders (docs/re/locomotion.md) ---
@@ -429,6 +430,32 @@ namespace AvatarMP::Game {
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
             }
+        }
+
+        // Diagnostic: the projection's raw result, and its result from a metre above and below.
+        struct ProjectionProbe {
+            int result     = -9; // 1 true, 0 false, -3 faulted
+            uint32_t navA  = 0;
+            float snapped  = 0.0f;
+        };
+        ProjectionProbe ProbeNav(uintptr_t agent, const float *position) {
+            ProjectionProbe probe;
+            __try {
+                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+                NavPos out {0.0f, 0.0f, 0.0f, 0xFFFFFFFFu, 0xFFFFFFFFu};
+                using NavType_t      = uint64_t(__fastcall *)(uintptr_t);
+                using NavProject_t   = bool(__fastcall *)(uintptr_t, void *, const float *, uint64_t, int, int, void *);
+                const auto navType   = reinterpret_cast<NavType_t>((*reinterpret_cast<void ***>(agent))[0x2A0 / sizeof(void *)])(agent);
+                const uintptr_t navq = npc + 0x370;
+                const auto project   = reinterpret_cast<NavProject_t>((*reinterpret_cast<void ***>(navq))[0x30 / sizeof(void *)]);
+                probe.result         = project(navq, &out, position, navType, 0, 0, nullptr) ? 1 : 0;
+                probe.navA           = out.navA;
+                probe.snapped        = out.y;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                probe.result = -3;
+            }
+            return probe;
         }
 
         void SetTargetSpeed(uint8_t *target, float speed) {
@@ -586,7 +613,20 @@ namespace AvatarMP::Game {
             }
 
             float where[3] {};
-            if (!ReadPosition(agent, where) || !HasLocomotion() || Horizontal(where, pose.position) > 15.0f) {
+            const bool located = ReadPosition(agent, where);
+            // Once a second: where the character is against where it should be, and what the
+            // nav-mesh projection says about both.
+            if (now - puppet.reportedAt >= 1000 && located) {
+                puppet.reportedAt          = now;
+                const ProjectionProbe self = ProbeNav(agent, where);
+                const ProjectionProbe goal = ProbeNav(agent, pose.position);
+                const float above[3] {pose.position[0], pose.position[1] + 1.0f, pose.position[2]};
+                const ProjectionProbe high = ProbeNav(agent, above);
+                Core::Trace("puppet %llu: at %.1f %.1f %.1f, pose %.1f %.1f %.1f (%.1f m apart); project self %d/%08x, pose %d/%08x, pose+1m %d/%08x->%.1f; action %p",
+                    static_cast<unsigned long long>(puppet.playerId), where[0], where[1], where[2], pose.position[0], pose.position[1], pose.position[2], Horizontal(where, pose.position), self.result, self.navA, goal.result,
+                    goal.navA, high.result, high.navA, high.snapped, reinterpret_cast<void *>(puppet.action));
+            }
+            if (!located || !HasLocomotion() || Horizontal(where, pose.position) > 15.0f) {
                 CallTeleport(agent, pose.position, pose.heading);
                 puppet.hasOrder = false;
                 return;
@@ -605,8 +645,7 @@ namespace AvatarMP::Game {
                 const char *what = "";
                 if (!ProjectNav(agent, pose.position, &navPos)) {
                     // Off the nav-mesh (a branch, a ledge): where the player is, the character is put.
-                    CallTeleport(agent, pose.position, pose.heading);
-                    what = "off the nav-mesh, teleported";
+                    what = CallTeleport(agent, pose.position, pose.heading) ? "off the nav-mesh, teleported" : "off the nav-mesh, teleport FAILED";
                 }
                 else if (puppet.action) {
                     what = CallRetarget(puppet.action, puppet.target, &navPos, speed) ? "retargeted" : "retarget FAULTED";
