@@ -104,6 +104,32 @@ namespace AvatarMP::Game {
             Core::Trace("server: %u NPC configs (%u named) written to npc_configs.txt", count, named);
         }
 
+        // The spawn manager keeps its world at +0x48. Looks, one pointer deep, through the objects
+        // `owner` points to within `span` bytes for one whose +0x328 holds such a manager, or that is
+        // such a manager itself, and traces what it finds.
+        void SearchSpawnManager(const char *label, uintptr_t owner, uintptr_t span) {
+            int found = 0;
+            for (uintptr_t offset = 0; offset < span && found < 8; offset += 8) {
+                uintptr_t candidate = 0, back = 0, manager = 0, managerBack = 0;
+                if (!ReadPointer(owner + offset, &candidate) || candidate < 0x10000 || (candidate & 7)) {
+                    continue;
+                }
+                // A world: its +0x328 is a manager pointing back to it.
+                if (ReadPointer(candidate + kWorldSpawnManager, &manager) && manager >= 0x10000 && ReadPointer(manager + kSpawnManagerWorld, &managerBack) && managerBack == candidate) {
+                    Core::Trace("server: %s+%llx = world %p with spawn manager %p", label, static_cast<unsigned long long>(offset), reinterpret_cast<void *>(candidate), reinterpret_cast<void *>(manager));
+                    ++found;
+                }
+                // A manager: its +0x48 points back to the owner (the owner is the world).
+                else if (ReadPointer(candidate + kSpawnManagerWorld, &back) && back == owner) {
+                    Core::Trace("server: %s+%llx = %p points back at %s at +0x48", label, static_cast<unsigned long long>(offset), reinterpret_cast<void *>(candidate), label);
+                    ++found;
+                }
+            }
+            if (!found) {
+                Core::Trace("server: nothing found under %s %p", label, reinterpret_cast<void *>(owner));
+            }
+        }
+
         // On the server thread, after the game's own tick.
         void OnServerTick(uintptr_t worldOwner) {
             static ULONGLONG lastReport = 0;
@@ -127,6 +153,14 @@ namespace AvatarMP::Game {
             Core::Trace("server tick: thread %lu, world owner %p, server %p, world %p, spawn manager %p (its world %p: %s)", GetCurrentThreadId(), reinterpret_cast<void *>(worldOwner), reinterpret_cast<void *>(rogue),
                 reinterpret_cast<void *>(world), reinterpret_cast<void *>(spawner), reinterpret_cast<void *>(spawnerWorld), spawner && spawnerWorld == world ? "consistent" : "MISMATCH");
             DumpConfigDatabase();
+
+            static bool searched = false;
+            if (!spawner && world && !searched) {
+                searched = true;
+                SearchSpawnManager("world owner", worldOwner, 0x400);
+                SearchSpawnManager("server", rogue, 0x800);
+                SearchSpawnManager("world", world, 0x800);
+            }
         }
 
         void __fastcall WorldOwnerTick(uintptr_t worldOwner) {
