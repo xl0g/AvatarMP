@@ -9,6 +9,7 @@ set(AVATARMP_CLIENT_FILES
     src/game/camera.cpp
     src/game/local_player.cpp
     src/game/patterns.cpp
+    src/game/puppet_animation.cpp
     src/game/server_world.cpp
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
 )

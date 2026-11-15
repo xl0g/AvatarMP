@@ -4,6 +4,7 @@
 
 #include "game/camera.h"
 #include "game/local_player.h"
+#include "game/puppet_animation.h"
 #include "game/server_world.h"
 
 #include "shared/entities/player_entity.h"
@@ -46,6 +47,7 @@ namespace AvatarMP::Core {
         Game::InitLocalPlayer();
         Game::InitServerWorld();
         Game::InitCamera();
+        Game::InitPuppetAnimation();
         Framework::Logging::GetLogger("AvatarMP")->info("Client initialized");
     }
 
@@ -380,8 +382,11 @@ namespace AvatarMP::Core {
         if (ImGui::InputText("Remote NPC", _npcConfig, sizeof(_npcConfig))) {
             Game::SetNpcConfig(_npcConfig);
         }
-        if (ImGui::Checkbox("Exact position (no walk animation)", &_exactPlacement)) {
+        if (ImGui::Checkbox("Exact position", &_exactPlacement)) {
             Game::SetExactPlacement(_exactPlacement);
+        }
+        if (ImGui::Checkbox("Drive animation", &_driveAnimation)) {
+            Game::SetPuppetAnimation(_driveAnimation);
         }
 
         if (offline) {

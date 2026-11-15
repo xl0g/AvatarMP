@@ -1033,6 +1033,11 @@ namespace AvatarMP::Game {
         gRequestPending = true;
     }
 
+    std::vector<RemotePlayerPose> GetRemotePlayers() {
+        std::lock_guard lock(gRequestMutex);
+        return gRemotePoses;
+    }
+
     void SetRemotePlayers(std::vector<RemotePlayerPose> poses) {
         std::lock_guard lock(gRequestMutex);
         gRemoteCount = poses.size();

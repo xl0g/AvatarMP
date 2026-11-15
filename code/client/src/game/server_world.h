@@ -19,6 +19,7 @@ namespace AvatarMP::Game {
     // The other players as the client last heard of them. Each gets a character on the game's
     // server, moved to its pose every server tick, and removed once it is no longer listed.
     void SetRemotePlayers(std::vector<RemotePlayerPose> poses);
+    std::vector<RemotePlayerPose> GetRemotePlayers();
 
     // How well a remote player's character keeps to its pose, over the last second: the gap
     // between them (metres) and the jumps since it was spawned.
