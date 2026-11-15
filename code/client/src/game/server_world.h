@@ -20,6 +20,15 @@ namespace AvatarMP::Game {
     // server, moved to its pose every server tick, and removed once it is no longer listed.
     void SetRemotePlayers(std::vector<RemotePlayerPose> poses);
 
+    // How well a remote player's character keeps to its pose, over the last second: the gap
+    // between them (metres) and the jumps since it was spawned.
+    struct PuppetStats {
+        float errorMean = 0.0f;
+        float errorMax  = 0.0f;
+        uint32_t jumps  = 0;
+    };
+    bool GetPuppetStats(uint64_t playerId, PuppetStats &stats);
+
     // Remote characters placed exactly at the player's pose every tick (no walk animation), or
     // walked there with move orders (the default).
     void SetExactPlacement(bool exact);

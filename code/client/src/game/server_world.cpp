@@ -302,6 +302,13 @@ namespace AvatarMP::Game {
             float previousPose[3] {}; // the pose of the previous order, for its direction
             float placed[3] {};       // where the character was last placed
             ULONGLONG placedAt = 0;
+            // Sync measurement: the gap between the character and its pose, and jumps (the
+            // character moved further between two ticks than walking could explain).
+            float errorSum   = 0.0f;
+            float errorMax   = 0.0f;
+            uint32_t samples = 0;
+            uint32_t jumps   = 0;
+            ULONGLONG statsAt = 0;
             ULONGLONG lastWhereAt = 0;
         };
 
@@ -451,11 +458,21 @@ namespace AvatarMP::Game {
         SetHeading_t gSetHeading   = nullptr;
         SyncMatrix_t gSyncMatrix   = nullptr;
 
+        // Also moves the path follower's own pose (movement component +0x248 position, +0x254
+        // heading): while a move request runs, the follower puts the agent back on that pose every
+        // tick, which undid the placement as soon as its path parted from the player's.
         bool CallPlace(uintptr_t agent, const float *position, const float *heading) {
             __try {
                 gSetPosition(agent, position);
                 if (heading) {
                     gSetHeading(agent, *heading);
+                }
+                const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + kAgentMovement);
+                if (movement) {
+                    std::memcpy(reinterpret_cast<void *>(movement + 0x248), position, sizeof(float) * 3);
+                    if (heading) {
+                        *reinterpret_cast<float *>(movement + 0x254) = *heading;
+                    }
                 }
                 const uintptr_t anim = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
                 const uintptr_t pose = anim ? *reinterpret_cast<const uintptr_t *>(anim + 0x28) : 0;
@@ -604,6 +621,7 @@ namespace AvatarMP::Game {
 
         std::vector<RemotePlayerPose> gRemotePoses; // written by the client, under gRequestMutex
         std::vector<Puppet> gPuppets;               // server thread only
+        std::vector<std::pair<uint64_t, PuppetStats>> gStats; // published each second (gRequestMutex)
         uintptr_t gPuppetManager = 0;               // the spawn manager the puppets belong to
 
         uintptr_t AgentOf(uintptr_t record) {
@@ -665,6 +683,38 @@ namespace AvatarMP::Game {
 
             float where[3] {};
             const bool located = ReadPosition(agent, where);
+            if (located && puppet.placedAt) {
+                const float dx = where[0] - pose.position[0], dy = where[1] - pose.position[1], dz = where[2] - pose.position[2];
+                const float error = std::sqrt(dx * dx + dy * dy + dz * dz);
+                puppet.errorSum += error;
+                puppet.errorMax = std::max(puppet.errorMax, error);
+                ++puppet.samples;
+                // Moved by the game away from where it was placed last tick.
+                const float px = where[0] - puppet.placed[0], py = where[1] - puppet.placed[1], pz = where[2] - puppet.placed[2];
+                if (std::sqrt(px * px + py * py + pz * pz) > 1.0f) {
+                    ++puppet.jumps;
+                }
+            }
+            if (now - puppet.statsAt >= 1000 && puppet.samples) {
+                PuppetStats stats;
+                stats.errorMean = puppet.errorSum / static_cast<float>(puppet.samples);
+                stats.errorMax  = puppet.errorMax;
+                stats.jumps     = puppet.jumps;
+                puppet.errorSum = puppet.errorMax = 0.0f;
+                puppet.samples  = 0;
+                puppet.statsAt  = now;
+                std::lock_guard lock(gRequestMutex);
+                bool found = false;
+                for (auto &[id, published] : gStats) {
+                    if (id == puppet.playerId) {
+                        published = stats;
+                        found     = true;
+                    }
+                }
+                if (!found) {
+                    gStats.emplace_back(puppet.playerId, stats);
+                }
+            }
             // Once a second: where the character is against where it should be, and what the
             // nav-mesh projection says about both.
             if (now - puppet.reportedAt >= 1000 && located) {
@@ -722,8 +772,13 @@ namespace AvatarMP::Game {
                 if (!puppet.placedAt) {
                     std::memcpy(puppet.placed, where, sizeof(puppet.placed));
                 }
+                const float before[3] {puppet.placed[0], puppet.placed[1], puppet.placed[2]};
                 for (int i = 0; i < 3; ++i) {
                     puppet.placed[i] += (pose.position[i] - puppet.placed[i]) * follow;
+                }
+                // A placement step longer than sprinting could cover is a jump too (the pose leapt).
+                if (Horizontal(before, puppet.placed) > std::max(1.0f, 12.0f * seconds)) {
+                    ++puppet.jumps;
                 }
                 puppet.placedAt = now;
                 static bool reported = false;
@@ -741,7 +796,7 @@ namespace AvatarMP::Game {
                 puppet.action = puppet.target = 0;
                 puppet.hasOrder              = false;
             }
-            const bool moved   = !puppet.hasOrder || Horizontal(pose.position, puppet.ordered) > 0.3f;
+            const bool moved   = !puppet.hasOrder || (Horizontal(pose.position, puppet.ordered) > 0.3f && now - puppet.orderedAt >= 200);
             const bool refresh = Horizontal(where, pose.position) > 1.0f && now - puppet.orderedAt > 1000;
             if (moved || refresh) {
                 // The player's own speed, plus enough to make up the distance the character is behind.
@@ -753,12 +808,12 @@ namespace AvatarMP::Game {
                 speed = speed > 0.0f ? std::clamp(speed, 1.2f, 9.0f) : 0.0f;
                 NavPos navPos {};
                 const char *what = "";
-                // A destination a second ahead along the player's way, so the walk does not wind
+                // A destination 0.4 s ahead along the player's way, so the walk does not wind
                 // down between updates: the placement above keeps the character where it belongs.
                 float goal[3] {pose.position[0], pose.position[1], pose.position[2]};
                 const float step = Horizontal(pose.position, puppet.previousPose);
                 if (placing && puppet.speed > 0.2f && step > 0.01f) {
-                    const float lead = puppet.speed * 1.0f / step;
+                    const float lead = puppet.speed * 0.4f / step;
                     goal[0] += (pose.position[0] - puppet.previousPose[0]) * lead;
                     goal[2] += (pose.position[2] - puppet.previousPose[2]) * lead;
                 }
@@ -982,6 +1037,17 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gRequestMutex);
         gRemoteCount = poses.size();
         gRemotePoses = std::move(poses);
+    }
+
+    bool GetPuppetStats(uint64_t playerId, PuppetStats &stats) {
+        std::lock_guard lock(gRequestMutex);
+        for (const auto &[id, published] : gStats) {
+            if (id == playerId) {
+                stats = published;
+                return true;
+            }
+        }
+        return false;
     }
 
     void SetExactPlacement(bool exact) {

@@ -306,8 +306,12 @@ namespace AvatarMP::Core {
             pose.heading     = HeadingOf(player->rotation);
             poses.push_back(pose);
             _nametags.push_back({player->nickname, player->position});
-            _remotePlayers.push_back(fmt::format("{}  {:.1f} m  ({:.1f}, {:.1f}, {:.1f})  heading {:.0f} deg", player->nickname, hasLocal ? glm::distance(player->position, localPosition) : 0.0f, player->position.x, player->position.y,
-                player->position.z, HeadingOf(player->rotation) * 57.2957795f));
+            std::string sync = "no character";
+            Game::PuppetStats stats;
+            if (Game::GetPuppetStats(player->GetNetworkID(), stats)) {
+                sync = fmt::format("sync gap {:.2f} m (max {:.2f}), jumps {}", stats.errorMean, stats.errorMax, stats.jumps);
+            }
+            _remotePlayers.push_back(fmt::format("{}  {:.1f} m away  -  {}", player->nickname, hasLocal ? glm::distance(player->position, localPosition) : 0.0f, sync));
         });
         Game::SetRemotePlayers(std::move(poses));
     }

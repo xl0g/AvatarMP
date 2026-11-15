@@ -16,6 +16,9 @@
 
 namespace AvatarMP {
     void Server::PostInit() {
+        if (std::getenv("AVATARMP_NO_BOT")) {
+            _botMode = BotMode::Off;
+        }
         Framework::Logging::GetLogger("AvatarMP")->info("Server ready");
     }
 
@@ -41,7 +44,7 @@ namespace AvatarMP {
 
     void Server::UpdateBot() {
         auto *replication = Replication(*this);
-        if (!replication || std::getenv("AVATARMP_NO_BOT")) {
+        if (!replication) {
             return;
         }
         // The first real player that has sent a position.
@@ -52,30 +55,68 @@ namespace AvatarMP {
                 anchor = player;
             }
         });
-        auto *bot = _botId ? dynamic_cast<Shared::Entities::PlayerEntity *>(replication->GetEntityByNetworkID(_botId)) : nullptr;
-        if (!anchor) {
+        auto *bot         = _botId ? dynamic_cast<Shared::Entities::PlayerEntity *>(replication->GetEntityByNetworkID(_botId)) : nullptr;
+        const auto remove = [&]() {
             if (bot) {
                 replication->DestroyEntity(bot);
-                _botId = 0;
-                _botTrail.clear();
+                bot = nullptr;
                 Framework::Logging::GetLogger("AvatarMP")->info("Bot removed");
             }
+            _botId = 0;
+            _botTrail.clear();
+        };
+        if (!anchor || _botMode == BotMode::Off) {
+            remove();
             return;
         }
-        // The bot replays the player's own movement a few seconds late: a real player's path,
-        // speeds, stops and turns, on ground the player just walked.
+
         const double now = Seconds();
-        if (_botTrail.empty() || _botTrail.back().position != anchor->position || _botTrail.back().rotation != anchor->rotation) {
+        const bool moved = _botTrail.empty() || _botTrail.back().position != anchor->position || _botTrail.back().rotation != anchor->rotation;
+        if (moved) {
             _botTrail.push_back({now, anchor->position, anchor->velocity, anchor->rotation});
         }
-        const double replayAt = now - kBotDelaySeconds;
-        while (_botTrail.size() > 1 && _botTrail[1].time <= replayAt) {
-            _botTrail.pop_front();
+        if (_recordingNow) {
+            if (_recording.empty() || moved) {
+                _recording.push_back({now - _recordingStartedAt, anchor->position, anchor->velocity, anchor->rotation});
+            }
+            if (now - _recordingStartedAt > kMaxRecordingSeconds) {
+                _recordingNow = false;
+                Say(fmt::format("Recording stopped at {:.0f} s ({} poses). /bot play to replay it.", kMaxRecordingSeconds, _recording.size()));
+            }
         }
-        if (!bot) {
+
+        // The pose to show: the live trail 3 s late, or the recording there and back again.
+        TrailPose pose {};
+        if (_botMode == BotMode::Play && _recording.size() > 1) {
+            const double length = _recording.back().time;
+            double t            = std::fmod(now - _playStartedAt, 2.0 * length);
+            const bool back     = t > length;
+            if (back) {
+                t = 2.0 * length - t;
+            }
+            size_t i = 0;
+            while (i + 1 < _recording.size() && _recording[i + 1].time <= t) {
+                ++i;
+            }
+            pose = _recording[i];
+            if (back) {
+                // Walking the path backwards: facing and velocity turn round.
+                pose.rotation = glm::angleAxis(3.14159265f, glm::vec3(0.0f, 1.0f, 0.0f)) * pose.rotation;
+                pose.velocity = -pose.velocity;
+            }
+        }
+        else {
+            const double replayAt = now - kBotDelaySeconds;
+            while (_botTrail.size() > 1 && _botTrail[1].time <= replayAt) {
+                _botTrail.pop_front();
+            }
             if (_botTrail.front().time > replayAt) {
                 return; // not enough of the player's path yet
             }
+            pose = _botTrail.front();
+        }
+
+        if (!bot) {
             bot = replication->CreateEntity<Shared::Entities::PlayerEntity>();
             if (!bot) {
                 return;
@@ -84,10 +125,59 @@ namespace AvatarMP {
             _botId        = bot->GetNetworkID();
             Framework::Logging::GetLogger("AvatarMP")->info("Bot created near {}", anchor->nickname);
         }
-        const auto &pose = _botTrail.front();
         bot->position = pose.position;
         bot->velocity = pose.velocity;
         bot->rotation = pose.rotation;
+    }
+
+    void Server::Say(const std::string &text) {
+        if (auto *net = GetNetworkingEngine()->GetNetworkServer()) {
+            Framework::Networking::RPC::ChatMessage message;
+            message.author = "Server";
+            message.text   = text;
+            net->BroadcastRPC(message);
+        }
+        Framework::Logging::GetLogger("Chat")->info("Server: {}", text);
+    }
+
+    void Server::OnChatCommand(uint64_t, const std::string &, const std::string &command, const std::vector<std::string> &args) {
+        if (command != "bot") {
+            Say(fmt::format("Unknown command /{}", command));
+            return;
+        }
+        const std::string what = args.empty() ? "" : args[0];
+        if (what == "record") {
+            _recording.clear();
+            _recordingNow       = true;
+            _recordingStartedAt = Seconds();
+            Say("Recording your path: walk, run, stop, turn... then /bot stop.");
+        }
+        else if (what == "stop") {
+            _recordingNow = false;
+            Say(fmt::format("Recorded {:.1f} s ({} poses). /bot play to replay it.", _recording.empty() ? 0.0 : _recording.back().time, _recording.size()));
+        }
+        else if (what == "play") {
+            if (_recording.size() < 2) {
+                Say("Nothing recorded yet: /bot record first.");
+                return;
+            }
+            _recordingNow  = false;
+            _botMode       = BotMode::Play;
+            _playStartedAt = Seconds();
+            Say("The bot replays the recorded path, there and back again.");
+        }
+        else if (what == "follow") {
+            _botMode = BotMode::Follow;
+            _botTrail.clear();
+            Say("The bot follows your path 3 s late.");
+        }
+        else if (what == "off") {
+            _botMode = BotMode::Off;
+            Say("Bot removed.");
+        }
+        else {
+            Say("/bot follow | record | stop | play | off");
+        }
     }
 
     void Server::LogPlayerPositions() {
