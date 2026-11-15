@@ -3,6 +3,7 @@
 #include "player_clone.h"
 
 #include "patterns.h"
+#include "server_world.h"
 
 #include "core/trace.h"
 
@@ -430,6 +431,18 @@ namespace AvatarMP::Game {
             uintptr_t agent = 0;
             float where[3] {};
             const int kind = PlayerKind(self, &agent, where);
+            if (kind == 1 && gAgent) {
+                // A remote player's position comes from its owner's game; the clone has none, so
+                // its replica is put where the clone stands.
+                float target[3];
+                float facing;
+                {
+                    std::lock_guard lock(gMutex);
+                    std::memcpy(target, gPosition, sizeof(target));
+                    facing = gHeading;
+                }
+                PlaceEntity(agent, target, facing);
+            }
             if (kind == 1) {
                 static ULONGLONG lastReport = 0;
                 static uintptr_t lastAgent  = 0;
