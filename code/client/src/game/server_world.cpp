@@ -3,6 +3,7 @@
 #include "server_world.h"
 
 #include "patterns.h"
+#include "player_clone.h"
 
 #include "core/application.h"
 #include "core/trace.h"
@@ -992,6 +993,7 @@ namespace AvatarMP::Game {
         void __fastcall WorldOwnerTick(uintptr_t worldOwner) {
             WorldOwnerTick_original(worldOwner);
             OnServerTick(worldOwner);
+            ProcessPlayerClone(worldOwner);
         }
     } // namespace
 

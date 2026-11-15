@@ -3,6 +3,7 @@
 #include "client_player.h"
 #include "trace.h"
 
+#include "game/player_clone.h"
 #include "game/camera.h"
 #include "game/local_player.h"
 #include "game/puppet_animation.h"
@@ -439,6 +440,16 @@ namespace AvatarMP::Core {
         }
         if (ImGui::Checkbox("Drive animation", &_driveAnimation)) {
             Game::SetPuppetAnimation(_driveAnimation);
+        }
+        // Test (docs/re/remote_player.md): a second player character from the game's own server,
+        // 3 m in front of the player. Once per session.
+        if (ImGui::Button("Test: player clone")) {
+            Game::LocalPlayerState player;
+            if (Game::ReadLocalPlayer(player)) {
+                const float position[3] {player.position[0] + 3.0f * std::sin(player.heading), player.position[1], player.position[2] + 3.0f * std::cos(player.heading)};
+                Game::RequestPlayerClone(position, player.heading);
+                Trace("player clone requested");
+            }
         }
 
         if (offline) {

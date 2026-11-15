@@ -10,6 +10,7 @@ set(AVATARMP_CLIENT_FILES
     src/game/camera.cpp
     src/game/local_player.cpp
     src/game/patterns.cpp
+    src/game/player_clone.cpp
     src/game/puppet_animation.cpp
     src/game/server_world.cpp
     src/game/state_probe.cpp
