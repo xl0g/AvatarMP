@@ -9,6 +9,16 @@ namespace AvatarMP::Game {
         float heading = 0.0f; // radians
     };
 
+    // The local player's movement state (docs/re/player_state.md section 1, values measured in game).
+    struct MovementState {
+        bool crouched     = false;
+        int airType       = 0; // 0 ground, 1 air, 5 take-off
+        int traversal     = 0; // 0 none, 1 step up, 2 vault/climb
+        int jumpCount     = 0; // grows by one per jump
+        float jumpHeight  = 0.0f; // of the last jump: about 1.2 m, 3.3 m charged
+    };
+    bool ReadMovementState(uintptr_t entity, MovementState &state);
+
     // Finds the game's client module global. False when the pattern is not found (another build).
     bool InitLocalPlayer();
 

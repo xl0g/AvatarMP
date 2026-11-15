@@ -313,6 +313,14 @@ namespace AvatarMP::Core {
                     player->position   = localPosition;
                     player->velocity   = _localVelocity;
                     player->rotation   = RotationOf(local.heading);
+                    Game::MovementState movement;
+                    if (Game::ReadMovementState(local.entity, movement)) {
+                        player->crouched  = movement.crouched ? 1 : 0;
+                        player->airType   = static_cast<uint8_t>(movement.airType);
+                        player->traversal = static_cast<uint8_t>(movement.traversal);
+                        player->charged   = movement.jumpHeight > 2.0f ? 1 : 0;
+                        player->jumps     = static_cast<uint16_t>(movement.jumpCount);
+                    }
                 }
                 return;
             }
@@ -349,7 +357,9 @@ namespace AvatarMP::Core {
             if (Game::GetPuppetStats(player->GetNetworkID(), stats)) {
                 sync = fmt::format("sync gap {:.2f} m (max {:.2f}), jumps {}", stats.errorMean, stats.errorMax, stats.jumps);
             }
-            _remotePlayers.push_back(fmt::format("{}  {:.1f} m away  -  {}", player->nickname, hasLocal ? glm::distance(player->position, localPosition) : 0.0f, sync));
+            const char *air = player->airType == 0 ? "ground" : (player->airType == 5 ? "take-off" : "air");
+            _remotePlayers.push_back(fmt::format("{}  {:.1f} m away  -  {}  -  {}{}, jump #{}{}{}", player->nickname, hasLocal ? glm::distance(player->position, localPosition) : 0.0f, sync,
+                player->crouched ? "crouched, " : "", air, player->jumps, player->charged ? " (power)" : "", player->traversal == 2 ? ", climbing" : (player->traversal == 1 ? ", step up" : "")));
         });
         Game::PublishAnimationPoses(poses.data(), poses.size());
         Game::SetRemotePlayers(std::move(poses));

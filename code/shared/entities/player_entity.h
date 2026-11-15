@@ -19,6 +19,22 @@ namespace AvatarMP::Shared::Entities {
         std::string nickname;
         uint16_t playerIndex = 0xFFFF;
 
+        // What the character is doing besides moving, as its owner's game has it (measured in
+        // game, see docs/re/player_state.md section 1).
+        uint8_t crouched  = 0; // 1 while crouching
+        uint8_t airType   = 0; // 0 on the ground, 1 in the air, 5 taking off
+        uint8_t traversal = 0; // 0 none, 1 step up, 2 vault/climb
+        uint8_t charged   = 0; // the last jump was a charged (power) jump
+        uint16_t jumps    = 0; // counts the owner's jumps: a change is a new jump
+
+        void SerializeFields(Replication::FieldSerializer &fields) override {
+            fields.Field(crouched);
+            fields.Field(airType);
+            fields.Field(traversal);
+            fields.Field(charged);
+            fields.Field(jumps);
+        }
+
         void OnSerializeConstruction(Replication::FieldSerializer &fields) override {
             MafiaNet::RakString name(nickname.c_str());
             fields.Field(name);

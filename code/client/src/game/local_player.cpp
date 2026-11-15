@@ -45,6 +45,35 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    namespace {
+        bool ReadMovementGuarded(uintptr_t entity, MovementState *state) {
+            __try {
+                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(entity + 0x1A8);
+                if (!cs) {
+                    return false;
+                }
+                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(cs + 0xD8);
+                const uintptr_t gv     = holder ? *reinterpret_cast<const uintptr_t *>(holder + 0x10) : 0;
+                if (!gv) {
+                    return false;
+                }
+                state->crouched   = *reinterpret_cast<const int32_t *>(cs + 0xF8) == 2;
+                state->airType    = *reinterpret_cast<const int32_t *>(gv + 0x98);
+                state->traversal  = *reinterpret_cast<const int32_t *>(gv + 0x15C);
+                state->jumpCount  = *reinterpret_cast<const int32_t *>(gv + 0xA0);
+                state->jumpHeight = *reinterpret_cast<const float *>(gv + 0xF0);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
+    bool ReadMovementState(uintptr_t entity, MovementState &state) {
+        return entity && ReadMovementGuarded(entity, &state);
+    }
+
     bool InitLocalPlayer() {
         // GetLocalPlayerEntity(): sub rsp,28h; mov rax,[rip+module]; test rax,rax; jz
         const uintptr_t getter = FindPattern("48 83 EC 28 48 8B 05 ? ? ? ? 48 85 C0 74 27");
