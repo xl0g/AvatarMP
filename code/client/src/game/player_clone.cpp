@@ -32,6 +32,9 @@ namespace AvatarMP::Game {
         using WorldForPhase_t    = uintptr_t(__fastcall *)(uintptr_t, const int *);
         using AddAgentToWorld_t  = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t);
         using PlacePlayerAgent_t = void(__fastcall *)(uintptr_t, const float *, float, int);
+        using AgentFactory_t     = uintptr_t(__fastcall *)(uintptr_t);
+        using CreatePlayerAgent_t = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, const int *, uintptr_t, uintptr_t, uint8_t);
+        using LoadSave_t          = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uint8_t);
 
         struct Functions {
             OperatorNew_t operatorNew;
@@ -43,6 +46,9 @@ namespace AvatarMP::Game {
             WorldForPhase_t worldForPhase;
             AddAgentToWorld_t addToWorld;
             PlacePlayerAgent_t place;
+            AgentFactory_t factory;
+            CreatePlayerAgent_t createPlayerAgent;
+            LoadSave_t loadSave;
         };
         Functions gFn {};
         bool gResolved = false;
@@ -77,6 +83,9 @@ namespace AvatarMP::Game {
             gFn.addToWorld    = reinterpret_cast<AddAgentToWorld_t>(expect("AddClientAgentToWorld", "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 30 48 8B 9A", 0x8FB510));
             gFn.worldForPhase = reinterpret_cast<WorldForPhase_t>(expect("GetWorldForPhase", "48 83 EC 28 48 8B 41 38 48 83", 0x1D76260));
             gFn.place         = reinterpret_cast<PlacePlayerAgent_t>(expect("PlacePlayerAgent", "48 8B 89 C8 0B 00 00 E9", 0xD73620));
+            gFn.factory           = reinterpret_cast<AgentFactory_t>(expect("World::GetAgentFactory", "48 8B 81 28 03 00 00 48 83", 0x105F1F0));
+            gFn.createPlayerAgent = reinterpret_cast<CreatePlayerAgent_t>(expect("CreatePlayerAgent", "48 8B C4 48 89 58 18 48 89 50 10 48 89 48 08 55 56 57 41 54 41 55 41 56 41 57 48 8D A8 38", 0xCB70D0));
+            gFn.loadSave          = reinterpret_cast<LoadSave_t>(expect("load save into agent", "48 89 5C 24 08 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 70", 0x10DF4A0));
             // Called by address (no pattern checked, docs/re/remote_player.md section 6).
             gFn.saveCopy = reinterpret_cast<SaveCopy_t>(gBase + 0x8AADB0);
             gFn.saveDtor = reinterpret_cast<SaveDtor_t>(gBase + 0x3107CB0);
@@ -194,6 +203,33 @@ namespace AvatarMP::Game {
             }
         }
 
+        // CreateClientAgent (0x14092B140) without what needs a registered connection: its
+        // connection-ownership call 0x140E3E210 crashed in game on our unregistered connection. Also
+        // left out: the agent registration 0x1409BE410, the rs+0x3F0 GUID map, and the loadout.
+        bool CreateAgentManually(uintptr_t rogueServer, uintptr_t client, uintptr_t *agentOut) {
+            __try {
+                const uintptr_t world = gFn.worldForPhase(rogueServer, reinterpret_cast<const int *>(client + 0x650));
+                if (!world) {
+                    return false;
+                }
+                const uintptr_t factory    = gFn.factory(world);
+                const uintptr_t connection = *reinterpret_cast<const uintptr_t *>(client + kClientConnection);
+                const uintptr_t login      = *reinterpret_cast<const uintptr_t *>(connection + kConnectionLogin);
+                const uintptr_t agent      = gFn.createPlayerAgent(factory, client, reinterpret_cast<const int *>(world + 0xD8), login + 0x3E0, client + 0x348, 0);
+                if (!agent) {
+                    return false;
+                }
+                *reinterpret_cast<uintptr_t *>(client + kClientAgent) = agent;
+                InterlockedIncrement(reinterpret_cast<volatile LONG *>(agent + 8));
+                *agentOut = agent;
+                gFn.loadSave(*reinterpret_cast<const uintptr_t *>(agent + 0x708), client + 0x3C0, *reinterpret_cast<const uintptr_t *>(client + 0x88), *reinterpret_cast<const uint8_t *>(client + 0x49));
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         bool CallClientFn(ClientFn_t fn, uintptr_t client) {
             __try {
                 fn(client);
@@ -287,10 +323,9 @@ namespace AvatarMP::Game {
                 return true;
             }
 
-            const bool created = CallClientFn(gFn.createAgent, client);
             uintptr_t agent    = 0;
-            ReadPointer(client + kClientAgent, &agent);
-            Core::Trace("clone: CreateClientAgent %s, agent %p", created ? "returned" : "CRASHED (caught)", reinterpret_cast<void *>(agent));
+            const bool created = CreateAgentManually(rogueServer, client, &agent);
+            Core::Trace("clone: CreatePlayerAgent and save %s, agent %p", created ? "returned" : "CRASHED (caught)", reinterpret_cast<void *>(agent));
             if (!created || !agent) {
                 return true;
             }
