@@ -52,6 +52,7 @@ namespace AvatarMP::Core {
         Game::InitServerWorld();
         Game::InitCamera();
         Game::InitPuppetAnimation();
+        Game::InitPlayerCloneClient();
         Framework::Logging::GetLogger("AvatarMP")->info("Client initialized");
     }
 

@@ -6,6 +6,8 @@
 
 #include "core/trace.h"
 
+#include <MinHook.h>
+
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -300,6 +302,24 @@ namespace AvatarMP::Game {
         }
 
         uint8_t gCreateInfo[kCreateInfoSize];
+        uintptr_t gAgent = 0;
+
+        // Its movement component's teleport, as for the NPC puppets (server_world.cpp).
+        bool Teleport(uintptr_t agent, const float *position, float heading) {
+            __try {
+                const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
+                if (!movement) {
+                    return false;
+                }
+                using Teleport_t    = void(__fastcall *)(uintptr_t, const float *, float);
+                const auto teleport = reinterpret_cast<Teleport_t>((*reinterpret_cast<void ***>(movement))[0xC8 / sizeof(void *)]);
+                teleport(movement, position, heading);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
 
         // False when nothing was touched, so it may be asked again.
         bool Run(uintptr_t worldOwner, const float *position, float heading) {
@@ -375,9 +395,69 @@ namespace AvatarMP::Game {
             ReadAgent(agent, &kind, &back, where);
             Core::Trace("clone: placed %s; agent %p kind %d (2 expected), its client %s, at %.1f %.1f %.1f (asked %.1f %.1f %.1f)", placed ? "yes" : "CRASHED (caught)", reinterpret_cast<void *>(agent), kind,
                 back == client ? "is ours" : "IS NOT OURS", where[0], where[1], where[2], position[0], position[1], position[2]);
+            gAgent = agent;
             return true;
         }
+        // --- Client: the replicas ---
+
+        using AnimUpdate_t           = void(__fastcall *)(uintptr_t);
+        AnimUpdate_t AnimUpdate_original = nullptr;
+        constexpr uintptr_t kRemoteExtensionVtableRva = 0x619A688;
+        constexpr uintptr_t kLocalExtensionVtableRva  = 0x619A6B0;
+
+        // 0 not a player, 1 remote player, 2 local player.
+        int PlayerKind(uintptr_t self, uintptr_t *agentOut, float *where) {
+            __try {
+                const uintptr_t agent = *reinterpret_cast<const uintptr_t *>(self + 0x18);
+                if (!agent) {
+                    return 0;
+                }
+                const uintptr_t extension = *reinterpret_cast<const uintptr_t *>(agent + 0x688);
+                const uintptr_t vtable    = extension ? *reinterpret_cast<const uintptr_t *>(extension) : 0;
+                const int kind            = vtable == gBase + kRemoteExtensionVtableRva ? 1 : (vtable == gBase + kLocalExtensionVtableRva ? 2 : 0);
+                if (kind) {
+                    *agentOut = agent;
+                    std::memcpy(where, reinterpret_cast<const void *>(agent + 0x94), sizeof(float) * 3);
+                }
+                return kind;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        void __fastcall AnimUpdate(uintptr_t self) {
+            uintptr_t agent = 0;
+            float where[3] {};
+            const int kind = PlayerKind(self, &agent, where);
+            if (kind == 1) {
+                static ULONGLONG lastReport = 0;
+                static uintptr_t lastAgent  = 0;
+                const ULONGLONG now         = GetTickCount64();
+                if (agent != lastAgent || now - lastReport >= 3000) {
+                    lastReport = now;
+                    lastAgent  = agent;
+                    Core::Trace("clone client: remote-player replica %p at %.1f %.1f %.1f (thread %lu)", reinterpret_cast<void *>(agent), where[0], where[1], where[2], GetCurrentThreadId());
+                }
+            }
+            AnimUpdate_original(self);
+        }
     } // namespace
+
+    bool InitPlayerCloneClient() {
+        gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const auto target = FindPattern("4C 8B DC 53 48 83 EC 50 48 8B 81");
+        if (target != gBase + 0x37D1930) {
+            Core::Trace("clone client: anim update found at %p, expected %p: not hooked", reinterpret_cast<void *>(target), reinterpret_cast<void *>(gBase + 0x37D1930));
+            return false;
+        }
+        const auto status = MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&AnimUpdate), reinterpret_cast<void **>(&AnimUpdate_original));
+        if (status == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(target));
+        }
+        Core::Trace("clone client: anim update at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
+        return status == MH_OK;
+    }
 
     void RequestPlayerClone(const float position[3], float heading) {
         std::lock_guard lock(gMutex);
@@ -387,6 +467,32 @@ namespace AvatarMP::Game {
     }
 
     void ProcessPlayerClone(uintptr_t worldOwner) {
+        // Once made, the clone is kept where it was last asked to stand (the button again moves it).
+        static ULONGLONG lastPlaced = 0, lastReport = 0;
+        if (gAgent && !gRequested.load(std::memory_order_relaxed)) {
+            const ULONGLONG now = GetTickCount64();
+            if (now - lastPlaced >= 200) {
+                lastPlaced = now;
+                float target[3];
+                float facing;
+                {
+                    std::lock_guard lock(gMutex);
+                    std::memcpy(target, gPosition, sizeof(target));
+                    facing = gHeading;
+                }
+                const bool teleported = Teleport(gAgent, target, facing);
+                if (now - lastReport >= 2000) {
+                    lastReport = now;
+                    int kind       = -1;
+                    uintptr_t back = 0;
+                    float where[3] {};
+                    ReadAgent(gAgent, &kind, &back, where);
+                    Core::Trace("clone: agent %p kind %d at %.1f %.1f %.1f, kept at %.1f %.1f %.1f (teleport %s)", reinterpret_cast<void *>(gAgent), kind, where[0], where[1], where[2], target[0], target[1], target[2],
+                        teleported ? "ok" : "FAILED");
+                }
+            }
+            return;
+        }
         if (!gRequested.load(std::memory_order_relaxed)) {
             return;
         }
@@ -399,7 +505,7 @@ namespace AvatarMP::Game {
             heading = gHeading;
         }
         if (gDone) {
-            Core::Trace("clone: already made once this session");
+            Core::Trace("clone: moved to %.1f %.1f %.1f", position[0], position[1], position[2]);
             return;
         }
         Core::Trace("clone: making a player agent on server thread %lu", GetCurrentThreadId());
