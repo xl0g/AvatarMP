@@ -323,6 +323,21 @@ namespace AvatarMP::Core {
             pose.position[1] = shown.position.y;
             pose.position[2] = shown.position.z;
             pose.heading     = HeadingOf(shown.rotation);
+            pose.velocity[0] = shown.velocity.x;
+            pose.velocity[1] = shown.velocity.z;
+            {
+                // Turn rate from the shown headings, smoothed over about 0.15 s.
+                auto &turn          = _turns[pose.playerId];
+                const ULONGLONG now = GetTickCount64();
+                if (turn.at && now > turn.at) {
+                    const float seconds = static_cast<float>(now - turn.at) / 1000.0f;
+                    const float rate    = std::remainder(pose.heading - turn.heading, 6.2831853f) / seconds;
+                    turn.rate += (rate - turn.rate) * (1.0f - std::exp(-seconds / 0.15f));
+                }
+                turn.heading = pose.heading;
+                turn.at      = now;
+                pose.yawRate = turn.rate;
+            }
             poses.push_back(pose);
             _nametags.push_back({player->nickname, shown.position});
             std::string sync = "no character";

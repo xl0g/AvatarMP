@@ -68,48 +68,6 @@ namespace AvatarMP::Game {
             float yawRate = 0.0f;
             bool known    = false;
         };
-        std::mutex gMotionMutex;
-        std::unordered_map<uint64_t, Motion> gMotions;
-
-        double SecondsBetween(const LARGE_INTEGER &from, const LARGE_INTEGER &to) {
-            static LARGE_INTEGER frequency {};
-            if (!frequency.QuadPart) {
-                QueryPerformanceFrequency(&frequency);
-            }
-            return static_cast<double>(to.QuadPart - from.QuadPart) / static_cast<double>(frequency.QuadPart);
-        }
-
-        // Updates a player's motion from its latest pose; smoothed over about 0.15 s.
-        Motion UpdateMotion(const RemotePlayerPose &pose) {
-            std::lock_guard lock(gMotionMutex);
-            Motion &motion = gMotions[pose.playerId];
-            LARGE_INTEGER now;
-            QueryPerformanceCounter(&now);
-            if (!motion.known) {
-                std::memcpy(motion.lastPosition, pose.position, sizeof(motion.lastPosition));
-                motion.lastHeading = pose.heading;
-                motion.lastAt      = now;
-                motion.known       = true;
-                return motion;
-            }
-            const double seconds = SecondsBetween(motion.lastAt, now);
-            if (seconds < 0.03) {
-                return motion; // too short to measure: the last estimate stands
-            }
-            const float vx    = static_cast<float>((pose.position[0] - motion.lastPosition[0]) / seconds);
-            const float vz    = static_cast<float>((pose.position[2] - motion.lastPosition[2]) / seconds);
-            const float turn  = std::remainder(pose.heading - motion.lastHeading, 6.2831853f);
-            const float blend = static_cast<float>(1.0 - std::exp(-seconds / 0.15));
-            motion.velocity[0] += (vx - motion.velocity[0]) * blend;
-            motion.velocity[1] += (vz - motion.velocity[1]) * blend;
-            motion.speed   = std::sqrt(motion.velocity[0] * motion.velocity[0] + motion.velocity[1] * motion.velocity[1]);
-            motion.yawRate += (static_cast<float>(turn / seconds) - motion.yawRate) * blend;
-            std::memcpy(motion.lastPosition, pose.position, sizeof(motion.lastPosition));
-            motion.lastHeading = pose.heading;
-            motion.lastAt      = now;
-            return motion;
-        }
-
         // Guarded reads and writes: no C++ objects in these functions.
         uintptr_t NpcVars(uintptr_t agent) {
             __try {
@@ -278,7 +236,12 @@ namespace AvatarMP::Game {
                 }
                 return;
             }
-            const Motion motion = UpdateMotion(*mine);
+            // The motion of the pose as shown, worked out once a frame where the pose is sampled.
+            Motion motion;
+            motion.velocity[0] = mine->velocity[0];
+            motion.velocity[1] = mine->velocity[1];
+            motion.speed       = std::sqrt(motion.velocity[0] * motion.velocity[0] + motion.velocity[1] * motion.velocity[1]);
+            motion.yawRate     = mine->yawRate;
             if (puppetTraces < 60 && now - lastPuppetTrace >= 1000 && ReadVars(vars, &snapshot)) {
                 lastPuppetTrace = now;
                 ++puppetTraces;
@@ -288,8 +251,18 @@ namespace AvatarMP::Game {
             }
             // What is shown: the replica the client draws stands on the pose itself, rather than
             // wherever the game's own copy from its server has got to.
+            // The walk itself moves the character (root motion); it is brought back onto the pose
+            // gradually, so walk and correction do not take turns. Far off, it is put there at once.
+            float target[3] {mine->position[0], mine->position[1], mine->position[2]};
+            const float ex = target[0] - where[0], ey = target[1] - where[1], ez = target[2] - where[2];
+            if (ex * ex + ey * ey + ez * ez < 2.0f * 2.0f) {
+                constexpr float kCorrection = 0.25f; // of the remaining gap, per update
+                target[0] = where[0] + ex * kCorrection;
+                target[1] = where[1] + ey * kCorrection;
+                target[2] = where[2] + ez * kCorrection;
+            }
             static std::atomic_bool placeFailed {false};
-            if (!PlaceEntity(agent, mine->position, mine->heading) && !placeFailed.exchange(true)) {
+            if (!PlaceEntity(agent, target, mine->heading) && !placeFailed.exchange(true)) {
                 Core::Trace("anim: placing the replica %p failed", reinterpret_cast<void *>(agent));
             }
             if (gEnabled.load(std::memory_order_relaxed)) {

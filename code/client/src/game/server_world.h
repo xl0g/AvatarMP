@@ -14,6 +14,9 @@ namespace AvatarMP::Game {
         uint64_t playerId = 0;
         float position[3] {};
         float heading = 0.0f;
+        // The shown pose's own motion: horizontal velocity (x, z) and turn rate (rad/s).
+        float velocity[2] {};
+        float yawRate = 0.0f;
     };
 
     // The other players as the client last heard of them. Each gets a character on the game's

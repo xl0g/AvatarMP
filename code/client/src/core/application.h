@@ -8,6 +8,7 @@
 #include <glm/vec3.hpp>
 
 #include <atomic>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -52,6 +53,13 @@ namespace AvatarMP::Core {
         glm::vec3 _lastLocalPosition {};
         glm::vec3 _localVelocity {};
         ULONGLONG _lastLocalAt = 0;
+        // Remote players' turn rates, from the headings shown.
+        struct Turn {
+            float heading = 0.0f;
+            float rate    = 0.0f;
+            ULONGLONG at  = 0;
+        };
+        std::unordered_map<uint64_t, Turn> _turns;
 
         // Names over the other players' characters.
         struct Nametag {
