@@ -204,14 +204,15 @@ namespace AvatarMP::Game {
             }
         }
 
-        bool AddToWorld(uintptr_t rogueServer, uintptr_t client, uintptr_t agent, uintptr_t *world) {
+        bool AddToWorld(uintptr_t rogueServer, uintptr_t real, uintptr_t client, uintptr_t agent, uintptr_t *world) {
             __try {
                 *world = gFn.worldForPhase(rogueServer, reinterpret_cast<const int *>(client + 0x650));
                 if (!*world) {
                     return false;
                 }
                 gFn.addToWorld(client, agent, *world);
-                *reinterpret_cast<int *>(client + kClientState) = 8;
+                // As the real client (the manager does not tick ours).
+                *reinterpret_cast<int *>(client + kClientState) = *reinterpret_cast<const int *>(real + kClientState);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -244,10 +245,11 @@ namespace AvatarMP::Game {
 
         uint8_t gCreateInfo[kCreateInfoSize];
 
-        void Run(uintptr_t worldOwner, const float *position, float heading) {
+        // False when nothing was touched, so it may be asked again.
+        bool Run(uintptr_t worldOwner, const float *position, float heading) {
             if (!Resolve()) {
                 Core::Trace("clone: functions not found, nothing done");
-                return;
+                return false;
             }
             uintptr_t rogueServer = 0, manager = 0, managerVtable = 0, real = 0;
             int realState = -1;
@@ -262,14 +264,15 @@ namespace AvatarMP::Game {
             }
             Core::Trace("clone: owner %p, rogue server %p, client manager %p (vtable +0x%llX, expected +0x%llX), real client %p in state %d", reinterpret_cast<void *>(worldOwner), reinterpret_cast<void *>(rogueServer),
                 reinterpret_cast<void *>(manager), static_cast<unsigned long long>(managerVtable - gBase), static_cast<unsigned long long>(kManagerVtableRva), reinterpret_cast<void *>(real), realState);
-            if (!rogueServer || managerVtable != gBase + kManagerVtableRva || !real || realState != 8) {
+            // Active from state 8 on (11 seen in game); 13 and later close the client.
+            if (!rogueServer || managerVtable != gBase + kManagerVtableRva || !real || realState < 8 || realState >= 13) {
                 Core::Trace("clone: not the expected objects, nothing done");
-                return;
+                return false;
             }
 
             if (!FillCreateInfo(gCreateInfo, real, "Clone") || !CopySave(gCreateInfo, real)) {
                 Core::Trace("clone: building the create info CRASHED (caught)");
-                return;
+                return true;
             }
             uintptr_t client = 0;
             const bool built = BuildClient(gCreateInfo, &client);
@@ -281,7 +284,7 @@ namespace AvatarMP::Game {
             Core::Trace("clone: client %s: %p, its connection %p", built ? "built" : "CRASHED (caught)", reinterpret_cast<void *>(client), reinterpret_cast<void *>(connection));
             if (!built || !client || !LinkToReal(client, real)) {
                 Core::Trace("clone: linking to the real client failed");
-                return;
+                return true;
             }
 
             const bool created = CallClientFn(gFn.createAgent, client);
@@ -289,18 +292,18 @@ namespace AvatarMP::Game {
             ReadPointer(client + kClientAgent, &agent);
             Core::Trace("clone: CreateClientAgent %s, agent %p", created ? "returned" : "CRASHED (caught)", reinterpret_cast<void *>(agent));
             if (!created || !agent) {
-                return;
+                return true;
             }
             const bool initialised = CallClientFn(gFn.initAgent, client);
             Core::Trace("clone: InitClientAgent %s", initialised ? "returned" : "CRASHED (caught)");
             if (!initialised) {
-                return;
+                return true;
             }
             uintptr_t world   = 0;
-            const bool added  = AddToWorld(rogueServer, client, agent, &world);
+            const bool added  = AddToWorld(rogueServer, real, client, agent, &world);
             Core::Trace("clone: AddClientAgentToWorld (world %p) %s", reinterpret_cast<void *>(world), added ? "returned" : "CRASHED or no world");
             if (!added) {
-                return;
+                return true;
             }
             const bool placed = Place(agent, position, heading);
             int kind          = -1;
@@ -309,6 +312,7 @@ namespace AvatarMP::Game {
             ReadAgent(agent, &kind, &back, where);
             Core::Trace("clone: placed %s; agent %p kind %d (2 expected), its client %s, at %.1f %.1f %.1f (asked %.1f %.1f %.1f)", placed ? "yes" : "CRASHED (caught)", reinterpret_cast<void *>(agent), kind,
                 back == client ? "is ours" : "IS NOT OURS", where[0], where[1], where[2], position[0], position[1], position[2]);
+            return true;
         }
     } // namespace
 
@@ -335,8 +339,7 @@ namespace AvatarMP::Game {
             Core::Trace("clone: already made once this session");
             return;
         }
-        gDone = true;
         Core::Trace("clone: making a player agent on server thread %lu", GetCurrentThreadId());
-        Run(worldOwner, position, heading);
+        gDone = Run(worldOwner, position, heading);
     }
 } // namespace AvatarMP::Game
