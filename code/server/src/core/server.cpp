@@ -16,9 +16,7 @@
 
 namespace AvatarMP {
     void Server::PostInit() {
-        if (std::getenv("AVATARMP_NO_BOT")) {
-            _botMode = BotMode::Off;
-        }
+
         Framework::Logging::GetLogger("AvatarMP")->info("Server ready");
     }
 
@@ -65,7 +63,7 @@ namespace AvatarMP {
             _botId = 0;
             _botTrail.clear();
         };
-        if (!anchor || _botMode == BotMode::Off) {
+        if (!anchor) {
             remove();
             return;
         }
@@ -83,6 +81,12 @@ namespace AvatarMP {
                 _recordingNow = false;
                 Say(fmt::format("Recording stopped at {:.0f} s ({} poses). /bot play to replay it.", kMaxRecordingSeconds, _recording.size()));
             }
+        }
+
+        // A path is recorded with no bot out too.
+        if (_botMode == BotMode::Off) {
+            remove();
+            return;
         }
 
         // The pose to show: the live trail 3 s late, or the recording there and back again.

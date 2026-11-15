@@ -23,10 +23,9 @@ namespace AvatarMP {
 
       private:
         // Test stand-in for a second player, so remote players can be tried with one game running:
-        // a server-owned avatar that replays the first player's own movement. /bot follow (the
-        // default) replays it 3 s late; /bot record ... /bot stop records a path, which /bot play
-        // then replays there and back again, the same every time; /bot off removes it. Off from
-        // the start with AVATARMP_NO_BOT set.
+        // a server-owned avatar that replays the first player's own movement. None until asked
+        // for: /bot follow replays it 3 s late; /bot record ... /bot stop records a path, which
+        // /bot play then replays there and back again, the same every time; /bot off removes it.
         enum class BotMode {
             Follow,
             Play,
@@ -35,7 +34,7 @@ namespace AvatarMP {
         void UpdateBot();
         void Say(const std::string &text);
         uint64_t _botId  = 0;
-        BotMode _botMode = BotMode::Follow;
+        BotMode _botMode = BotMode::Off;
         static constexpr double kBotDelaySeconds    = 3.0;
         static constexpr double kMaxRecordingSeconds = 120.0;
         struct TrailPose {
