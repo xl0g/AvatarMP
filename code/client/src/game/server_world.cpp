@@ -411,7 +411,7 @@ namespace AvatarMP::Game {
 
         // Move orders (the character walks to the player with its own locomotion) or exact
         // placement every tick (stuck to the player, sliding without a walk animation).
-        std::atomic_bool gExactPlacement {false};
+        std::atomic_bool gExactPlacement {true};
 
         struct NavPos {
             float x, y, z;
