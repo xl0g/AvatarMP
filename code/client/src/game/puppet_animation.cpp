@@ -163,44 +163,43 @@ namespace AvatarMP::Game {
             }
         }
 
-        // The character-state object (agent+0x1A8) the player's actions live on (docs/re/player_state.md):
-        // crouch stance at +0xF8 (2 crouched), and through *(*(cs+0xD8)+0x10) the locomotion vars
-        // with AirType +0x98, IsInJump +0xE2, JumpHeight +0xF0, TraversalType +0x15C. Whether an NPC
-        // has them too is what this finds out.
-        struct ActionProbe {
-            uintptr_t cs, gv;
-            int stance, airType, traversal;
-            uint8_t inJump;
-        };
-        bool ReadActions(uintptr_t agent, ActionProbe *out) {
+        // Actions on the NPC graph (docs/re/actions.md). Crouch: "NPC Position" +0x112C (1 Stand,
+        // 2 Kneel) and NPCIsCrouching +0x292C. The NPC vars have no jump or air flag: a jump is tried
+        // as a named state request, RequestAnimState(manager, name), as the script node "Agent Play
+        // Animation State" does.
+        constexpr uintptr_t kNpcPosition    = 0x112C;
+        constexpr uintptr_t kNpcIsCrouching = 0x292C;
+        constexpr uintptr_t kRequestAnimStateRva = 0x3D85E20;
+        using RequestAnimState_t = void(__fastcall *)(uintptr_t, const char *);
+
+        bool ReadCrouch(uintptr_t vars, int *position, uint8_t *crouching) {
             __try {
-                out->cs = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
-                if (!out->cs) {
-                    return false;
-                }
-                out->stance          = *reinterpret_cast<const int32_t *>(out->cs + 0xF8);
-                const uintptr_t hold = *reinterpret_cast<const uintptr_t *>(out->cs + 0xD8);
-                out->gv              = hold ? *reinterpret_cast<const uintptr_t *>(hold + 0x10) : 0;
-                if (out->gv) {
-                    out->airType   = *reinterpret_cast<const int32_t *>(out->gv + 0x98);
-                    out->traversal = *reinterpret_cast<const int32_t *>(out->gv + 0x15C);
-                    out->inJump    = *reinterpret_cast<const uint8_t *>(out->gv + 0xE2);
-                }
+                *position  = *reinterpret_cast<const int32_t *>(vars + kNpcPosition);
+                *crouching = *reinterpret_cast<const uint8_t *>(vars + kNpcIsCrouching);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
             }
         }
-        bool WriteActions(const ActionProbe *probe, const RemotePlayerPose *pose) {
+        bool WriteCrouch(uintptr_t vars, bool crouched) {
             __try {
-                *reinterpret_cast<int32_t *>(probe->cs + 0xF8) = pose->crouched ? 2 : 0;
-                if (probe->gv) {
-                    *reinterpret_cast<int32_t *>(probe->gv + 0x98)  = pose->airType;
-                    *reinterpret_cast<uint8_t *>(probe->gv + 0xE2)  = pose->airType != 0 ? 1 : 0;
-                    *reinterpret_cast<int32_t *>(probe->gv + 0x15C) = pose->traversal;
-                    *reinterpret_cast<float *>(probe->gv + 0xF0)    = pose->charged ? 3.3f : 1.24f;
+                *reinterpret_cast<int32_t *>(vars + kNpcPosition)    = crouched ? 2 : 1;
+                *reinterpret_cast<uint8_t *>(vars + kNpcIsCrouching) = crouched ? 1 : 0;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+        bool RequestState(uintptr_t agent, const char *name) {
+            __try {
+                const uintptr_t anim    = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
+                const uintptr_t manager = anim ? *reinterpret_cast<const uintptr_t *>(anim + 0x508) : 0;
+                if (!manager) {
+                    return false;
                 }
+                reinterpret_cast<RequestAnimState_t>(gBase + kRequestAnimStateRva)(manager, name);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -312,18 +311,28 @@ namespace AvatarMP::Game {
             }
             if (gEnabled.load(std::memory_order_relaxed)) {
                 WriteVars(vars, &motion, mine->heading);
-                ActionProbe probe {};
-                if (ReadActions(agent, &probe)) {
-                    // Trace what the character had before ours, whenever the player's state changes.
-                    thread_local std::unordered_map<uintptr_t, uint32_t> lastState;
-                    const uint32_t state = mine->crouched | (mine->airType << 8) | (mine->traversal << 16) | (static_cast<uint32_t>(mine->jumps & 0xFF) << 24);
-                    if (auto &last = lastState[agent]; last != state) {
-                        last = state;
-                        Core::Trace("anim actions %p: player crouched %u air %u traversal %u jump #%u; character cs %p stance %d gv %p air %d in-jump %u traversal %d", reinterpret_cast<void *>(agent), mine->crouched,
-                            mine->airType, mine->traversal, mine->jumps, reinterpret_cast<void *>(probe.cs), probe.stance, reinterpret_cast<void *>(probe.gv), probe.airType, probe.inJump, probe.traversal);
+                // Crouch, and the jump as named states on each change of the player's air state.
+                thread_local std::unordered_map<uintptr_t, uint32_t> lastState;
+                const uint32_t state = mine->crouched | (mine->airType << 8) | (mine->traversal << 16) | (static_cast<uint32_t>(mine->jumps & 0xFF) << 24);
+                auto &last           = lastState[agent];
+                if (last != state) {
+                    const uint8_t lastAir = static_cast<uint8_t>(last >> 8);
+                    int position          = -1;
+                    uint8_t crouching     = 0;
+                    ReadCrouch(vars, &position, &crouching);
+                    const char *request = nullptr;
+                    if (lastAir == 0 && mine->airType != 0) {
+                        request = "Falling";
                     }
-                    WriteActions(&probe, mine);
+                    else if (lastAir != 0 && mine->airType == 0) {
+                        request = "Landing";
+                    }
+                    const bool sent = request && RequestState(agent, request);
+                    Core::Trace("anim actions %p: player crouched %u air %u traversal %u jump #%u; character position %d crouching %u; state %s %s", reinterpret_cast<void *>(agent), mine->crouched, mine->airType,
+                        mine->traversal, mine->jumps, position, crouching, request ? request : "-", request ? (sent ? "requested" : "failed") : "");
+                    last = state;
                 }
+                WriteCrouch(vars, mine->crouched != 0);
             }
         }
     } // namespace
