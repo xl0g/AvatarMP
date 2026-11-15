@@ -486,6 +486,23 @@ namespace AvatarMP::Game {
             }
         }
 
+        // An entity's position and heading, and its animation matrix, without the movement component.
+        bool CallPlaceEntity(uintptr_t entity, const float *position, float heading) {
+            __try {
+                gSetPosition(entity, position);
+                gSetHeading(entity, heading);
+                const uintptr_t anim = *reinterpret_cast<const uintptr_t *>(entity + 0x1A8);
+                const uintptr_t pose = anim ? *reinterpret_cast<const uintptr_t *>(anim + 0x28) : 0;
+                if (pose) {
+                    gSyncMatrix(pose, entity + 0x40);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // Diagnostic: the projection's raw result, and its result from a metre above and below.
         struct ProjectionProbe {
             int result     = -9; // 1 true, 0 false, -3 faulted
@@ -1042,6 +1059,13 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gRequestMutex);
         gRemoteCount = poses.size();
         gRemotePoses = std::move(poses);
+    }
+
+    bool PlaceEntity(uintptr_t entity, const float position[3], float heading) {
+        if (!gSetPosition || !gSetHeading || !gSyncMatrix) {
+            return false;
+        }
+        return CallPlaceEntity(entity, position, heading);
     }
 
     bool GetPuppetStats(uint64_t playerId, PuppetStats &stats) {

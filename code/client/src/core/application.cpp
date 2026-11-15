@@ -267,6 +267,7 @@ namespace AvatarMP::Core {
             if (!_remotePlayers.empty()) {
                 _remotePlayers.clear();
                 Game::SetRemotePlayers({});
+                Game::PublishAnimationPoses(nullptr, 0);
             }
             return;
         }
@@ -315,6 +316,7 @@ namespace AvatarMP::Core {
             }
             _remotePlayers.push_back(fmt::format("{}  {:.1f} m away  -  {}", player->nickname, hasLocal ? glm::distance(player->position, localPosition) : 0.0f, sync));
         });
+        Game::PublishAnimationPoses(poses.data(), poses.size());
         Game::SetRemotePlayers(std::move(poses));
     }
 

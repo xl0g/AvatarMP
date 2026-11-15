@@ -9,6 +9,7 @@
 
 #include <MinHook.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cfloat>
 #include <cmath>
@@ -45,6 +46,17 @@ namespace AvatarMP::Game {
 
         uintptr_t gBase = 0;
         std::atomic_bool gEnabled {true};
+
+        // Poses for the hook: two buffers, the one readers use is flipped after the other is
+        // written. A reader racing a flip at worst sees a pose one frame old.
+        constexpr size_t kMaxPoses = 32;
+        struct PoseBuffer {
+            RemotePlayerPose poses[kMaxPoses];
+            size_t count = 0;
+        };
+        PoseBuffer gPoseBuffers[2];
+        std::atomic<int> gActiveBuffer {0};
+        std::atomic<size_t> gPoseCount {0};
 
         // A remote player's movement as this client sees it, smoothed.
         struct Motion {
@@ -164,8 +176,10 @@ namespace AvatarMP::Game {
 
         bool WriteVars(uintptr_t vars, const Motion *motion, float heading) {
             __try {
-                const float s  = motion->speed;
-                const int mode = s < 0.3f ? 1 : s < 2.2f ? 2 : s < 5.0f ? 3 : 4;
+                // As a walking game NPC has them: SpeedMode +0x24 = 2 and MotionType +0x4C = 1 while
+                // it moves (0 and 0 at rest); the +0x1154 "NPC speed" stays 0.
+                const float s     = motion->speed;
+                const bool moving = s > 0.3f;
                 float dir[3] {0.0f, 0.0f, 0.0f};
                 if (s > 0.05f) {
                     dir[0] = motion->velocity[0] / s;
@@ -173,7 +187,8 @@ namespace AvatarMP::Game {
                 }
                 const float facing[3] {std::sin(heading), 0.0f, std::cos(heading)};
                 const float degrees = motion->yawRate * 57.29578f;
-                *reinterpret_cast<int *>(vars + kSpeedMode)        = mode;
+                *reinterpret_cast<int *>(vars + kSpeedModeOther)   = moving ? 2 : 0;
+                *reinterpret_cast<int *>(vars + kMotionType)       = moving ? 1 : 0;
                 *reinterpret_cast<float *>(vars + kIdealSpeed)     = s;
                 *reinterpret_cast<float *>(vars + kEntrySpeed)     = s;
                 *reinterpret_cast<float *>(vars + kExitSpeed)      = s;
@@ -183,8 +198,6 @@ namespace AvatarMP::Game {
                 std::memcpy(reinterpret_cast<void *>(vars + kFacingDirection), facing, sizeof(facing));
                 *reinterpret_cast<float *>(vars + kAngularSpeed)    = degrees;
                 *reinterpret_cast<float *>(vars + kRateOfTurn)      = degrees;
-                *reinterpret_cast<float *>(vars + kTimeToAnimDriven) = FLT_MAX;
-                *reinterpret_cast<uint8_t *>(vars + kIsGrounded)    = 1;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -205,6 +218,10 @@ namespace AvatarMP::Game {
             if (!ReadPointer(controller + kControllerAgent, &agent) || !agent || !ReadAgentPosition(agent, where)) {
                 return;
             }
+            // No remote player: nothing to do, and nothing to slow the NPC update down.
+            if (gPoseCount.load(std::memory_order_relaxed) == 0) {
+                return;
+            }
             const uintptr_t vars = NpcVars(agent);
             if (!vars) {
                 return;
@@ -216,12 +233,15 @@ namespace AvatarMP::Game {
             }
 
             // Is this one of ours? The character of a remote player stands on that player's pose.
+            RemotePlayerPose found {};
             const RemotePlayerPose *mine = nullptr;
-            const auto poses             = GetRemotePlayers();
-            for (const auto &pose : poses) {
+            const PoseBuffer &buffer     = gPoseBuffers[gActiveBuffer.load(std::memory_order_acquire)];
+            for (size_t i = 0; i < buffer.count && i < kMaxPoses; ++i) {
+                const RemotePlayerPose &pose = buffer.poses[i];
                 const float dx = pose.position[0] - where[0], dz = pose.position[2] - where[2];
                 if (dx * dx + dz * dz < 1.5f * 1.5f) {
-                    mine = &pose;
+                    found = pose;
+                    mine  = &found;
                     break;
                 }
             }
@@ -244,8 +264,14 @@ namespace AvatarMP::Game {
                 lastPuppetTrace = now;
                 ++puppetTraces;
                 TraceVars("puppet before", agent, snapshot);
-                Core::Trace("anim puppet %llu: speed %.2f, velocity %.2f %.2f, yaw rate %.2f rad/s, driving %s", static_cast<unsigned long long>(mine->playerId), motion.speed, motion.velocity[0], motion.velocity[1], motion.yawRate,
-                    gEnabled ? "on" : "off");
+                Core::Trace("anim puppet %llu: pose %.2f %.2f %.2f, character %.2f %.2f %.2f, speed %.2f, velocity %.2f %.2f, yaw rate %.2f rad/s, driving %s", static_cast<unsigned long long>(mine->playerId), mine->position[0],
+                    mine->position[1], mine->position[2], where[0], where[1], where[2], motion.speed, motion.velocity[0], motion.velocity[1], motion.yawRate, gEnabled ? "on" : "off");
+            }
+            // What is shown: the replica the client draws stands on the pose itself, rather than
+            // wherever the game's own copy from its server has got to.
+            static std::atomic_bool placeFailed {false};
+            if (!PlaceEntity(agent, mine->position, mine->heading) && !placeFailed.exchange(true)) {
+                Core::Trace("anim: placing the replica %p failed", reinterpret_cast<void *>(agent));
             }
             if (gEnabled.load(std::memory_order_relaxed)) {
                 WriteVars(vars, &motion, mine->heading);
@@ -266,6 +292,17 @@ namespace AvatarMP::Game {
         }
         Core::Trace("anim: ClientNPCController::Update at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
         return status == MH_OK;
+    }
+
+    void PublishAnimationPoses(const RemotePlayerPose *poses, size_t count) {
+        const int next      = 1 - gActiveBuffer.load(std::memory_order_relaxed);
+        PoseBuffer &buffer  = gPoseBuffers[next];
+        buffer.count        = std::min(count, kMaxPoses);
+        for (size_t i = 0; i < buffer.count; ++i) {
+            buffer.poses[i] = poses[i];
+        }
+        gActiveBuffer.store(next, std::memory_order_release);
+        gPoseCount.store(buffer.count, std::memory_order_relaxed);
     }
 
     void SetPuppetAnimation(bool enabled) {

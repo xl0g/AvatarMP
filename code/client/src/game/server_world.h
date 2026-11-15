@@ -30,6 +30,9 @@ namespace AvatarMP::Game {
     };
     bool GetPuppetStats(uint64_t playerId, PuppetStats &stats);
 
+    // Places an entity (a client replica as well as a server agent) at a position and heading.
+    bool PlaceEntity(uintptr_t entity, const float position[3], float heading);
+
     // Remote characters placed exactly at the player's pose every tick (no walk animation), or
     // walked there with move orders (the default).
     void SetExactPlacement(bool exact);
