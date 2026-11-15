@@ -35,6 +35,7 @@ namespace AvatarMP::Game {
         using AgentFactory_t     = uintptr_t(__fastcall *)(uintptr_t);
         using CreatePlayerAgent_t = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, const int *, uintptr_t, uintptr_t, uint8_t);
         using LoadSave_t          = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uint8_t);
+        using RegisterConnection_t = void *(__fastcall *)(uintptr_t, uintptr_t);
 
         struct Functions {
             OperatorNew_t operatorNew;
@@ -49,6 +50,7 @@ namespace AvatarMP::Game {
             AgentFactory_t factory;
             CreatePlayerAgent_t createPlayerAgent;
             LoadSave_t loadSave;
+            RegisterConnection_t registerConnection;
         };
         Functions gFn {};
         bool gResolved = false;
@@ -89,6 +91,9 @@ namespace AvatarMP::Game {
             // Called by address (no pattern checked, docs/re/remote_player.md section 6).
             gFn.saveCopy = reinterpret_cast<SaveCopy_t>(gBase + 0x8AADB0);
             gFn.saveDtor = reinterpret_cast<SaveDtor_t>(gBase + 0x3107CB0);
+            // NetManager::AddConnection(net, conn): a 0x28-byte entry {owned agent GUID, conn, phase,
+            // count} keyed by the connection. Later steps find the agent's entry by GUID.
+            gFn.registerConnection = reinterpret_cast<RegisterConnection_t>(gBase + 0xE163E0);
             if (!ok) {
                 gFn.place = nullptr;
             }
@@ -230,6 +235,21 @@ namespace AvatarMP::Game {
             }
         }
 
+        bool RegisterConnection(uintptr_t rogueServer, uintptr_t client) {
+            __try {
+                const uintptr_t net        = *reinterpret_cast<const uintptr_t *>(rogueServer + 0x1D0);
+                const uintptr_t connection = *reinterpret_cast<const uintptr_t *>(client + kClientConnection);
+                if (!net || !connection) {
+                    return false;
+                }
+                gFn.registerConnection(net, connection);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         bool CallClientFn(ClientFn_t fn, uintptr_t client) {
             __try {
                 fn(client);
@@ -323,9 +343,17 @@ namespace AvatarMP::Game {
                 return true;
             }
 
+            // The game's own sequence needs the connection known to the net manager (its ownership
+            // call crashed without it, and so did adding the agent to the world).
+            const bool registered = RegisterConnection(rogueServer, client);
+            Core::Trace("clone: connection registered: %s", registered ? "yes" : "CRASHED (caught)");
+            if (!registered) {
+                return true;
+            }
+            const bool created = CallClientFn(gFn.createAgent, client);
             uintptr_t agent    = 0;
-            const bool created = CreateAgentManually(rogueServer, client, &agent);
-            Core::Trace("clone: CreatePlayerAgent and save %s, agent %p", created ? "returned" : "CRASHED (caught)", reinterpret_cast<void *>(agent));
+            ReadPointer(client + kClientAgent, &agent);
+            Core::Trace("clone: CreateClientAgent %s, agent %p", created ? "returned" : "CRASHED (caught)", reinterpret_cast<void *>(agent));
             if (!created || !agent) {
                 return true;
             }
