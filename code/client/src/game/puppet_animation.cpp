@@ -233,16 +233,35 @@ namespace AvatarMP::Game {
             }
 
             // Is this one of ours? The character of a remote player stands on that player's pose.
+            // Which player this character shows: remembered per character once found (each thread
+            // that updates NPCs keeps its own table), found by standing on a player's pose.
+            thread_local std::unordered_map<uintptr_t, uint64_t> known;
             RemotePlayerPose found {};
             const RemotePlayerPose *mine = nullptr;
             const PoseBuffer &buffer     = gPoseBuffers[gActiveBuffer.load(std::memory_order_acquire)];
-            for (size_t i = 0; i < buffer.count && i < kMaxPoses; ++i) {
-                const RemotePlayerPose &pose = buffer.poses[i];
+            const auto close             = [&where](const RemotePlayerPose &pose, float metres) {
                 const float dx = pose.position[0] - where[0], dz = pose.position[2] - where[2];
-                if (dx * dx + dz * dz < 1.5f * 1.5f) {
-                    found = pose;
-                    mine  = &found;
-                    break;
+                return dx * dx + dz * dz < metres * metres;
+            };
+            if (const auto it = known.find(agent); it != known.end()) {
+                for (size_t i = 0; i < buffer.count && i < kMaxPoses; ++i) {
+                    if (buffer.poses[i].playerId == it->second && close(buffer.poses[i], 5.0f)) {
+                        found = buffer.poses[i];
+                        mine  = &found;
+                    }
+                }
+                if (!mine) {
+                    known.erase(it); // gone, or this agent is now something else
+                }
+            }
+            if (!mine) {
+                for (size_t i = 0; i < buffer.count && i < kMaxPoses; ++i) {
+                    if (close(buffer.poses[i], 1.5f)) {
+                        found        = buffer.poses[i];
+                        mine         = &found;
+                        known[agent] = found.playerId;
+                        break;
+                    }
                 }
             }
 

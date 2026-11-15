@@ -756,17 +756,23 @@ namespace AvatarMP::Game {
                     CallReleaseAction(puppet.action, puppet.target);
                     puppet.action = puppet.target = 0;
                 }
-                if (Horizontal(where, pose.position) > 0.01f || std::fabs(where[1] - pose.position[1]) > 0.01f || !puppet.hasOrder) {
+                // The client places what it shows itself, every frame (puppet_animation.cpp): the
+                // game's own copy here only has to follow, a few times a second, for collisions and
+                // streaming around it.
+                const bool due = now - puppet.placedAt >= 200 || Horizontal(where, pose.position) > 3.0f;
+                if (!puppet.hasOrder || (due && (Horizontal(where, pose.position) > 0.01f || std::fabs(where[1] - pose.position[1]) > 0.01f))) {
                     CallTeleport(agent, pose.position, pose.heading);
                     puppet.hasOrder = true;
+                    puppet.placedAt = now;
                 }
                 else {
                     uint32_t headingBits = 0;
                     float heading        = 0.0f;
                     if (ReadU32(agent + 0xA0, &headingBits)) {
                         std::memcpy(&heading, &headingBits, sizeof(heading));
-                        if (std::fabs(std::remainder(pose.heading - heading, 6.2831853f)) > 0.01f) {
+                        if (due && std::fabs(std::remainder(pose.heading - heading, 6.2831853f)) > 0.01f) {
                             CallTeleport(agent, pose.position, pose.heading);
+                            puppet.placedAt = now;
                         }
                     }
                 }

@@ -48,6 +48,10 @@ namespace AvatarMP::Core {
         // Sends the character's pose on our avatar and lists the other players.
         void SyncPlayers();
         std::vector<std::string> _remotePlayers;
+        // The local player's velocity, measured from its positions.
+        glm::vec3 _lastLocalPosition {};
+        glm::vec3 _localVelocity {};
+        ULONGLONG _lastLocalAt = 0;
 
         // Names over the other players' characters.
         struct Nametag {

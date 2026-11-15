@@ -1,5 +1,6 @@
 #include "application.h"
 
+#include "client_player.h"
 #include "trace.h"
 
 #include "game/camera.h"
@@ -44,6 +45,7 @@ namespace AvatarMP::Core {
 
     void Application::PostInit() {
         Shared::Entities::RegisterEntities();
+        ClientPlayer::Register();
         Game::InitLocalPlayer();
         Game::InitServerWorld();
         Game::InitCamera();
@@ -296,19 +298,33 @@ namespace AvatarMP::Core {
             }
             if (player->ownerGUID == self) {
                 if (hasLocal) {
-                    player->position = localPosition;
-                    player->rotation = RotationOf(local.heading);
+                    // Sent with its velocity, so receivers can blend and extrapolate it.
+                    const ULONGLONG now = GetTickCount64();
+                    if (_lastLocalAt && now > _lastLocalAt) {
+                        const glm::vec3 measured = (localPosition - _lastLocalPosition) / (static_cast<float>(now - _lastLocalAt) / 1000.0f);
+                        _localVelocity           = glm::mix(_localVelocity, measured, 0.3f);
+                    }
+                    _lastLocalPosition = localPosition;
+                    _lastLocalAt       = now;
+                    player->position   = localPosition;
+                    player->velocity   = _localVelocity;
+                    player->rotation   = RotationOf(local.heading);
                 }
+                return;
+            }
+            // Shown a fixed delay behind the newest pose, blended: smooth whatever the network does.
+            Framework::Utils::TransformSnapshot shown {player->position, player->velocity, player->rotation};
+            if (auto *client = dynamic_cast<ClientPlayer *>(player); !client || !client->SamplePose(shown)) {
                 return;
             }
             Game::RemotePlayerPose pose;
             pose.playerId    = player->GetNetworkID();
-            pose.position[0] = player->position.x;
-            pose.position[1] = player->position.y;
-            pose.position[2] = player->position.z;
-            pose.heading     = HeadingOf(player->rotation);
+            pose.position[0] = shown.position.x;
+            pose.position[1] = shown.position.y;
+            pose.position[2] = shown.position.z;
+            pose.heading     = HeadingOf(shown.rotation);
             poses.push_back(pose);
-            _nametags.push_back({player->nickname, player->position});
+            _nametags.push_back({player->nickname, shown.position});
             std::string sync = "no character";
             Game::PuppetStats stats;
             if (Game::GetPuppetStats(player->GetNetworkID(), stats)) {
