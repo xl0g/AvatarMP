@@ -6,6 +6,7 @@
 #include "game/camera.h"
 #include "game/local_player.h"
 #include "game/puppet_animation.h"
+#include "game/state_probe.h"
 #include "game/server_world.h"
 
 #include "shared/entities/player_entity.h"
@@ -276,6 +277,9 @@ namespace AvatarMP::Core {
         // Our avatar carries the character's pose; the Framework sends it upstream as it changes.
         Game::LocalPlayerState local;
         const bool hasLocal = Game::ReadLocalPlayer(local);
+        if (hasLocal) {
+            Game::ProbeLocalPlayerState(local.entity);
+        }
         const glm::vec3 localPosition {local.position[0], local.position[1], local.position[2]};
         const auto self = replication->GetMyGUID();
         _remotePlayers.clear();
