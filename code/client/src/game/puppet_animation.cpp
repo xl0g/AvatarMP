@@ -163,6 +163,51 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The character-state object (agent+0x1A8) the player's actions live on (docs/re/player_state.md):
+        // crouch stance at +0xF8 (2 crouched), and through *(*(cs+0xD8)+0x10) the locomotion vars
+        // with AirType +0x98, IsInJump +0xE2, JumpHeight +0xF0, TraversalType +0x15C. Whether an NPC
+        // has them too is what this finds out.
+        struct ActionProbe {
+            uintptr_t cs, gv;
+            int stance, airType, traversal;
+            uint8_t inJump;
+        };
+        bool ReadActions(uintptr_t agent, ActionProbe *out) {
+            __try {
+                out->cs = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
+                if (!out->cs) {
+                    return false;
+                }
+                out->stance          = *reinterpret_cast<const int32_t *>(out->cs + 0xF8);
+                const uintptr_t hold = *reinterpret_cast<const uintptr_t *>(out->cs + 0xD8);
+                out->gv              = hold ? *reinterpret_cast<const uintptr_t *>(hold + 0x10) : 0;
+                if (out->gv) {
+                    out->airType   = *reinterpret_cast<const int32_t *>(out->gv + 0x98);
+                    out->traversal = *reinterpret_cast<const int32_t *>(out->gv + 0x15C);
+                    out->inJump    = *reinterpret_cast<const uint8_t *>(out->gv + 0xE2);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+        bool WriteActions(const ActionProbe *probe, const RemotePlayerPose *pose) {
+            __try {
+                *reinterpret_cast<int32_t *>(probe->cs + 0xF8) = pose->crouched ? 2 : 0;
+                if (probe->gv) {
+                    *reinterpret_cast<int32_t *>(probe->gv + 0x98)  = pose->airType;
+                    *reinterpret_cast<uint8_t *>(probe->gv + 0xE2)  = pose->airType != 0 ? 1 : 0;
+                    *reinterpret_cast<int32_t *>(probe->gv + 0x15C) = pose->traversal;
+                    *reinterpret_cast<float *>(probe->gv + 0xF0)    = pose->charged ? 3.3f : 1.24f;
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         void TraceVars(const char *who, uintptr_t agent, const VarsSnapshot &v) {
             Core::Trace("anim %s %p: mode %d (other %d, motion %d), ideal %.2f entry %.2f exit %.2f moving %.2f, turn %.1f/%.1f deg/s, dir %.2f %.2f %.2f, to-anim %.2f, grounded %u", who, reinterpret_cast<void *>(agent),
                 v.speedMode, v.speedModeOther, v.motionType, v.ideal, v.entry, v.exit, v.movement, v.rateOfTurn, v.angular, v.direction[0], v.direction[1], v.direction[2], v.toAnimDriven, v.grounded);
@@ -267,6 +312,18 @@ namespace AvatarMP::Game {
             }
             if (gEnabled.load(std::memory_order_relaxed)) {
                 WriteVars(vars, &motion, mine->heading);
+                ActionProbe probe {};
+                if (ReadActions(agent, &probe)) {
+                    // Trace what the character had before ours, whenever the player's state changes.
+                    thread_local std::unordered_map<uintptr_t, uint32_t> lastState;
+                    const uint32_t state = mine->crouched | (mine->airType << 8) | (mine->traversal << 16) | (static_cast<uint32_t>(mine->jumps & 0xFF) << 24);
+                    if (auto &last = lastState[agent]; last != state) {
+                        last = state;
+                        Core::Trace("anim actions %p: player crouched %u air %u traversal %u jump #%u; character cs %p stance %d gv %p air %d in-jump %u traversal %d", reinterpret_cast<void *>(agent), mine->crouched,
+                            mine->airType, mine->traversal, mine->jumps, reinterpret_cast<void *>(probe.cs), probe.stance, reinterpret_cast<void *>(probe.gv), probe.airType, probe.inJump, probe.traversal);
+                    }
+                    WriteActions(&probe, mine);
+                }
             }
         }
     } // namespace

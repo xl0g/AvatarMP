@@ -17,6 +17,12 @@ namespace AvatarMP::Game {
         // The shown pose's own motion: horizontal velocity (x, z) and turn rate (rad/s).
         float velocity[2] {};
         float yawRate = 0.0f;
+        // What the player is doing besides moving (PlayerEntity's movement state).
+        uint8_t crouched  = 0;
+        uint8_t airType   = 0;
+        uint8_t traversal = 0;
+        uint8_t charged   = 0;
+        uint16_t jumps    = 0;
     };
 
     // The other players as the client last heard of them. Each gets a character on the game's

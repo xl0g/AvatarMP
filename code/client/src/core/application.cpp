@@ -337,6 +337,11 @@ namespace AvatarMP::Core {
             pose.heading     = HeadingOf(shown.rotation);
             pose.velocity[0] = shown.velocity.x;
             pose.velocity[1] = shown.velocity.z;
+            pose.crouched    = player->crouched;
+            pose.airType     = player->airType;
+            pose.traversal   = player->traversal;
+            pose.charged     = player->charged;
+            pose.jumps       = player->jumps;
             {
                 // Turn rate from the shown headings, smoothed over about 0.15 s.
                 auto &turn          = _turns[pose.playerId];
