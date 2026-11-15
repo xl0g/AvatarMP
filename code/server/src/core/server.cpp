@@ -69,13 +69,20 @@ namespace AvatarMP {
         }
 
         const double now = Seconds();
-        const bool moved = _botTrail.empty() || _botTrail.back().position != anchor->position || _botTrail.back().rotation != anchor->rotation;
+        const TrailPose current {now, anchor->position, anchor->velocity, anchor->rotation, anchor->crouched, anchor->airType, anchor->traversal, anchor->charged, anchor->jumps};
+        const auto changed = [&](const TrailPose &last) {
+            return last.position != current.position || last.rotation != current.rotation || last.crouched != current.crouched || last.airType != current.airType || last.traversal != current.traversal
+                || last.jumps != current.jumps;
+        };
+        const bool moved = _botTrail.empty() || changed(_botTrail.back());
         if (moved) {
-            _botTrail.push_back({now, anchor->position, anchor->velocity, anchor->rotation});
+            _botTrail.push_back(current);
         }
         if (_recordingNow) {
             if (_recording.empty() || moved) {
-                _recording.push_back({now - _recordingStartedAt, anchor->position, anchor->velocity, anchor->rotation});
+                TrailPose recorded = current;
+                recorded.time      = now - _recordingStartedAt;
+                _recording.push_back(recorded);
             }
             if (now - _recordingStartedAt > kMaxRecordingSeconds) {
                 _recordingNow = false;
@@ -131,7 +138,12 @@ namespace AvatarMP {
         }
         bot->position = pose.position;
         bot->velocity = pose.velocity;
-        bot->rotation = pose.rotation;
+        bot->rotation  = pose.rotation;
+        bot->crouched  = pose.crouched;
+        bot->airType   = pose.airType;
+        bot->traversal = pose.traversal;
+        bot->charged   = pose.charged;
+        bot->jumps     = pose.jumps;
     }
 
     void Server::Say(const std::string &text) {

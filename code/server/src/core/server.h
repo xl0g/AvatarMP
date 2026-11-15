@@ -42,6 +42,11 @@ namespace AvatarMP {
             glm::vec3 position;
             glm::vec3 velocity;
             glm::quat rotation;
+            uint8_t crouched;
+            uint8_t airType;
+            uint8_t traversal;
+            uint8_t charged;
+            uint16_t jumps;
         };
         std::deque<TrailPose> _botTrail;
         std::vector<TrailPose> _recording; // times from 0
