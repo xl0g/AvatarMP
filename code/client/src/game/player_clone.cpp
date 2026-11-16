@@ -427,6 +427,65 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The player variable object the graph reads (docs/re/remote_player.md section 3), and the
+        // values copied from the local player's to the clone's: a mirror, to see whether the
+        // clone's graph runs on them.
+        constexpr uintptr_t kPlayerVarsVtableRva = 0x633D270;
+        constexpr uintptr_t kMirrored[] {0x131C, 0x18D4, 0x13FC, 0x13BC, 0x141C, 0x1854, 0x18B4, 0x19D4, 0x139C, 0x1B54, 0x201C, 0x1FBC, 0x1694, 0x1698, 0x173C, 0x1740, 0x1814, 0x1834, 0x1644, 0x2884, 0x2944,
+            0x29D4, 0x279C, 0x2804, 0x137C, 0x16DC};
+        constexpr size_t kMirroredCount = sizeof(kMirrored) / sizeof(kMirrored[0]);
+        uint32_t gLocalValues[kMirroredCount] {};
+        int32_t gLocalStance  = 0;
+        std::atomic_bool gLocalKnown {false};
+
+        uintptr_t PlayerVars(uintptr_t self) {
+            __try {
+                const uintptr_t set  = *reinterpret_cast<const uintptr_t *>(self + 0x590);
+                const uintptr_t vars = set ? *reinterpret_cast<const uintptr_t *>(set + 0x08) : 0;
+                return vars && *reinterpret_cast<const uintptr_t *>(vars) == gBase + kPlayerVarsVtableRva ? vars : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        bool CopyVars(uintptr_t vars, uint32_t *values, bool read) {
+            __try {
+                for (size_t i = 0; i < kMirroredCount; ++i) {
+                    auto *slot = reinterpret_cast<uint32_t *>(vars + kMirrored[i]);
+                    if (read) {
+                        values[i] = *slot;
+                    }
+                    else {
+                        *slot = values[i];
+                    }
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool CopyStance(uintptr_t agent, int32_t *stance, bool read) {
+            __try {
+                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
+                if (!cs) {
+                    return false;
+                }
+                if (read) {
+                    *stance = *reinterpret_cast<const int32_t *>(cs + 0xF8);
+                }
+                else {
+                    *reinterpret_cast<int32_t *>(cs + 0xF8) = *stance;
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         void __fastcall AnimUpdate(uintptr_t self) {
             uintptr_t agent = 0;
             float where[3] {};
@@ -442,6 +501,21 @@ namespace AvatarMP::Game {
                     facing = gHeading;
                 }
                 PlaceEntity(agent, target, facing);
+                const uintptr_t vars = PlayerVars(self);
+                static ULONGLONG lastVarsReport = 0;
+                if (GetTickCount64() - lastVarsReport >= 3000) {
+                    lastVarsReport = GetTickCount64();
+                    uint32_t before[kMirroredCount] {};
+                    if (vars) {
+                        CopyVars(vars, before, true);
+                    }
+                    Core::Trace("clone client: replica vars %p (%s), air %d, locomotion %d, speed %.2f, mirroring %s", reinterpret_cast<void *>(vars), vars ? "player vars" : "NOT player vars", static_cast<int>(before[1]),
+                        static_cast<int>(before[9]), *reinterpret_cast<float *>(&before[16]), gLocalKnown ? "yes" : "no local values yet");
+                }
+                if (vars && gLocalKnown.load(std::memory_order_acquire)) {
+                    CopyVars(vars, gLocalValues, false);
+                    CopyStance(agent, &gLocalStance, false);
+                }
             }
             if (kind == 1) {
                 static ULONGLONG lastReport = 0;
@@ -454,6 +528,12 @@ namespace AvatarMP::Game {
                 }
             }
             AnimUpdate_original(self);
+            if (kind == 2 && gAgent) {
+                if (const uintptr_t vars = PlayerVars(self); vars && CopyVars(vars, gLocalValues, true)) {
+                    CopyStance(agent, &gLocalStance, true);
+                    gLocalKnown.store(true, std::memory_order_release);
+                }
+            }
         }
     } // namespace
 
