@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 #include "server_world.h"
+#include "session_guard.h"
 
 #include "core/trace.h"
 
@@ -199,20 +200,14 @@ namespace AvatarMP::Game {
         // The object at client+0x08 is the client's persistence component (docs/re/session_isolation.md):
         // its own state machine loads the save into its character data (+0x210) and stores it every
         // minute. Ours must never run it: state 0xC does nothing.
-        constexpr int kPersistenceIdle = 0xC;
 
         bool StopPersistence(uintptr_t client) {
-            __try {
-                const uintptr_t persistence = *reinterpret_cast<const uintptr_t *>(client + kClientConnection);
-                if (!persistence) {
-                    return false;
-                }
-                *reinterpret_cast<int *>(persistence) = kPersistenceIdle;
-                return true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            uintptr_t persistence = 0;
+            if (!ReadPointer(client + kClientConnection, &persistence) || !persistence) {
                 return false;
             }
+            SilencePersistence(persistence);
+            return true;
         }
 
         // Its own character data: the fresh one its constructor made, given a deep copy of the real

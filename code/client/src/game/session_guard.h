@@ -8,4 +8,7 @@ namespace AvatarMP::Game {
     // From the first connection on, until the game exits: re-opening would save what the session
     // changed in memory.
     void BlockSaving();
+
+    // A remote character's persistence component: never run, shown as loaded.
+    void SilencePersistence(uintptr_t pc);
 } // namespace AvatarMP::Game

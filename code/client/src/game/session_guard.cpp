@@ -8,7 +8,10 @@
 
 #include <MinHook.h>
 
+#include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <vector>
 #include <cstdint>
 
 namespace AvatarMP::Game {
@@ -67,8 +70,29 @@ namespace AvatarMP::Game {
             return Enqueue_original(storage, result, request);
         }
 
-        // Log only: the persistence states, to see stores happen.
+        // Persistence components of our remote characters: never run (they would load and store the
+        // save), shown as loaded (state 4) for whatever waits on every client.
+        std::mutex gSilencedMutex;
+        std::vector<uintptr_t> gSilenced;
+
+        void ShowLoaded(uintptr_t pc) {
+            __try {
+                *reinterpret_cast<int *>(pc) = 4;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
+        bool IsSilenced(uintptr_t pc) {
+            std::lock_guard lock(gSilencedMutex);
+            return std::find(gSilenced.begin(), gSilenced.end(), pc) != gSilenced.end();
+        }
+
+        // The persistence states (logged), and none for our characters.
         uintptr_t __fastcall PersistenceTick(uintptr_t pc) {
+            if (IsSilenced(pc)) {
+                return 0;
+            }
             const int before       = ReadState(pc);
             const uintptr_t result = PersistenceTick_original(pc);
             const int after        = ReadState(pc);
@@ -95,7 +119,7 @@ namespace AvatarMP::Game {
         }
         Core::Trace("session: PersistenceTick at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
 
-        const auto enqueue = FindPattern("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 40 48 8B FA 48 8B D9 48 8B D1 49 8B F0 48 8D 4C 24 50 E8");
+        const auto enqueue = FindPattern("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 40 48 8B FA 48 8B D9 48 8B D1 49 8B F0 48 8D 4C 24 50 E8 ? ? ? ? 48 8B CF E8 ? ? ? ? 48 8B 07 0F 57 C0 C6 44 24 38 00 C7 44 24 20 01 00 00 00");
         const auto make    = FindPattern("48 89 5C 24 08 57 48 83 EC 20 33 FF 48 8B D9 48 89 39 8D 4F 20 E8");
         if (enqueue != base + 0x16B5BD0 || make != base + 0x16B5880) {
             Core::Trace("session: store queue at %p / %p, expected %p / %p: saving NOT guarded", reinterpret_cast<void *>(enqueue), reinterpret_cast<void *>(make), reinterpret_cast<void *>(base + 0x16B5BD0),
@@ -109,6 +133,15 @@ namespace AvatarMP::Game {
         }
         Core::Trace("session: store queue at %p hooked: %s", reinterpret_cast<void *>(enqueue), queued == MH_OK ? "yes" : "no");
         return status == MH_OK && queued == MH_OK;
+    }
+
+    void SilencePersistence(uintptr_t pc) {
+        {
+            std::lock_guard lock(gSilencedMutex);
+            gSilenced.push_back(pc);
+        }
+        ShowLoaded(pc);
+        Core::Trace("session: persistence %p silenced", reinterpret_cast<void *>(pc));
     }
 
     void BlockSaving() {
