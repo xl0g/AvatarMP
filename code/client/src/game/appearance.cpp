@@ -9,6 +9,7 @@
 
 #include <MinHook.h>
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -30,6 +31,8 @@ namespace AvatarMP::Game {
         using FindInPouch_t                = uintptr_t(__fastcall *)(uintptr_t, const int *, uintptr_t);
         using IsEquipped_t                 = uint8_t(__fastcall *)(uintptr_t, uintptr_t);
         using Equip_t                      = void(__fastcall *)(uintptr_t, uintptr_t, uint8_t);
+        using MarkDirty_t                  = void(__fastcall *)(uintptr_t);
+        using FindOrCreate_t               = uintptr_t(__fastcall *)(uintptr_t, const int *);
 
         struct Functions {
             SetIsMale_t setIsMale;
@@ -43,6 +46,8 @@ namespace AvatarMP::Game {
             AddItem_t addItem;
             FindInPouch_t findInPouch;
             IsEquipped_t isEquipped;
+            MarkDirty_t markDirty;
+            FindOrCreate_t findOrCreate;
         };
         Functions gFn {};
         ProfileFacialWrite_t ProfileFacialWrite_original = nullptr;
@@ -87,6 +92,10 @@ namespace AvatarMP::Game {
             gFn.addItem          = reinterpret_cast<AddItem_t>(check("AddItem", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 48 8B F1 49 8B F8 48 8B CA", 0xA8A7F0));
             gFn.findInPouch      = reinterpret_cast<FindInPouch_t>(check("find in pouch", "8B 02 49 8B D0 48 8B 4C C1 28 E9 ? ? ? ? CC 48 89 5C 24 08 48 89 6C", 0x28D5740));
             gFn.isEquipped       = reinterpret_cast<IsEquipped_t>(check("is-equipped", "48 8B 42 08 44 8B 80 30 01 00 00 4E", 0x28F68F0));
+            gFn.markDirty        = reinterpret_cast<MarkDirty_t>(check("MarkDirty", "48 8B 01 C6 41 08 01 48 85 C0 74 13", 0x90A9B0));
+            gFn.findOrCreate     = reinterpret_cast<FindOrCreate_t>(check("map find-or-create",
+                "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B F1 48 8B FA 48 83 C1 10 E8 ? ? ? ? 48 85 C0 74 13 48 8B 00 48 8B 5C 24 38 48 8B 74 24 40 48 83 C4 20 5F C3 48 8B 05 ? ? ? ? B2 01 48 89 6C 24 30 0F B7 88 D4 00 00 00 E8 ? ? ? ? 48 8B E8 ? ? ? ? AC",
+                0xC66CA0));
             gBodyUsable          = gFn.setIsMale && gFn.setFacialValue && gFn.getFacialValue && ProfileFacialWrite_original;
             gItemsUsable = gFn.findType && gFn.setNotifications && gFn.makeItemInfo && gFn.createItem && gFn.addCtxInit && gFn.addItem && gFn.findInPouch && gFn.isEquipped;
             Core::Trace("look: body %s, items %s", gBodyUsable ? "usable" : "NOT usable", gItemsUsable ? "usable" : "NOT usable");
@@ -236,6 +245,60 @@ namespace AvatarMP::Game {
                 return -3;
             }
         }
+        // An outfit piece: an override in the customization component's overrides block, keyed by
+        // the visual slot; the client redraws the gear worn there with it
+        // (docs/re/remote_appearance.md section 12). Returns 0 set, 1 already, -1 not usable, -3 crashed.
+        int SetOverride(uintptr_t agent, int key, const uint8_t *guid) {
+            __try {
+                const uintptr_t s         = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                const uintptr_t overrides = s ? *reinterpret_cast<const uintptr_t *>(s + 0x60) : 0;
+                if (!overrides || !gFn.findOrCreate || !gFn.markDirty) {
+                    return -1;
+                }
+                const uintptr_t entry = gFn.findOrCreate(overrides + 0x20, &key);
+                if (!entry) {
+                    return -1;
+                }
+                if (std::memcmp(reinterpret_cast<const void *>(entry + 0x30), guid, 16) == 0) {
+                    return 1;
+                }
+                std::memcpy(reinterpret_cast<void *>(entry + 0x30), guid, 16);
+                *reinterpret_cast<uint8_t *>(entry + 0x28) = 1;
+                if (const uintptr_t parent = *reinterpret_cast<const uintptr_t *>(entry + 0x20)) {
+                    gFn.markDirty(parent);
+                }
+                return 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -3;
+            }
+        }
+
+        // "item_customization_player_hair_style_009" -> "hair style".
+        std::string FeatureGroup(const std::string &name) {
+            const auto at = name.find("player_");
+            if (at == std::string::npos) {
+                return {};
+            }
+            std::string rest = name.substr(at + 7);
+            while (!rest.empty()) {
+                const auto cut = rest.find_last_of('_');
+                if (cut == std::string::npos) {
+                    break;
+                }
+                const std::string tail = rest.substr(cut + 1);
+                if (tail.empty() || !(std::isdigit(static_cast<unsigned char>(tail[0])) || tail == "vlt" || tail == "rnf" || tail == "tmp")) {
+                    break;
+                }
+                rest.resize(cut);
+            }
+            for (auto &c : rest) {
+                if (c == '_') {
+                    c = ' ';
+                }
+            }
+            return rest;
+        }
     } // namespace
 
     std::vector<CatalogItem> GetCatalog() {
@@ -274,15 +337,34 @@ namespace AvatarMP::Game {
             }
             // Wearable: customization features (hair, tattoos...) and gear, in a real slot.
             const bool feature = raw.kind == 11 && raw.slot >= 0x10 && raw.slot < 0x20;
-            // Gear: kind 1 in the gear pouch (knives, kind 18, are weapons, not looks).
-            const bool gear    = raw.kind == 1 && raw.slot < 0x10 && raw.pouch == 13;
-            if ((feature || gear) && !raw.hidden) {
+            // Outfit pieces: vanity overrides for the gear's visual slots (head 1, torso 2, arms 3,
+            // waist 4, legs 5). Worn gear itself is assembled from bases and parts: not yet.
+            int key                 = -1;
+            const char *part        = nullptr;
+            const std::string named = name;
+            if (raw.kind == 12 && named.find("vanitytype_override_") != std::string::npos) {
+                static const struct {
+                    const char *word;
+                    int key;
+                    const char *label;
+                } kParts[] = {{"_override_head", 1, "Outfit: head"}, {"_override_torso", 2, "Outfit: torso"}, {"_override_arm", 3, "Outfit: arms"}, {"_override_waist", 4, "Outfit: waist"}, {"_override_leg", 5, "Outfit: legs"}};
+                for (const auto &candidate : kParts) {
+                    if (named.find(candidate.word) != std::string::npos) {
+                        key  = candidate.key;
+                        part = candidate.label;
+                        break;
+                    }
+                }
+            }
+            if ((feature || key >= 0) && !raw.hidden) {
                 CatalogItem item {};
                 std::memcpy(item.guid, raw.guid, 16);
-                item.name   = name;
-                item.uiName = uiName;
-                item.kind   = raw.kind;
-                item.slot   = raw.slot;
+                item.name        = name;
+                item.uiName      = uiName;
+                item.kind        = raw.kind;
+                item.slot        = key >= 0 ? 0x100 + key : raw.slot;
+                item.overrideKey = key;
+                item.group       = key >= 0 ? part : FeatureGroup(named);
                 items.push_back(std::move(item));
             }
         }
@@ -324,8 +406,15 @@ namespace AvatarMP::Game {
                     break;
                 }
             }
-            Core::Trace("look: agent %p wears %s (kind %u, slot %u)...", reinterpret_cast<void *>(agent), name, kind, slot);
-            const int result = Wear(agent, look.items[i]);
+            int overrideKey = -1;
+            for (const auto &item : catalog) {
+                if (std::memcmp(item.guid, look.items[i], 16) == 0) {
+                    overrideKey = item.overrideKey;
+                    break;
+                }
+            }
+            Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : "");
+            const int result = overrideKey >= 0 ? SetOverride(agent, overrideKey, look.items[i]) : Wear(agent, look.items[i]);
             if (result == 0) {
                 ++worn;
             }

@@ -19,7 +19,9 @@ namespace AvatarMP::Game {
         std::string name;    // instance name
         std::string uiName;  // display name, may be empty
         uint32_t kind;       // 1 gear, 11 customization feature, 12 vanity...
-        uint32_t slot;       // equipment slot: below 0x10 gear, 0x10..0x1F features
+        uint32_t slot;       // equipment slot: below 0x10 gear, 0x10..0x1F features; outfits 0x100 + key
+        int overrideKey = -1; // an outfit piece: drawn over the gear worn in this visual slot
+        std::string group;    // what the editor calls its slot
     };
 
     // The catalog, read once on the game's server thread when the world is up (and written to

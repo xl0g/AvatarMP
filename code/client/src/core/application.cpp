@@ -627,7 +627,20 @@ namespace AvatarMP::Core {
         };
         if (ImGui::BeginChild("slots", ImVec2(0.0f, -40.0f))) {
             for (const auto &[slot, items] : bySlot) {
-                const std::string title = fmt::format("{} slot {} ({} items)", slot >= 0x10 ? "Feature" : "Gear", slot, items.size());
+                // Named after its items: the most common group among them.
+                std::map<std::string, int> groups;
+                for (const size_t i : items) {
+                    ++groups[catalog[i].group];
+                }
+                std::string group;
+                int best = 0;
+                for (const auto &[name, count] : groups) {
+                    if (!name.empty() && count > best) {
+                        group = name;
+                        best  = count;
+                    }
+                }
+                const std::string title = fmt::format("{} ({})##{}", group.empty() ? fmt::format("Slot {}", slot) : group, items.size(), slot);
                 auto &chosen            = _lookChoice[slot];
                 const std::string shown = chosen.empty() ? std::string("(unchanged)") : chosen;
                 if (ImGui::BeginCombo(title.c_str(), shown.c_str())) {
