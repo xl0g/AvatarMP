@@ -1,5 +1,7 @@
 #include "application.h"
 
+#include <MinHook.h>
+
 #include "client_player.h"
 #include "trace.h"
 
@@ -77,6 +79,7 @@ namespace AvatarMP::Core {
         }
         _input->SetWindow(window);
         _window = window;
+        HookCursor();
         gGameWindowProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(WindowProc)));
         Trace("window %p attached (game window procedure %p)", window, gGameWindowProc);
     }
@@ -150,6 +153,65 @@ namespace AvatarMP::Core {
         }
     } // namespace
 
+    namespace {
+        // In game the mouse is the game's: it hides the cursor, clips it to the window and puts it
+        // back in the middle every frame. While the overlay has the input, those calls are skipped.
+        using SetCursorPos_t               = BOOL(WINAPI *)(int, int);
+        using ClipCursor_t                 = BOOL(WINAPI *)(const RECT *);
+        SetCursorPos_t SetCursorPos_original = nullptr;
+        ClipCursor_t ClipCursor_original     = nullptr;
+
+        bool OverlayOwnsMouse() {
+            return gApplication && gApplication->OverlayWantsInput();
+        }
+
+        BOOL WINAPI SetCursorPosHook(int x, int y) {
+            return OverlayOwnsMouse() ? TRUE : SetCursorPos_original(x, y);
+        }
+
+        BOOL WINAPI ClipCursorHook(const RECT *rect) {
+            return ClipCursor_original(OverlayOwnsMouse() ? nullptr : rect);
+        }
+    } // namespace
+
+    void Application::HookCursor() {
+        static bool hooked = false;
+        if (hooked) {
+            return;
+        }
+        hooked           = true;
+        const auto first = MH_CreateHookApi(L"user32", "SetCursorPos", reinterpret_cast<LPVOID>(&SetCursorPosHook), reinterpret_cast<LPVOID *>(&SetCursorPos_original));
+        const auto other = MH_CreateHookApi(L"user32", "ClipCursor", reinterpret_cast<LPVOID>(&ClipCursorHook), reinterpret_cast<LPVOID *>(&ClipCursor_original));
+        MH_EnableHook(MH_ALL_HOOKS);
+        Trace("cursor hooks: SetCursorPos %s, ClipCursor %s", first == MH_OK ? "yes" : "no", other == MH_OK ? "yes" : "no");
+    }
+
+    // The mouse for ImGui, read once a frame while the overlay has the input: the game's raw input
+    // keeps most mouse messages from its window.
+    void Application::PollMouse() {
+        const bool owned = OverlayHasInput();
+        if (owned && !_mouseOwned && ClipCursor_original) {
+            ClipCursor_original(nullptr); // free it at once
+        }
+        _mouseOwned = owned;
+        if (!owned) {
+            return;
+        }
+        auto &io = ImGui::GetIO();
+        POINT point;
+        if (GetCursorPos(&point) && ScreenToClient(_window, &point)) {
+            io.AddMousePosEvent(static_cast<float>(point.x), static_cast<float>(point.y));
+        }
+        const int buttons[3] {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
+        for (int i = 0; i < 3; ++i) {
+            const bool down = (GetAsyncKeyState(buttons[i]) & 0x8000) != 0;
+            if (down != _mouseDown[i]) {
+                _mouseDown[i] = down;
+                io.AddMouseButtonEvent(i, down);
+            }
+        }
+    }
+
     void Application::PollKeyboard() {
         // The game reads the keyboard without most key messages reaching its window, so the overlay
         // reads the key state itself, once a frame, while the game window has the focus.
@@ -162,6 +224,7 @@ namespace AvatarMP::Core {
             std::fill(std::begin(_keysDown), std::end(_keysDown), false);
             return;
         }
+        PollMouse();
         // Shift only: ImGui drops typed characters while it believes Ctrl is held, and Ctrl and
         // Alt are no use to the overlay's text fields (AltGr text comes from ToUnicode).
         ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, IsDown(VK_SHIFT));

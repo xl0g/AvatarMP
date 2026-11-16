@@ -46,6 +46,10 @@ namespace AvatarMP::Core {
 
       private:
         void PollKeyboard();
+        void PollMouse();
+        void HookCursor();
+        bool _mouseOwned = false;
+        bool _mouseDown[3] {};
         // A key going down (or repeating) or up, from PollKeyboard.
         void OnKey(int vk, bool down);
         void QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
