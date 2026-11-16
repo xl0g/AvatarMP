@@ -6,6 +6,7 @@
 #include "server_world.h"
 #include "session_guard.h"
 
+#include "core/profile.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -1019,7 +1020,10 @@ namespace AvatarMP::Game {
 
         void __fastcall AnimUpdate(uintptr_t self) {
             uintptr_t agent = 0;
-            const int kind  = PlayerKind(self, &agent);
+            int kind        = 0;
+            {
+                Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
+                kind = PlayerKind(self, &agent);
             if (kind == 1 && gAnyPose.load(std::memory_order_relaxed)) {
                 ShowReplica(self, agent);
                 static std::atomic<uintptr_t> tracedReplica {0};
@@ -1030,8 +1034,10 @@ namespace AvatarMP::Game {
             if (kind == 2 && gAnyPose.load(std::memory_order_relaxed)) {
                 PushLocalOut(agent);
             }
+            }
             AnimUpdate_original(self);
             if (kind == 2) {
+                Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 ReadLocal(self, agent);
             }
         }

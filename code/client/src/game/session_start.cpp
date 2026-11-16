@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 
+#include "core/profile.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -140,6 +141,7 @@ namespace AvatarMP::Game {
 
         void __fastcall ModuleUpdate(uintptr_t self) {
             ModuleUpdate_original(self);
+            Core::ProfileScope scope(Core::ProfileSlot::ModuleTick);
             if (gWanted.load(std::memory_order_relaxed)) {
                 Tick();
             }

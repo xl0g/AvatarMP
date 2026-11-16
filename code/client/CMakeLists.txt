@@ -1,6 +1,7 @@
 set(AVATARMP_CLIENT_FILES
     src/main.cpp
     src/core/application.cpp
+    src/core/profile.cpp
     src/core/client_player.cpp
     ../shared/entities/register_entities.cpp
     src/core/dump.cpp

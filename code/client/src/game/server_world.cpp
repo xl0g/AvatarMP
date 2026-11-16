@@ -6,6 +6,7 @@
 #include "player_clone.h"
 
 #include "core/application.h"
+#include "core/profile.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -992,6 +993,7 @@ namespace AvatarMP::Game {
 
         void __fastcall WorldOwnerTick(uintptr_t worldOwner) {
             WorldOwnerTick_original(worldOwner);
+            Core::ProfileScope scope(Core::ProfileSlot::ServerTick);
             OnServerTick(worldOwner);
             ProcessNativePlayers(worldOwner);
         }

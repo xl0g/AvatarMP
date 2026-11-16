@@ -5,6 +5,7 @@
 #include "patterns.h"
 #include "server_world.h"
 
+#include "core/profile.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -214,6 +215,7 @@ namespace AvatarMP::Game {
 
         void __fastcall ControllerUpdate(uintptr_t controller) {
             ControllerUpdate_original(controller);
+            Core::ProfileScope scope(Core::ProfileSlot::NpcHook);
 
             uintptr_t agent = 0;
             float where[3] {};

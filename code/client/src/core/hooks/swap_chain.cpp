@@ -1,3 +1,4 @@
+#include "core/profile.h"
 #include <utils/safe_win32.h>
 
 #include <d3d12.h>
@@ -230,6 +231,7 @@ namespace {
             AvatarMP::Core::Trace("frame %d: swap chain %p, presenting queue %p (%s), overlay queue %p%s, %llu exceptions in 5 s", gFrames, swapChain, queue, source, backend->GetCommandQueue(),
                 queue && queue != backend->GetCommandQueue() ? " - MISMATCH" : "", static_cast<unsigned long long>(exceptions - lastExceptions));
             lastExceptions = exceptions;
+            AvatarMP::Core::Trace("time in 5 s: %s", AvatarMP::Core::ProfileReport().c_str());
         }
     }
 
@@ -273,6 +275,15 @@ namespace {
     }
 
     void OnPresent(IDXGISwapChain3 *swapChain) {
+        {
+            static LARGE_INTEGER last {};
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            if (last.QuadPart) {
+                AvatarMP::Core::ProfileAdd(AvatarMP::Core::ProfileSlot::Frame, now.QuadPart - last.QuadPart);
+            }
+            last = now;
+        }
         DumpIfAsked();
         if (!AvatarMP::Core::gApplication && !gStartFailed && ++gFrames >= kStartFrame) {
             StartApplication(swapChain);
@@ -281,11 +292,18 @@ namespace {
             ++gFrames;
             FollowSwapChain(app, swapChain);
             app->FlushInput();
-            app->Update();
-            app->Render();
+            {
+                AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Update);
+                app->Update();
+            }
+            {
+                AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Render);
+                app->Render();
+            }
             // The overlay goes on the back buffer about to be presented, recorded and submitted on
             // the game's queue after its frame.
             if (auto *backend = app->GetRenderer()->GetD3D12Backend()) {
+                AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Overlay);
                 backend->Begin();
                 if (const auto result = app->GetImGUI()->Render(); !result) {
                     static bool reported = false;
