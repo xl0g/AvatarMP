@@ -79,6 +79,14 @@ MafiaHub's CONTRIBUTING.md also requires written permission for a custom launche
 - **Performance.** Work on every server tick dropped the frame rate to about 10 fps, so the tick hook returns at once when it has nothing to do.
 - **F9 does not reach the client** on this setup. F10 toggles a test NPC.
 
+### Remote players as native player characters (2026-11-16)
+
+- NPC characters cannot play the player's actions (crouch, jump, climb): their graph has no such states. Remote players are now shown with the game's own player character instead ([docs/re/remote_player.md](re/remote_player.md), `code/client/src/game/player_clone.cpp`).
+- **Making one.** On the game's server thread, a `RServer_Client` is built from a create-info copied from the real client (GUID `AVATARPM` + index), its connection is registered with the net manager (`0x140E163E0`, without it the game's own sequence crashes), then `CreateClientAgent`, `InitClientAgent`, `AddClientAgentToWorld`. The client gets a real remote-player replica. Characters are never destroyed (the closing path writes progress into the shared login data); a player who leaves has theirs parked under the map for the next one.
+- **Showing it.** No game client owns it, so nothing moves the replica: it is placed on the player's pose every frame from a hook of the per-agent animation update `0x1437D1930`, and found by its GUID.
+- **Animating it.** The player variable object holds 504 named records (`+0x1C` value). Each client sends its own values (`AnimationState` RPC: changes 20 times a second, all twice a second); the server relays them; receivers apply them 100 ms late, with the pose. Crouch is the character state's stance (`+0xF8`). Confirmed in game with the bot (`/bot follow` replays the animation too).
+- **Not yet:** collision with the remote character, each player's own appearance (all clones load the local save, so they look like the local player).
+
 ## Next steps
 
 1. Analyse `afop.exe` in Ghidra (`tools/re/ghidra_import.sh`) and find the game's main loop and its entity and player classes, from strings and vtables.
