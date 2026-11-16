@@ -323,9 +323,24 @@ namespace AvatarMP::Game {
             if (real) {
                 ReadInt(real + kClientState, &realState);
             }
-            // Active from state 8 on (11 in game); 13 and later close the client.
-            if (!rogueServer || managerVtable != gBase + kManagerVtableRva || !real || realState < 8 || realState >= 13) {
-                Core::Trace("native: no active game client (manager %p, real client %p in state %d), not yet", reinterpret_cast<void *>(manager), reinterpret_cast<void *>(real), realState);
+            // In game at state 11. A player agent made before (while the world loads, in states 8 to
+            // 10) keeps the loading screen up forever; 13 and later close the client. And 3 seconds
+            // more, for the loading screen to go.
+            static ULONGLONG inGameSince = 0;
+            const ULONGLONG now          = GetTickCount64();
+            if (!rogueServer || managerVtable != gBase + kManagerVtableRva || !real || realState != 11) {
+                inGameSince = 0;
+                static ULONGLONG lastTrace = 0;
+                if (now - lastTrace >= 5000) {
+                    lastTrace = now;
+                    Core::Trace("native: the game client is not in game yet (manager %p, real client %p in state %d)", reinterpret_cast<void *>(manager), reinterpret_cast<void *>(real), realState);
+                }
+                return 0;
+            }
+            if (!inGameSince) {
+                inGameSince = now;
+            }
+            if (now - inGameSince < 3000) {
                 return 0;
             }
             char name[16];
