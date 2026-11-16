@@ -34,5 +34,6 @@ namespace AvatarMP::Game {
     // The gender and face a character has now, for the editor.
     bool ReadBody(uintptr_t agent, Look &look);
     // Gives a character a look; returns a short report for the trace.
-    std::string ApplyLook(uintptr_t agent, const Look &look);
+    // remote: another player's character (no gear swapped, nothing taken back: froze the game).
+    std::string ApplyLook(uintptr_t agent, const Look &look, bool remote);
 } // namespace AvatarMP::Game

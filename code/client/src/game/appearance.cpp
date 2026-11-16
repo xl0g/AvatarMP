@@ -469,7 +469,7 @@ namespace AvatarMP::Game {
             // Gear bases: what a worn piece looks like (Researcher Shirt, Zeswa Rider Cuirass...).
             const std::string shown = uiName;
             bool base               = false;
-            if (raw.kind == 6 && named.find("gear_base_") != std::string::npos && !shown.empty() && shown != "INVALID ITEM" && shown.find("PLACEHOLDER") == std::string::npos && shown[0] != '!') {
+            if (raw.kind == 6 && named.find("gear_base_") != std::string::npos && named.find("devtest") == std::string::npos && !shown.empty() && shown != "INVALID ITEM" && shown.find("PLACEHOLDER") == std::string::npos && shown[0] != '!') {
                 static const struct {
                     const char *word;
                     const char *label;
@@ -518,7 +518,7 @@ namespace AvatarMP::Game {
         return gBodyUsable && BodyOf(agent, &look);
     }
 
-    std::string ApplyLook(uintptr_t agent, const Look &look) {
+    std::string ApplyLook(uintptr_t agent, const Look &look, bool remote) {
         Resolve();
         std::string report;
         Dressed &dressed = gDressed[agent];
@@ -562,7 +562,7 @@ namespace AvatarMP::Game {
             Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : (gearBase ? ", gear base" : ""));
             uintptr_t created = 0, removedOld = 0;
             const int result  = overrideKey >= 0 ? SetOverride(agent, overrideKey, look.items[i])
-                                : (gearBase ? WearGearBase(agent, look.items[i], &created, &removedOld) : Wear(agent, look.items[i], &created));
+                                : (gearBase ? (remote ? -4 : WearGearBase(agent, look.items[i], &created, &removedOld)) : Wear(agent, look.items[i], &created));
             if (removedOld) {
                 // Gone from the game: never touched again.
                 dressed.made.erase(std::remove(dressed.made.begin(), dressed.made.end(), removedOld), dressed.made.end());
@@ -585,7 +585,7 @@ namespace AvatarMP::Game {
         }
         // What we made earlier and is no longer worn goes: the inventory does not grow with every look.
         int removed = 0;
-        for (auto it = dressed.made.begin(); it != dressed.made.end();) {
+        for (auto it = dressed.made.begin(); !remote && it != dressed.made.end();) {
             if (TakeBack(agent, *it)) {
                 ++removed;
                 it = dressed.made.erase(it);
