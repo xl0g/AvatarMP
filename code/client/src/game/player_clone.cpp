@@ -30,6 +30,12 @@ namespace AvatarMP::Game {
         uintptr_t gBase = 0;
         using AddCharacterCopy_t       = void(__fastcall *)(uintptr_t, uintptr_t);
         AddCharacterCopy_t gAddCharacterCopy = nullptr;
+        using NewCharacter_t                 = int(__fastcall *)(uintptr_t);
+        using SelectCurrent_t                = void(__fastcall *)(uintptr_t);
+        using Field_t                        = uintptr_t(__fastcall *)(uintptr_t, uint16_t);
+        NewCharacter_t gNewCharacter         = nullptr;
+        SelectCurrent_t gSelectCurrent       = nullptr;
+        Field_t gField                       = nullptr;
 
         // ---------------------------------------------------------------------------------------
         // Server side: making player agents (docs/re/remote_player.md sections 1 and 5)
@@ -106,6 +112,13 @@ namespace AvatarMP::Game {
             {
                 const uintptr_t found = FindPattern("40 55 56 48 83 EC 28 48 8B EA 48 8B F1 E8 ? ?");
                 gAddCharacterCopy     = found == gBase + 0x103B6D0 ? reinterpret_cast<AddCharacterCopy_t>(found) : nullptr;
+                const uintptr_t create = FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57 48 83 EC 20 48 8D 99 D8");
+                const uintptr_t select = FindPattern("48 89 5C 24 18 57 48 83 EC 20 48 8B D9 48 81 C1");
+                const uintptr_t field  = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B 41 08 48 8B D9 0F B7 FA");
+                gNewCharacter  = create == gBase + 0x103B4A0 ? reinterpret_cast<NewCharacter_t>(create) : nullptr;
+                gSelectCurrent = select == gBase + 0x108C5A0 ? reinterpret_cast<SelectCurrent_t>(select) : nullptr;
+                gField         = field == gBase + 0x1075CC0 ? reinterpret_cast<Field_t>(field) : nullptr;
+                Core::Trace("native: new character %p, select %p, field %p", reinterpret_cast<void *>(gNewCharacter), reinterpret_cast<void *>(gSelectCurrent), reinterpret_cast<void *>(gField));
                 Core::Trace("native: AddCharacterCopy at %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0x103B6D0));
             }
             gUsable                = ok;
@@ -227,15 +240,27 @@ namespace AvatarMP::Game {
                 const uintptr_t ownLogin  = *reinterpret_cast<const uintptr_t *>(connection + kConnectionLogin);
                 const uintptr_t realChar  = realLogin ? *reinterpret_cast<const uintptr_t *>(realLogin + 0x3E0) : 0;
                 *shared                   = true;
-                // A private copy kept the loading screen up forever in game (2026-11-16): off.
-                constexpr bool kPrivateCharacter = false;
-                if (kPrivateCharacter && gAddCharacterCopy && ownLogin && realChar) {
-                    std::memcpy(reinterpret_cast<void *>(ownLogin + 0x3F8), reinterpret_cast<const void *>(realLogin + 0x3F8), 16); // gpid first
-                    *reinterpret_cast<uintptr_t *>(ownLogin + 0x408) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x408);
-                    *reinterpret_cast<uintptr_t *>(ownLogin + 0x410) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x410);
-                    gAddCharacterCopy(ownLogin, realChar);
-                    const uintptr_t ownChar = *reinterpret_cast<const uintptr_t *>(ownLogin + 0x3E0);
-                    *shared                 = !ownChar || ownChar == realChar;
+                // Its own character data: a NEW character in the fresh data its persistence made
+                // (docs/re/clone_items.md section 7). Sharing the real player's made both inventories
+                // share item objects, which froze or crashed the game. Its persistence is parked
+                // (state 0xC) first: it never loads or stores anything.
+                if (gNewCharacter && gSelectCurrent && gField && ownLogin && realChar) {
+                    *reinterpret_cast<int *>(connection) = 0xC;
+                    const int index    = gNewCharacter(ownLogin);
+                    const uintptr_t list = *reinterpret_cast<const uintptr_t *>(gField(ownLogin + 0x3D8 - *reinterpret_cast<const uint16_t *>(ownLogin + 0x3D8), *reinterpret_cast<const uint16_t *>(ownLogin + 0x3DA)));
+                    const uintptr_t made = list ? list + static_cast<uintptr_t>(index) * 0x438 : 0;
+                    if (index >= 0 && made) {
+                        const uintptr_t profile = gField(made + 0x430 - *reinterpret_cast<const uint16_t *>(made + 0x430), *reinterpret_cast<const uint16_t *>(made + 0x432));
+                        const uintptr_t gpid    = profile ? gField(profile + 0x38 - *reinterpret_cast<const uint16_t *>(profile + 0x38), *reinterpret_cast<const uint16_t *>(profile + 0x3A)) : 0;
+                        if (gpid) {
+                            std::memcpy(reinterpret_cast<void *>(gpid), reinterpret_cast<const void *>(realLogin + 0x3F8), 16);
+                            std::memcpy(reinterpret_cast<void *>(ownLogin + 0x3F8), reinterpret_cast<const void *>(realLogin + 0x3F8), 16);
+                            *reinterpret_cast<uintptr_t *>(ownLogin + 0x408) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x408);
+                            *reinterpret_cast<uintptr_t *>(ownLogin + 0x410) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x410);
+                            gSelectCurrent(ownLogin);
+                            *shared = *reinterpret_cast<const uintptr_t *>(ownLogin + 0x3E0) != made;
+                        }
+                    }
                 }
                 if (*shared) {
                     *reinterpret_cast<uintptr_t *>(connection + kConnectionLogin) = realLogin;
@@ -311,6 +336,8 @@ namespace AvatarMP::Game {
         }
 
         uint8_t gCreateInfo[kCreateInfoSize];
+        // Characters with character data of their own (server thread): items can be made for them.
+        std::vector<uintptr_t> gOwnData;
 
         // A character made from the real player's data would load their saved inventory with the
         // same item instance ids: both inventories would then share item objects, and changing one
@@ -420,6 +447,10 @@ namespace AvatarMP::Game {
             if (kOwnInventory) {
                 InstallInventoryGuard();
             }
+            if (!gSetNotifications) {
+                const auto notif  = FindPattern("4C 8D 49 28 88 91 21 02 00 00 4C 8D");
+                gSetNotifications = notif == gBase + 0xC06100 ? reinterpret_cast<SetNotifications_t>(notif) : nullptr;
+            }
             const int skippedBefore = gLoadsSkipped.load();
             tMakingCharacter        = kOwnInventory;
             const bool created      = CallClientFn(gFn.createAgent, client);
@@ -442,6 +473,9 @@ namespace AvatarMP::Game {
                 return 0;
             }
             Teleport(agent, position, heading);
+            if (!shared) {
+                gOwnData.push_back(agent);
+            }
             Core::Trace("native: character %llu made: client %p, agent %p, world %p, character data %s", static_cast<unsigned long long>(index), reinterpret_cast<void *>(client), reinterpret_cast<void *>(agent),
                 reinterpret_cast<void *>(world), shared ? "SHARED with the real player" : "its own copy");
             return agent;
@@ -1042,7 +1076,7 @@ namespace AvatarMP::Game {
                     it->look   = wanted;
                     it->lookAt = now;
                     Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
-                        ApplyLook(it->agent, wanted, true).c_str());
+                        ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end()).c_str());
                 }
             }
             // The server's copy follows too (5 times a second), so the game knows where it is.

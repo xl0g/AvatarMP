@@ -178,3 +178,150 @@ Already elsewhere: `SetNotificationsEnabled` `0x140C06100`, `FindInPouch` `0x142
 (item_catalog.md §5, remote_appearance.md §14). Data: inventory vtable `0x14590B070` (`+0x30` AddItem
 `0x140A8A7F0`, `+0x58` equip `0x140AD7E80`, `+0x60` unequip `0x140C13B70`, `+0x78` RemoveItem
 `0x140ACE640`), id object vtable `0x145DE8E70`, item vtable `0x145AE5320` (base `0x145D73218`).
+
+## 7. Follow-up after the in-game crash of the §4 recipe (2026-11-16)
+
+**Observed:** with `LoadSavedInventory` skipped for the clone (and `SetNotificationsEnabled(cloneInv,0)`
+after), the clone and its replica appeared, then about 0.3 s later, before any Wear: `c0000005` reading
+`0xFFFFFFFFFFFFFFFF` at `0x1433105CD`. The local player had been dressed by Wear just before
+(local notifications left off).
+
+### 7.1 The crashing function [code]
+
+`0x143310560` drains an allocator's **deferred-free list**. It swaps out the list head
+(`xchg [rcx+8]`), then walks it: `next = *(block+0x10)`, block header at `(block|0xFFFF)-0x4D`, pool
+`+0x3E`, and so on. It is in the same allocator family as the `0x14331762F` pop. A `next` of `-1` means a
+block was **freed twice** (put on a deferred list twice), or written to after it was freed. The
+fault shows up at drain time, not where the bad free happened, so the address does not point at
+the culprit.
+
+### 7.2 What InventoryLoad `0x140B72530` still does after the skipped call [code]
+
+| step | reads / writes | instance ids? |
+|---|---|---|
+| `0x140B6FB10(inv, C+0x378 list, 0)` ×2 | **reads the shared `C`** (`+0x378` character-specific data: `0x141070DB0` via `0x1410C6C20`/`0x1410C62F0`). For each saved *type* it finds the item of that type in `inv` (`0x1428D9A00`), else builds a **new** item (`0x1412D35D0`, fresh id), adds it (`0x14287D170`, reason 8) and equips it (`0x1428AB860`). Then **default features** for empty slots `0x10..0x1F`: new item, AddItem, equip `0x1428AB9C0` + replicate `0x140B8DF50` + `0x140A89EF0` | fresh only |
+| `0x1408CF1B0(inv+0x1B8, key)` loop | map `inv+0x1B8[key16] = u32` from the saved inventory's `+0x48` list (0x20-byte entries) | keys from `C`; values are plain u32. Not objects |
+| `0x140C06100(inv,1)` | notifications **on** for the clone | — |
+| `0x140A8A250(inv)` | runs only if the character-specific flag (`C+0x378` → `+0x48`) is 0. Then it fixes up the slot-`0x12` feature in pouch 9 (removes via pouch vfunc `+0x28`, or builds a new item with notifications **on** → mirrored into `C.myInventory`) and **writes the flag = 1 into the shared `C`** | fresh only; writes the shared `C` |
+
+Earlier in InventoryLoad (not gated): template items (`0x140C2F950` → `CreateItemForAgent`, fresh ids)
+and `0x140B74690` (character-specific items rebuilt from the `0x140CEF590` data, fresh ids, plus
+`0x140A1D390`). **None of these intern a saved instance id.** `0x1412D3680` (the only "item from a saved
+id") is reached on the creation path only through `0x140B74D10`. Its other callers are script/event
+driven: pending rewards `0x140ACE730` via node `0x1412EB310`, and `0x140BF1910`. The 20 users of id→item
+`0x1412F80A0` are request/message handlers (`param+0x30` = item id from a request:
+`0x140B3C380`, `0x140B3CA40`, `0x140B3CCC0`, `0x140B3CED0`, `0x140B40D20`, `0x140BDEBC0`, `0x140BDFE20`,
+`0x140EC31A0`, `0x140EC4980`, `0x140F61760`, `0x14105CE10`, `0x1414F76C0`, `0x1414F7930`), plus the
+NPC-only re-equip `0x140B8A0A0` (inventory vfunc `+0x08`, `agent+0x514 == 1`). None of them is on
+the creation path **[code for the list; "not reached at creation" inferred]**.
+
+So, by static reading, the skip leaves no shared item object on the clone. **The double free was
+not located statically.** What the half-measure still leaves in place, and could produce it:
+
+1. **The clone still runs on the real player's `C`** for everything except the saved inventory.
+   That covers `0x140B6FB10`/`0x140A8A250`, `0x140D15700` (components loaded from `C+0x3DC`, from
+   `L+0x3D0` `+0xC8`, …), CreateClientAgent's loadout tables (`L+0x3D0`→`+0x98`→`+0x40`,
+   `C+0x2A8`→`+0x40`), `0x1410DF4A0`, and every one of the ~69 agent→client→`L` accessors. It is
+   also **written**: the `C+0x378` flag, profile bits, and any pouch sync while the clone's
+   notifications are on (on from the end of InventoryLoad until our `SetNotificationsEnabled(…,0)`).
+   The live `C.myInventory` now describes items that exist in the local inventory but not in the
+   clone's. Code that walks `C` and resolves into the *clone's* inventory finds nothing. Code that
+   resolves by id gets the **local** player's items (the id objects are still interned by the local
+   player). Previously those lookups landed on the clone's own copies.
+2. **The clone's persistence component still runs, on the real `L`.** `player_clone.cpp` lets it
+   tick (it is registered). In state 3 it **deserializes the save file into the shared `L`**
+   (`0x14105E740` + `SelectCurrent`, session_isolation.md §4), a few hundred ms after creation. That
+   timing matches both crashes. Whether the deserialize frees `C` sub-objects that live agents still
+   reference was not traced **[inferred risk; check with the log below]**.
+
+Both go away only when the clone has **its own, fresh character data that nothing else reads, and
+its persistence never runs**.
+
+### 7.3 Recommended recipe: private fresh `L'` (new character), persistence parked
+
+Option (1), hooking InventoryLoad onto the new-character path: rejected. It would only change
+`0x140B72530`. With notifications forced on at entry, the template items would be mirrored into the
+real `C.myInventory`, and all the other readers of `C` (7.2 point 1) remain.
+
+Option (2) is the sound one. The two earlier "infinite loading" reports were both about clones made
+while the world was still loading (states 8–10). Making clones only at state 11 removes that cause
+**[inferred]**.
+
+On the server thread, in `MakeAgent`, after `BuildClient` and **before** `RegisterConnection` (all
+functions **[code]**):
+
+```cpp
+uintptr_t fpc = *(uintptr_t *)(fc + 0x08), Rpc = *(uintptr_t *)(R + 0x08);
+*(int *)fpc = 0xC;                                   // 1. park: never reads/deserializes/stores
+uintptr_t Lp = *(uintptr_t *)(fpc + 0x210);          //    fresh L' made by the persistence ctor
+uintptr_t L  = *(uintptr_t *)(Rpc + 0x210);
+// 2. a new default character in L' (L'+0x408 still 0, so its internal SelectCurrent does nothing)
+int idx = AddNewCharacter(Lp);                       // 0x14103B4A0, returns the index (0)
+auto Field = [](uintptr_t h) { return FieldAt(h - *(uint16_t *)h, *(uint16_t *)(h + 2)); }; // 0x141075CC0
+uintptr_t list = Field(Lp + 0x3D8);                  // {C* data; u32 count}
+uintptr_t Cn   = *(uintptr_t *)list + idx * 0x438;
+uintptr_t P    = Field(Cn + 0x430);                  // profile
+memcpy((void *)Field(P + 0x38), (void *)(L + 0x3F8), 16);   // gpid = the real one (L' is private)
+*(uint8_t *)Field(P + 0x5C) = isMale;                // myIsMale (optional, ApplyLook sets the body)
+*(uint8_t *)Field(P + 0x58) = 1;                     // myIsCustomized (skip the creator logic)
+// P+0x54 myIsNewCharacter stays 1: CreatePlayerAgent clears it and runs the loadout (0x140CB7556..7583)
+memcpy((void *)(Lp + 0x3F8), (void *)(L + 0x3F8), 16);
+*(uint64_t *)(Lp + 0x408) = *(uint64_t *)(L + 0x408);
+*(uint64_t *)(Lp + 0x410) = *(uint64_t *)(L + 0x410);
+SelectCurrent(Lp);                                   // 0x14108C5A0 → L'+0x3E0 = Cn
+// check: *(uintptr_t *)(Lp + 0x3E0) == Cn, else stop (never create the agent with a wild C)
+// 3. do NOT write fpc+0x210 (no LinkToReal sharing); then RegisterConnection, CreateClientAgent,
+//    InitClientAgent, AddClientAgentToWorld as today. No LoadSavedInventory hook needed.
+```
+
+What the clone then gets **[code]**: CreatePlayerAgent sees `myIsNewCharacter`, clears it and runs
+the loadout `0x140B70050`, which turns notifications on. InventoryLoad then **skips the whole saved
+block**: no saved inventory, no `C+0x378` pass, no `0x140A8A250`. Only template/loadout items
+with fresh ids. Every write the game makes (pouch sync, profile bits, `C` flags, the closing path)
+lands in `L'`, which nothing saves (parked component, plus the session no-save gate). Then call
+`SetNotificationsEnabled(cloneInv, 0)` once, as before. That keeps events, quest counters and the
+codex out of it. `Wear` on the clone needs nothing else.
+
+Still to verify in game: that CreatePlayerAgent and the agent→client→`L` readers are happy with a
+default `C'`. Fields not set above (skills, progression, world references) stay at their defaults
+**[inferred]**.
+
+### 7.4 Local inventory with notifications left off after Wear
+
+Not a corruption source by the code. The game itself loads the whole inventory in that mode. With
+the flag off, these are skipped: the pouch→`C` sync (add/move/equip/remove), the `0x140B86120`
+notification block (event queue, quest item counters, codex/discovery, profile category bit), the
+equip event (type `0x67`, `0x14098C3D0` into `world+0xC0`'s queue), and the equip listeners at `inv+0x218`.
+Nothing is freed or ref-counted differently **[code]**. Consequences:
+- Item pickups and equips no longer reach quests, codex or events for the rest of the session
+  (gameplay, not memory).
+- `C.myInventory` drifts from the live inventory. If the flag is turned on again later, moving or
+  equipping an item made while it was off logs "not found" and sets `savedInv+0x32 |= 2` (harmless
+  while the save gate is on).
+
+Recommendation: restore the previous value after each local `Wear`, as item_catalog.md §4.3 shows, unless
+nothing in the session should reach the save at all.
+
+### 7.5 First in-game test
+
+1. Log the clone's persistence state `*(int*)fpc` every tick (the current build, without the hook).
+   If it goes 0→1→3→4 within about 0.5 s of creation, its deserialize into the real `L` happens in the
+   crash window. Note that for the record.
+2. Build with §7.3 (no `LoadSavedInventory` hook, no `LinkToReal` sharing). Log `idx`, `Cn`,
+   `*(Lp+0x3E0)`, and `*(int*)fpc` after a few seconds (must stay `0xC`). Log
+   `*(Rpc+0x210) != Lp`. Log the overlap check of §5 step 1: expect 0 shared id pointers.
+3. Stand next to the clone for 30 s (no Wear): no crash. The clone shows the default character.
+   Then ApplyLook (body + features), then Wear of an unowned hair on the clone.
+4. With a clone present, run Wear and then TakeBack on the local player. Quit without saving, reload,
+   and check the local inventory is unchanged.
+
+### 7.6 Patterns added (unique in both executables, same VA)
+
+| Function | VA | Pattern |
+|---|---|---|
+| reflected field accessor `(base, index)` | `0x141075CC0` | `48 89 5C 24 08 57 48 83 EC 20 48 8B 41 08 48 8B D9 0F B7 FA` |
+| new-character loadout `(inv)` | `0x140B70050` | `4C 8B DC 49 89 5B 18 55 56 57 41 54 41 55 41 56 41 57 48 81 EC F0 00 00 00` |
+| `InitClientAgent` (longer, still unique) | `0x14092AA10` | `48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 81 EC F0 00 00 00 48 8B 81 88 00 00 00` |
+
+`AddNewCharacter` `0x14103B4A0`, `SelectCurrent` `0x14108C5A0`, `FindByGpid` `0x141060410` and the
+persistence functions: session_isolation.md §8.
