@@ -7,6 +7,8 @@
 #include "game/session_guard.h"
 #include "game/session_start.h"
 #include "shared/rpc/animation_state.h"
+#include "shared/rpc/set_look.h"
+#include "game/appearance.h"
 #include "game/camera.h"
 #include "game/local_player.h"
 #include "game/puppet_animation.h"
@@ -17,6 +19,7 @@
 #include "shared/entities/register_entities.h"
 #include "shared/version.h"
 
+#include <map>
 #include <external/imgui/widgets/corner_text.h>
 #include <external/imgui/wrapper.h>
 #include <logging/logger.h>
@@ -79,7 +82,7 @@ namespace AvatarMP::Core {
     }
 
     bool Application::OverlayHasInput() const {
-        return _connectWindowVisible || GetChatBox().IsInputActive();
+        return _connectWindowVisible || _lookEditorVisible || GetChatBox().IsInputActive();
     }
 
     void Application::QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -360,9 +363,10 @@ namespace AvatarMP::Core {
                         player->charged   = movement.jumpHeight > 2.0f ? 1 : 0;
                         player->jumps     = static_cast<uint16_t>(movement.jumpCount);
                     }
-                    Shared::Entities::PlayerLook look;
-                    if (Game::GetLocalLook(look) && !(player->look == look)) {
-                        player->look = look;
+                    // The look the server keeps for us (from last time, or set by it): worn once.
+                    if (player->look.known && !(player->look == _wornLook)) {
+                        _wornLook = player->look;
+                        Game::SetMyLook(player->look);
                     }
                 }
                 return;
@@ -446,6 +450,9 @@ namespace AvatarMP::Core {
             }
             DrawNametags();
             GetChatBox().Render();
+            if (_lookEditorVisible) {
+                DrawLookEditor();
+            }
             if (_connectWindowVisible) {
                 DrawConnectWindow();
             }
@@ -497,8 +504,9 @@ namespace AvatarMP::Core {
         // Remote players as the game's own player character (docs/re/remote_player.md), or as
         // NPCs (the "Remote NPC" config).
         ImGui::Checkbox("Players as player characters", &_nativePlayers);
-        if (ImGui::Checkbox("Their hair and tattoos (test, back up the save)", &_nativeFeatures)) {
-            Game::SetNativeFeatures(_nativeFeatures);
+        if (ImGui::Button("Appearance...")) {
+            _lookEditorVisible = true;
+            _lookEditorFilled  = false;
         }
 
         if (offline) {
@@ -513,6 +521,96 @@ namespace AvatarMP::Core {
             ImGui::TextWrapped("%s", _status.c_str());
         }
         ImGui::TextDisabled("F8: show/hide this window. T: chat.");
+        ImGui::End();
+    }
+
+    void Application::DrawLookEditor() {
+        ImGui::SetNextWindowSize(ImVec2(520.0f, 600.0f), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("Appearance", &_lookEditorVisible)) {
+            ImGui::End();
+            return;
+        }
+        // Filled from the character as it is, once the game has told us.
+        if (!_lookEditorFilled) {
+            Shared::Entities::PlayerLook now;
+            if (Game::GetLocalLook(now)) {
+                _editLook.isMale = now.isMale;
+                std::copy(std::begin(now.facial), std::end(now.facial), std::begin(_editLook.facial));
+                _lookEditorFilled = true;
+            }
+        }
+        const auto catalog = Game::GetCatalog();
+        if (catalog.empty()) {
+            ImGui::TextWrapped("The item catalog is read once you are in the world.");
+        }
+        bool male = _editLook.isMale != 0;
+        if (ImGui::Checkbox("Male", &male)) {
+            _editLook.isMale = male ? 1 : 0;
+        }
+        if (ImGui::CollapsingHeader("Face")) {
+            for (int i = 0; i < 18; ++i) {
+                ImGui::SliderFloat(fmt::format("Face {}", i + 1).c_str(), &_editLook.facial[i], 0.0f, 1.0f);
+            }
+        }
+        ImGui::InputText("Filter", _lookFilter, sizeof(_lookFilter));
+        const std::string filter = _lookFilter;
+        // One choice per slot: features (hair, tattoos...) are slots 0x10..0x1F, gear below.
+        std::map<uint32_t, std::vector<size_t>> bySlot;
+        for (size_t i = 0; i < catalog.size(); ++i) {
+            bySlot[catalog[i].slot].push_back(i);
+        }
+        const auto label = [](const Game::CatalogItem &item) {
+            return item.uiName.empty() ? item.name : fmt::format("{} ({})", item.uiName, item.name);
+        };
+        if (ImGui::BeginChild("slots", ImVec2(0.0f, -40.0f))) {
+            for (const auto &[slot, items] : bySlot) {
+                const std::string title = fmt::format("{} slot {} ({} items)", slot >= 0x10 ? "Feature" : "Gear", slot, items.size());
+                auto &chosen            = _lookChoice[slot];
+                const std::string shown = chosen.empty() ? std::string("(unchanged)") : chosen;
+                if (ImGui::BeginCombo(title.c_str(), shown.c_str())) {
+                    if (ImGui::Selectable("(unchanged)", chosen.empty())) {
+                        chosen.clear();
+                    }
+                    for (const size_t i : items) {
+                        const std::string text = label(catalog[i]);
+                        if (!filter.empty() && text.find(filter) == std::string::npos) {
+                            continue;
+                        }
+                        if (ImGui::Selectable(text.c_str(), chosen == catalog[i].name)) {
+                            chosen = catalog[i].name;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+            }
+        }
+        ImGui::EndChild();
+        if (ImGui::Button("Apply")) {
+            Shared::Entities::PlayerLook look = _editLook;
+            look.known                        = 1;
+            look.itemCount                    = 0;
+            for (const auto &[slot, name] : _lookChoice) {
+                if (name.empty() || look.itemCount >= Shared::Entities::PlayerLook::kMaxItems) {
+                    continue;
+                }
+                for (const auto &item : catalog) {
+                    if (item.slot == slot && item.name == name) {
+                        std::memcpy(look.items[look.itemCount++], item.guid, 16);
+                        break;
+                    }
+                }
+            }
+            // Worn at once; the server keeps it and gives it to everyone else.
+            _wornLook = look;
+            Game::SetMyLook(look);
+            if (auto *net = GetNetworkingEngine()->GetNetworkClient(); net && net->GetConnectionState() == Framework::Networking::PeerState::CONNECTED) {
+                Shared::RPC::SetLook message;
+                message.look = look;
+                net->BroadcastRPC(message);
+            }
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Items are made for the session only, never saved.");
         ImGui::End();
     }
 

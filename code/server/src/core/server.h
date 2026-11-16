@@ -2,6 +2,8 @@
 
 #include <integrations/server/instance.h>
 
+#include "shared/entities/player_entity.h"
+
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -62,6 +64,8 @@ namespace AvatarMP {
         const std::string *_botAnimationSent = nullptr;
         // /bot look: -1 the anchor's look, else this gender (1 male) and face.
         int _botLook = -1;
+        // Players' looks, by nickname, kept while the server runs.
+        std::map<std::string, Shared::Entities::PlayerLook> _looks;
         float _botFace[18] {};
         std::deque<TrailPose> _botTrail;
         std::vector<TrailPose> _recording; // times from 0

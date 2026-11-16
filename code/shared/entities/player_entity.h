@@ -12,24 +12,18 @@ namespace AvatarMP::Shared::Entities {
 
     // A connected player's avatar. The server creates one per connection and makes it the
     // connection's viewer; its transform is the player's character once the client drives it.
-    // How a player's character looks, as their own game has it (docs/re/remote_appearance.md):
-    // gender, the 18 face sliders, the gear as worn (one visual per gear slot) and the
-    // customization features (hair, tattoos...: equipment slots 0x10..0x1F).
-    struct PlayerGearPiece {
-        uint32_t key = 0; // the visual slot, itemType+0x134
-        uint8_t guid[16] {}; // the item type worn there
-        bool operator==(const PlayerGearPiece &) const = default;
-    };
-
+    // How a player's character looks (docs/re/remote_appearance.md, docs/re/item_catalog.md): gender,
+    // the 18 face sliders and the items it wears (gear, hair, tattoos...), by item type GUID from the
+    // game's catalog. Chosen by the player in the appearance editor, kept by the server, worn by the
+    // player's character on every client, theirs included.
     struct PlayerLook {
-        static constexpr size_t kMaxGear = 16;
-        uint8_t known  = 0;
-        uint8_t isMale = 0;
-        uint8_t gearCount = 0;
-        uint8_t test      = 0; // server test (/bot look shuffle): show other features of the same slots
+        static constexpr size_t kMaxItems = 24;
+        uint8_t known     = 0;
+        uint8_t isMale    = 0;
+        uint8_t itemCount = 0;
+        uint8_t reserved  = 0;
         float facial[18] {};
-        PlayerGearPiece gear[kMaxGear] {};
-        uint8_t features[16][16] {}; // item type GUID per slot 0x10 + i, zero for none
+        uint8_t items[kMaxItems][16] {};
 
         bool operator==(const PlayerLook &) const = default;
     };
@@ -56,6 +50,11 @@ namespace AvatarMP::Shared::Entities {
             fields.Field(traversal);
             fields.Field(charged);
             fields.Field(jumps);
+            fields.ServerField(look); // the server keeps it; the owner applies its own choice
+        }
+
+        void SerializeForcedState(Replication::FieldSerializer &fields) override {
+            NetworkEntity::SerializeForcedState(fields);
             fields.Field(look);
         }
 

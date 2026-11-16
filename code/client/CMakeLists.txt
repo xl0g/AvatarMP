@@ -11,6 +11,7 @@ set(AVATARMP_CLIENT_FILES
     src/game/camera.cpp
     src/game/local_player.cpp
     src/game/patterns.cpp
+    src/game/appearance.cpp
     src/game/player_clone.cpp
     src/game/puppet_animation.cpp
     src/game/session_guard.cpp

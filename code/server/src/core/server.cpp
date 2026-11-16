@@ -2,6 +2,7 @@
 
 #include "shared/entities/player_entity.h"
 #include "shared/rpc/animation_state.h"
+#include "shared/rpc/set_look.h"
 
 #include <core_modules.h>
 #include <logging/logger.h>
@@ -34,6 +35,19 @@ namespace AvatarMP {
                 relayed.data     = payload.data;
                 net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, packet->guid, Framework::Networking::Channel::Presentation);
                 OnAnimationState(relayed.playerId, payload.data);
+            });
+            // A player's look from the appearance editor: kept, and sent to everyone.
+            net->RegisterRPC<Shared::RPC::SetLook>([this, net](const Shared::RPC::SetLook &payload, MafiaNet::Packet *packet) {
+                auto *repl   = net->GetReplicationManager();
+                auto *player = repl ? dynamic_cast<Shared::Entities::PlayerEntity *>(repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid))) : nullptr;
+                if (!player) {
+                    return;
+                }
+                player->look           = payload.look;
+                player->look.known     = 1;
+                _looks[player->nickname] = player->look;
+                player->ForceState();
+                Framework::Logging::GetLogger("AvatarMP")->info("{} changed their look ({}, {} items)", player->nickname, player->look.isMale ? "male" : "female", player->look.itemCount);
             });
         }
 
@@ -170,19 +184,8 @@ namespace AvatarMP {
         bot->charged   = pose.charged;
         bot->jumps     = pose.jumps;
         bot->look      = anchor->look;
-        if (_botLook == 2 && bot->look.known && bot->look.gearCount > 1) {
-            // Test: each gear slot shows the next slot's item, and other features.
-            auto &gear       = bot->look.gear;
-            const auto count = bot->look.gearCount;
-            uint8_t first[16];
-            std::memcpy(first, gear[0].guid, 16);
-            for (uint8_t i = 0; i + 1 < count; ++i) {
-                std::memcpy(gear[i].guid, gear[i + 1].guid, 16);
-            }
-            std::memcpy(gear[count - 1].guid, first, 16);
-            bot->look.test = 1;
-        }
-        else if (_botLook >= 0 && _botLook <= 1 && bot->look.known) {
+        if (_botLook >= 0 && _botLook <= 1) {
+            bot->look.known  = 1;
             bot->look.isMale = static_cast<uint8_t>(_botLook);
             std::copy(std::begin(_botFace), std::end(_botFace), std::begin(bot->look.facial));
         }
@@ -281,14 +284,14 @@ namespace AvatarMP {
         else if (what == "look") {
             // Test: the bot looks like you, or the other gender with a random face.
             const std::string how = args.size() > 1 ? args[1] : "";
-            _botLook              = how == "male" ? 1 : (how == "female" ? 0 : (how == "shuffle" ? 2 : -1));
+            _botLook              = how == "male" ? 1 : (how == "female" ? 0 : -1);
             for (auto &value : _botFace) {
                 value = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
             }
-            Say(_botLook < 0 ? "The bot looks like you." : (_botLook == 2 ? "The bot wears your gear in other slots, with other hair and tattoos." : fmt::format("The bot is {} with a random face.", how)));
+            Say(_botLook < 0 ? "The bot looks like you." : fmt::format("The bot is {} with a random face.", how));
         }
         else {
-            Say("/bot follow | record | stop | play | off | look [male|female|shuffle]");
+            Say("/bot follow | record | stop | play | off | look [male|female]");
         }
     }
 
@@ -323,6 +326,10 @@ namespace AvatarMP {
         player->ownerGUID   = info.guid;
         player->nickname    = info.nickname;
         player->playerIndex = info.playerIndex;
+        // Their look from last time.
+        if (const auto it = _looks.find(info.nickname); it != _looks.end()) {
+            player->look = it->second;
+        }
         replication->SetViewer(info.guid, player);
         Framework::Logging::GetLogger("AvatarMP")->info("{} joined", info.nickname);
     }

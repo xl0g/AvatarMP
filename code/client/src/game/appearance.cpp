@@ -1,0 +1,333 @@
+#include <utils/safe_win32.h>
+
+#include "appearance.h"
+
+#include "patterns.h"
+
+#include "core/application.h"
+#include "core/trace.h"
+
+#include <MinHook.h>
+
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+
+namespace AvatarMP::Game {
+    namespace {
+        uintptr_t gBase = 0;
+
+        using SetIsMale_t                  = void(__fastcall *)(uintptr_t, uint8_t);
+        using SetFacialValue_t             = void(__fastcall *)(uintptr_t, const int *, float);
+        using GetFacialValue_t             = float(__fastcall *)(uintptr_t, const int *);
+        using ProfileFacialWrite_t         = void(__fastcall *)(uintptr_t, const int *, float);
+        using FindType_t                   = uintptr_t(__fastcall *)(uintptr_t, const void *);
+        using SetNotifications_t           = void(__fastcall *)(uintptr_t, uint8_t);
+        using MakeItemInfo_t               = void(__fastcall *)(void *, uintptr_t, const int *);
+        using CreateItem_t                 = uintptr_t(__fastcall *)(uintptr_t, const void *);
+        using AddCtxInit_t                 = void(__fastcall *)(void *, const int *);
+        using AddItem_t                    = uint8_t(__fastcall *)(uintptr_t, uintptr_t, void *);
+        using FindInPouch_t                = uintptr_t(__fastcall *)(uintptr_t, const int *, uintptr_t);
+        using IsEquipped_t                 = uint8_t(__fastcall *)(uintptr_t, uintptr_t);
+        using Equip_t                      = void(__fastcall *)(uintptr_t, uintptr_t, uint8_t);
+
+        struct Functions {
+            SetIsMale_t setIsMale;
+            SetFacialValue_t setFacialValue;
+            GetFacialValue_t getFacialValue;
+            FindType_t findType;
+            SetNotifications_t setNotifications;
+            MakeItemInfo_t makeItemInfo;
+            CreateItem_t createItem;
+            AddCtxInit_t addCtxInit;
+            AddItem_t addItem;
+            FindInPouch_t findInPouch;
+            IsEquipped_t isEquipped;
+        };
+        Functions gFn {};
+        ProfileFacialWrite_t ProfileFacialWrite_original = nullptr;
+        bool gResolved = false;
+        bool gBodyUsable = false, gItemsUsable = false;
+
+        // SetFacialValue ends by writing into the profile of the player whose character data the
+        // agent uses: skipped while we set a face.
+        thread_local bool tSuppress = false;
+        void __fastcall ProfileFacialWrite(uintptr_t profile, const int *type, float value) {
+            if (!tSuppress) {
+                ProfileFacialWrite_original(profile, type, value);
+            }
+        }
+
+        void Resolve() {
+            if (gResolved) {
+                return;
+            }
+            gResolved        = true;
+            gBase            = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            const auto check = [](const char *name, const char *pattern, uintptr_t rva) -> uintptr_t {
+                const uintptr_t found = FindPattern(pattern);
+                if (found != gBase + rva) {
+                    Core::Trace("look: %s found at %p, expected %p", name, reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + rva));
+                    return 0;
+                }
+                return found;
+            };
+            gFn.setIsMale      = reinterpret_cast<SetIsMale_t>(check("SetIsMale", "48 89 5C 24 08 57 48 83 EC 20 48 8B 41 58 0F B6", 0xD71D30));
+            gFn.setFacialValue = reinterpret_cast<SetFacialValue_t>(check("SetFacialValue", "40 55 57 48 83 EC 38 83 3A 12 48 8B", 0xD710C0));
+            gFn.getFacialValue = reinterpret_cast<GetFacialValue_t>(check("GetFacialValue", "48 83 EC 28 48 8B 49 50 48 85 C9 74", 0xCF5AA0));
+            const uintptr_t profile = check("profile facial write", "48 89 5C 24 08 57 48 83 EC 30 48 63 02 0F 29 74", 0x10E1410);
+            if (profile && MH_CreateHook(reinterpret_cast<void *>(profile), reinterpret_cast<LPVOID>(&ProfileFacialWrite), reinterpret_cast<void **>(&ProfileFacialWrite_original)) == MH_OK) {
+                MH_EnableHook(reinterpret_cast<void *>(profile));
+            }
+            gFn.findType         = reinterpret_cast<FindType_t>(check("item DB lookup", "E9 ? ? ? ? CC CC CC CC CC CC CC CC CC CC CC 48 83 EC 08 44 8B 49 50", 0x23C0630));
+            gFn.setNotifications = reinterpret_cast<SetNotifications_t>(check("SetNotificationsEnabled", "4C 8D 49 28 88 91 21 02 00 00 4C 8D", 0xC06100));
+            gFn.makeItemInfo     = reinterpret_cast<MakeItemInfo_t>(check("MakeItemInfo", "48 89 11 41 8B 00 89 41 08 33 C0 89", 0x12976E0));
+            gFn.createItem       = reinterpret_cast<CreateItem_t>(check("CreateItemForAgent", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40 44 8B 05 ?", 0x14B1610));
+            gFn.addCtxInit       = reinterpret_cast<AddCtxInit_t>(check("AddCtxInit", "48 89 5C 24 08 57 48 83 EC 20 48 8B DA 48 8B F9 E8 ? ? ? ? 8B 03 48", 0x1B61BF0));
+            gFn.addItem          = reinterpret_cast<AddItem_t>(check("AddItem", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 48 8B F1 49 8B F8 48 8B CA", 0xA8A7F0));
+            gFn.findInPouch      = reinterpret_cast<FindInPouch_t>(check("find in pouch", "8B 02 49 8B D0 48 8B 4C C1 28 E9 ? ? ? ? CC 48 89 5C 24 08 48 89 6C", 0x28D5740));
+            gFn.isEquipped       = reinterpret_cast<IsEquipped_t>(check("is-equipped", "48 8B 42 08 44 8B 80 30 01 00 00 4E", 0x28F68F0));
+            gBodyUsable          = gFn.setIsMale && gFn.setFacialValue && gFn.getFacialValue && ProfileFacialWrite_original;
+            gItemsUsable = gFn.findType && gFn.setNotifications && gFn.makeItemInfo && gFn.createItem && gFn.addCtxInit && gFn.addItem && gFn.findInPouch && gFn.isEquipped;
+            Core::Trace("look: body %s, items %s", gBodyUsable ? "usable" : "NOT usable", gItemsUsable ? "usable" : "NOT usable");
+        }
+
+        // The server realm's item database (docs/re/item_catalog.md section 1).
+        uintptr_t ItemDatabase() {
+            __try {
+                const uintptr_t realm = *reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0);
+                return realm ? *reinterpret_cast<const uintptr_t *>(realm + 0x218) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        // A 16-byte engine small string (pointer when its last byte is set), copied out safely.
+        bool ReadSmallString(uintptr_t at, char *out, size_t size) {
+            __try {
+                const char *text = *reinterpret_cast<const uint8_t *>(at + 0xF) ? *reinterpret_cast<const char *const *>(at) : reinterpret_cast<const char *>(at);
+                size_t i         = 0;
+                if (text) {
+                    for (; i + 1 < size && text[i]; ++i) {
+                        out[i] = (text[i] >= 0x20 && text[i] < 0x7F) ? text[i] : '?';
+                    }
+                }
+                out[i] = 0;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                out[0] = 0;
+                return false;
+            }
+        }
+
+        struct RawType {
+            uint8_t guid[16];
+            uint32_t kind, pouch, slot, visual;
+            uint8_t hidden;
+        };
+
+        bool ReadType(uintptr_t database, uint32_t index, uintptr_t *type, RawType *raw) {
+            __try {
+                const uintptr_t array = *reinterpret_cast<const uintptr_t *>(database + 0x08);
+                *type                 = array ? *reinterpret_cast<const uintptr_t *>(array + index * 8) : 0;
+                if (!*type) {
+                    return false;
+                }
+                std::memcpy(raw->guid, reinterpret_cast<const void *>(*type + 0xC8), 16);
+                raw->kind   = *reinterpret_cast<const uint32_t *>(*type + 0x128);
+                raw->pouch  = *reinterpret_cast<const uint32_t *>(*type + 0x12C);
+                raw->slot   = *reinterpret_cast<const uint32_t *>(*type + 0x130);
+                raw->visual = *reinterpret_cast<const uint32_t *>(*type + 0x134);
+                raw->hidden = *reinterpret_cast<const uint8_t *>(*type + 0x13F);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        uint32_t TypeCount(uintptr_t database) {
+            __try {
+                return *reinterpret_cast<const uint32_t *>(database + 0x10);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        std::mutex gCatalogMutex;
+        std::vector<CatalogItem> gCatalog;
+        bool gCatalogLoaded = false;
+
+        bool BodyOf(uintptr_t agent, Look *look) {
+            __try {
+                const uintptr_t s = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                const uintptr_t g = s ? *reinterpret_cast<const uintptr_t *>(s + 0x58) : 0;
+                if (!g) {
+                    return false;
+                }
+                look->isMale = *reinterpret_cast<const uint8_t *>(g + 0x60);
+                for (int t = 0; t < 18; ++t) {
+                    look->facial[t] = gFn.getFacialValue(s, &t);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool SetBody(uintptr_t agent, const Look *look) {
+            __try {
+                const uintptr_t s = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                if (!s) {
+                    return false;
+                }
+                gFn.setIsMale(s, look->isMale);
+                for (int t = 0; t < 18; ++t) {
+                    gFn.setFacialValue(s, &t, look->facial[t]);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Makes the item in the agent's inventory unless it is there, and wears it
+        // (docs/re/item_catalog.md section 4.3). The inventory's notifications stay off: nothing done
+        // to it mirrors into the character data, the profile, quests or the codex.
+        // Returns 0 worn, 1 already worn, -1 unknown item, -2 could not be added, -3 crashed.
+        int Wear(uintptr_t agent, const uint8_t *guid) {
+            __try {
+                const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
+                const uintptr_t type     = gFn.findType(database, guid);
+                const uintptr_t inv      = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                if (!type || !inv) {
+                    return -1;
+                }
+                gFn.setNotifications(inv, 0);
+                const int pouch = *reinterpret_cast<const int *>(type + 0x12C);
+                uintptr_t item  = gFn.findInPouch(inv, &pouch, type);
+                if (!item) {
+                    alignas(16) uint8_t info[0x30] {};
+                    alignas(16) uint8_t ctx[0x80] {};
+                    const int source = 5, reason = 0x17; // as the Script:AgentAddItemToInventory node
+                    gFn.makeItemInfo(info, type, &source);
+                    item = gFn.createItem(agent, info);
+                    if (!item) {
+                        return -2;
+                    }
+                    gFn.addCtxInit(ctx, &reason);
+                    if (!gFn.addItem(inv, item, ctx)) {
+                        return -2;
+                    }
+                }
+                if (gFn.isEquipped(inv, item)) {
+                    return 1;
+                }
+                const auto equip = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x58 / sizeof(void *)]);
+                equip(inv, item, 1);
+                return 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -3;
+            }
+        }
+    } // namespace
+
+    std::vector<CatalogItem> GetCatalog() {
+        std::lock_guard lock(gCatalogMutex);
+        return gCatalog;
+    }
+
+    void LoadCatalog() {
+        Resolve();
+        if (gCatalogLoaded) {
+            return;
+        }
+        const uintptr_t database = ItemDatabase();
+        const uint32_t count     = database ? TypeCount(database) : 0;
+        if (!count) {
+            return;
+        }
+        gCatalogLoaded = true;
+        std::vector<CatalogItem> items;
+        const std::string path = Core::gProjectPath + "\\item_catalog.txt";
+        FILE *file             = std::fopen(path.c_str(), "w");
+        char name[128], uiName[128];
+        for (uint32_t i = 0; i < count && i < 200000; ++i) {
+            uintptr_t type = 0;
+            RawType raw {};
+            if (!ReadType(database, i, &type, &raw)) {
+                continue;
+            }
+            ReadSmallString(type + 0x98, name, sizeof(name));
+            ReadSmallString(type + 0x28, uiName, sizeof(uiName));
+            if (file) {
+                uint64_t g[2];
+                std::memcpy(g, raw.guid, 16);
+                std::fprintf(file, "%016llX%016llX\tkind=%u pouch=%u slot=%u visual=%u hidden=%u\t%s\t%s\n", static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]), raw.kind, raw.pouch, raw.slot, raw.visual,
+                    raw.hidden, name, uiName);
+            }
+            // Wearable: customization features (hair, tattoos...) and gear, in a real slot.
+            const bool feature = raw.kind == 11 && raw.slot >= 0x10 && raw.slot < 0x20;
+            const bool gear    = (raw.kind == 1 || raw.kind == 6 || raw.kind == 12 || raw.kind == 18) && raw.slot < 0x10 && raw.pouch == 13;
+            if ((feature || gear) && !raw.hidden) {
+                CatalogItem item {};
+                std::memcpy(item.guid, raw.guid, 16);
+                item.name   = name;
+                item.uiName = uiName;
+                item.kind   = raw.kind;
+                item.slot   = raw.slot;
+                items.push_back(std::move(item));
+            }
+        }
+        if (file) {
+            std::fclose(file);
+        }
+        Core::Trace("look: catalog of %u item types, %zu wearable, written to %s", count, items.size(), path.c_str());
+        std::lock_guard lock(gCatalogMutex);
+        gCatalog = std::move(items);
+    }
+
+    bool ReadBody(uintptr_t agent, Look &look) {
+        Resolve();
+        return gBodyUsable && BodyOf(agent, &look);
+    }
+
+    std::string ApplyLook(uintptr_t agent, const Look &look) {
+        Resolve();
+        std::string report;
+        if (gBodyUsable) {
+            tSuppress     = true;
+            const bool ok = SetBody(agent, &look);
+            tSuppress     = false;
+            report        = ok ? "body set" : "body CRASHED (caught)";
+        }
+        if (!gItemsUsable) {
+            return report + ", items not usable";
+        }
+        int worn = 0, already = 0, failed = 0;
+        for (uint8_t i = 0; i < look.itemCount && i < Look::kMaxItems; ++i) {
+            const int result = Wear(agent, look.items[i]);
+            if (result == 0) {
+                ++worn;
+            }
+            else if (result == 1) {
+                ++already;
+            }
+            else {
+                ++failed;
+                uint64_t g[2];
+                std::memcpy(g, look.items[i], 16);
+                Core::Trace("look: item %016llX%016llX not worn (%d)", static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]), result);
+            }
+        }
+        char counts[96];
+        std::snprintf(counts, sizeof(counts), ", %d items worn, %d already, %d failed", worn, already, failed);
+        return report + counts;
+    }
+} // namespace AvatarMP::Game
