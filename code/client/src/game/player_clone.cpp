@@ -10,6 +10,7 @@
 #include <MinHook.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
@@ -436,6 +437,40 @@ namespace AvatarMP::Game {
         constexpr size_t kMirroredCount = sizeof(kMirrored) / sizeof(kMirrored[0]);
         uint32_t gLocalValues[kMirroredCount] {};
         int32_t gLocalStance  = 0;
+        // The local player's pose: the clone follows it 3 m to the side, moving as it moves.
+        float gLocalPose[4] {};
+        std::atomic_bool gLocalPoseKnown {false};
+
+        bool ReadPose(uintptr_t agent, float *pose) {
+            __try {
+                std::memcpy(pose, reinterpret_cast<const void *>(agent + 0x94), sizeof(float) * 4); // position, heading
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Once: the raw layout of the local player's variables, to work out their records.
+        void DumpVars(uintptr_t vars) {
+            static bool dumped = false;
+            if (dumped) {
+                return;
+            }
+            dumped = true;
+            char line[200];
+            for (uintptr_t offset = 0x1280; offset < 0x1480; offset += 0x20) {
+                uint32_t words[8] {};
+                __try {
+                    std::memcpy(words, reinterpret_cast<const void *>(vars + offset), sizeof(words));
+                }
+                __except (EXCEPTION_EXECUTE_HANDLER) {
+                    return;
+                }
+                std::snprintf(line, sizeof(line), "+%04llX: %08X %08X %08X %08X %08X %08X %08X %08X", static_cast<unsigned long long>(offset), words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
+                Core::Trace("clone client: local vars %s", line);
+            }
+        }
         std::atomic_bool gLocalKnown {false};
 
         uintptr_t PlayerVars(uintptr_t self) {
@@ -500,6 +535,12 @@ namespace AvatarMP::Game {
                     std::memcpy(target, gPosition, sizeof(target));
                     facing = gHeading;
                 }
+                if (gLocalPoseKnown.load(std::memory_order_acquire)) {
+                    target[0] = gLocalPose[0] + 3.0f;
+                    target[1] = gLocalPose[1];
+                    target[2] = gLocalPose[2];
+                    facing    = gLocalPose[3];
+                }
                 PlaceEntity(agent, target, facing);
                 const uintptr_t vars = PlayerVars(self);
                 static ULONGLONG lastVarsReport = 0;
@@ -532,6 +573,10 @@ namespace AvatarMP::Game {
                 if (const uintptr_t vars = PlayerVars(self); vars && CopyVars(vars, gLocalValues, true)) {
                     CopyStance(agent, &gLocalStance, true);
                     gLocalKnown.store(true, std::memory_order_release);
+                    DumpVars(vars);
+                }
+                if (ReadPose(agent, gLocalPose)) {
+                    gLocalPoseKnown.store(true, std::memory_order_release);
                 }
             }
         }
