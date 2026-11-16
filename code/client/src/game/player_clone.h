@@ -37,6 +37,9 @@ namespace AvatarMP::Game {
     // own character on the next server tick; and the remote players' looks, for their characters.
     bool GetLocalLook(Shared::Entities::PlayerLook &look);
     void SetMyLook(const Shared::Entities::PlayerLook &look);
+    // Weapons (weapons.h): ours as the game has it now, and the remote players' for their characters.
+    bool GetLocalWeapon(Shared::Entities::PlayerWeapon &weapon);
+    void SetNativeWeapons(std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons);
     void SetNativeLooks(std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks);
 
     // A remote player's animation variables, applied to their character a little later, in step

@@ -402,6 +402,7 @@ namespace AvatarMP::Core {
         _nametags.clear();
         std::vector<Game::RemotePlayerPose> poses;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks;
+        std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons;
         static ULONGLONG lastReport = 0;
         const bool report           = GetTickCount64() - lastReport >= 5000;
         if (report) {
@@ -437,6 +438,10 @@ namespace AvatarMP::Core {
                         player->traversal = static_cast<uint8_t>(movement.traversal);
                         player->charged   = movement.jumpHeight > 2.0f ? 1 : 0;
                         player->jumps     = static_cast<uint16_t>(movement.jumpCount);
+                    }
+                    Shared::Entities::PlayerWeapon weapon;
+                    if (Game::GetLocalWeapon(weapon) && !(player->weapon == weapon)) {
+                        player->weapon = weapon;
                     }
                     // The look the server keeps for us (from last time, or set by it): worn once.
                     if (player->look.known && !(player->look == _wornLook)) {
@@ -479,6 +484,7 @@ namespace AvatarMP::Core {
             }
             poses.push_back(pose);
             looks.emplace_back(pose.playerId, player->look);
+            weapons.emplace_back(pose.playerId, player->weapon);
             _nametags.push_back({player->nickname, shown.position});
             std::string sync = "no character";
             Game::PuppetStats stats;
@@ -494,6 +500,7 @@ namespace AvatarMP::Core {
             Game::SetRemotePlayers({});
             Game::SetNativePlayers(poses.data(), poses.size());
             Game::SetNativeLooks(std::move(looks));
+            Game::SetNativeWeapons(std::move(weapons));
         }
         else {
             Game::SetNativePlayers(nullptr, 0);

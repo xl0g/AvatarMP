@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 #include "appearance.h"
+#include "weapons.h"
 #include "server_world.h"
 #include "session_guard.h"
 
@@ -454,6 +455,8 @@ namespace AvatarMP::Game {
         Look_t gMyLookWorn;  // the last one given to it
         Look_t gLocalBody;   // what our character has now, for the editor
         std::unordered_map<uint64_t, Look_t> gRemoteLooks;
+        Shared::Entities::PlayerWeapon gLocalWeapon;
+        std::unordered_map<uint64_t, Shared::Entities::PlayerWeapon> gRemoteWeapons;
         ULONGLONG gLocalBodyReadAt = 0;
 
         // The characters, on the server thread only.
@@ -733,6 +736,16 @@ namespace AvatarMP::Game {
                 // replicas are put on the player's pose here, every frame.
                 PlaceEntity(agent, pose.position, pose.heading);
             }
+            {
+                Shared::Entities::PlayerWeapon weapon;
+                {
+                    std::lock_guard lock(gLookMutex);
+                    if (const auto it = gRemoteWeapons.find(playerId); it != gRemoteWeapons.end()) {
+                        weapon = it->second;
+                    }
+                }
+                ShowWeapon(agent, playerId, weapon);
+            }
             const uintptr_t vars = PlayerVars(self);
             if (!vars || !gRecordsKnown.load(std::memory_order_acquire)) {
                 return;
@@ -929,6 +942,11 @@ namespace AvatarMP::Game {
             }
             const ULONGLONG at = GetTickCount64();
             if (agent && state == 11) {
+                Shared::Entities::PlayerWeapon weapon;
+                if (ReadWeapon(agent, weapon)) {
+                    std::lock_guard lock(gLookMutex);
+                    gLocalWeapon = weapon;
+                }
                 if (at - gLocalBodyReadAt >= 2000) {
                     gLocalBodyReadAt = at;
                     LoadCatalog();
@@ -1070,6 +1088,20 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gLookMutex);
         look = gLocalBody;
         return look.known != 0;
+    }
+
+    bool GetLocalWeapon(Shared::Entities::PlayerWeapon &weapon) {
+        std::lock_guard lock(gLookMutex);
+        weapon = gLocalWeapon;
+        return true;
+    }
+
+    void SetNativeWeapons(std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons) {
+        std::lock_guard lock(gLookMutex);
+        gRemoteWeapons.clear();
+        for (auto &[id, weapon] : weapons) {
+            gRemoteWeapons[id] = weapon;
+        }
     }
 
     void SetMyLook(const Shared::Entities::PlayerLook &look) {

@@ -184,6 +184,7 @@ namespace AvatarMP {
         bot->charged   = pose.charged;
         bot->jumps     = pose.jumps;
         bot->look      = anchor->look;
+        bot->weapon    = anchor->weapon;
         if (_botLook >= 0 && _botLook <= 1) {
             bot->look.known  = 1;
             bot->look.isMale = static_cast<uint8_t>(_botLook);

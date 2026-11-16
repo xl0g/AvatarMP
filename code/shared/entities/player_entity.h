@@ -28,6 +28,22 @@ namespace AvatarMP::Shared::Entities {
         bool operator==(const PlayerLook &) const = default;
     };
 
+    // The weapon a player has (docs/re/weapons.md section 3): its item type and the types of its
+    // parts, the loadout byte and whether it is in hand. Their character on other clients is given
+    // the same weapon, drawn and held by the animation variables.
+    struct PlayerWeapon {
+        static constexpr size_t kMaxParts = 8;
+        uint8_t present   = 0;
+        uint8_t loadout   = 0;
+        uint8_t inHand    = 0;
+        uint8_t partCount = 0;
+        uint8_t type[16] {};
+        uint8_t instance[16] {};
+        uint8_t parts[kMaxParts][16] {};
+
+        bool operator==(const PlayerWeapon &) const = default;
+    };
+
     class PlayerEntity : public Replication::NetworkEntity {
       public:
         static constexpr const char *kTypeName = "AvatarMP::Player";
@@ -43,6 +59,7 @@ namespace AvatarMP::Shared::Entities {
         uint8_t charged   = 0; // the last jump was a charged (power) jump
         uint16_t jumps    = 0; // counts the owner's jumps: a change is a new jump
         PlayerLook look;
+        PlayerWeapon weapon;
 
         void SerializeFields(Replication::FieldSerializer &fields) override {
             fields.Field(crouched);
@@ -51,6 +68,7 @@ namespace AvatarMP::Shared::Entities {
             fields.Field(charged);
             fields.Field(jumps);
             fields.ServerField(look); // the server keeps it; the owner applies its own choice
+            fields.Field(weapon);
         }
 
         void SerializeForcedState(Replication::FieldSerializer &fields) override {
