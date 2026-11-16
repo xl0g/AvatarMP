@@ -469,7 +469,10 @@ namespace AvatarMP::Game {
             // Gear bases: what a worn piece looks like (Researcher Shirt, Zeswa Rider Cuirass...).
             const std::string shown = uiName;
             bool base               = false;
-            if (raw.kind == 6 && named.find("gear_base_") != std::string::npos && named.find("devtest") == std::string::npos && !shown.empty() && shown != "INVALID ITEM" && shown.find("PLACEHOLDER") == std::string::npos && shown[0] != '!') {
+            // Off: swapping gear froze the game once a remote character existed (its items share the
+            // local player's instance ids, the swap takes out items it still uses).
+            constexpr bool kGearBases = false;
+            if (kGearBases && raw.kind == 6 && named.find("gear_base_") != std::string::npos && named.find("devtest") == std::string::npos && !shown.empty() && shown != "INVALID ITEM" && shown.find("PLACEHOLDER") == std::string::npos && shown[0] != '!') {
                 static const struct {
                     const char *word;
                     const char *label;
@@ -558,6 +561,11 @@ namespace AvatarMP::Game {
                     gearBase    = item.gearBase;
                     break;
                 }
+            }
+            // Only what the editor offers now (an older look may name items since taken out).
+            if (std::strcmp(name, "?") == 0) {
+                ++failed;
+                continue;
             }
             Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : (gearBase ? ", gear base" : ""));
             uintptr_t created = 0, removedOld = 0;

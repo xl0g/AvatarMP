@@ -8,6 +8,7 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 if(CMAKE_CL_64)
     add_subdirectory(client)
     add_subdirectory(proxy)
+    add_subdirectory(launcher)
 endif()
 
 add_subdirectory(server)

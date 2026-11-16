@@ -21,6 +21,7 @@
 #include "shared/entities/register_entities.h"
 #include "shared/version.h"
 
+#include <cstdio>
 #include <map>
 #include <random>
 #include <external/imgui/widgets/corner_text.h>
@@ -55,6 +56,16 @@ namespace AvatarMP::Core {
     } // namespace
 
     void Application::PostInit() {
+        // The server the launcher was told about (AvatarMP/server.txt: "host port").
+        if (FILE *file = std::fopen((gProjectPath + "\\server.txt").c_str(), "r")) {
+            char host[128] {};
+            int port = 0;
+            if (std::fscanf(file, "%127s %d", host, &port) == 2 && port > 0) {
+                std::snprintf(_host, sizeof(_host), "%s", host);
+                _port = port;
+            }
+            std::fclose(file);
+        }
         Shared::Entities::RegisterEntities();
         ClientPlayer::Register();
         Game::InitLocalPlayer();
