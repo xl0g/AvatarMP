@@ -54,14 +54,18 @@ namespace AvatarMP {
             uint16_t jumps;
             // The player's animation variables at that time (an AnimationState, all of them).
             std::shared_ptr<const std::string> animation;
+            // Their mount then: state, and its animation variables.
+            Shared::Entities::PlayerMount mount;
+            std::shared_ptr<const std::string> mountAnimation;
         };
-        // The animation variables of the player the bot copies, as rebuilt from their messages.
-        void OnAnimationState(uint64_t senderId, const std::string &data);
-        std::map<uint16_t, std::string> _anchorAnimation;
+        // The animation variables of the player the bot copies (part 0: their character, 1: their
+        // mount), as rebuilt from their messages.
+        void OnAnimationState(uint64_t senderId, uint8_t part, const std::string &data);
+        std::map<uint16_t, std::string> _anchorAnimation[2];
         int32_t _anchorStance = 0;
         uint64_t _anchorId    = 0;
-        std::shared_ptr<const std::string> _anchorAnimationAll;
-        const std::string *_botAnimationSent = nullptr;
+        std::shared_ptr<const std::string> _anchorAnimationAll[2];
+        const std::string *_botAnimationSent[2] {};
         // /bot look: -1 the anchor's look, else this gender (1 male) and face.
         int _botLook = -1;
         // The followed player's shots, replayed by the bot 3 s later.

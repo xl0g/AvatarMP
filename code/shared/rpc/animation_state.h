@@ -17,10 +17,12 @@ namespace AvatarMP::Shared::RPC {
         static constexpr uint32_t kMaxSize = 32 * 1024;
 
         uint64_t playerId = 0;
+        uint8_t part      = 0; // 0 the player's character, 1 their mount
         std::string data;
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
             bs->Serialize(write, playerId);
+            bs->Serialize(write, part);
             uint32_t size = static_cast<uint32_t>(data.size());
             bs->Serialize(write, size);
             if (write) {

@@ -44,6 +44,18 @@ namespace AvatarMP::Shared::Entities {
         bool operator==(const PlayerWeapon &) const = default;
     };
 
+    // A player's mount (docs/re/mounts.md): whether they ride, which kind (0 ikran, 1 direhorse) and
+    // where the mount is. Their character elsewhere rides the same kind of mount, placed there.
+    struct PlayerMount {
+        uint8_t mounted  = 0;
+        uint8_t type     = 0;
+        uint8_t reserved[2] {};
+        float position[3] {};
+        float euler[3] {};
+
+        bool operator==(const PlayerMount &) const = default;
+    };
+
     class PlayerEntity : public Replication::NetworkEntity {
       public:
         static constexpr const char *kTypeName = "AvatarMP::Player";
@@ -60,6 +72,7 @@ namespace AvatarMP::Shared::Entities {
         uint16_t jumps    = 0; // counts the owner's jumps: a change is a new jump
         PlayerLook look;
         PlayerWeapon weapon;
+        PlayerMount mount;
 
         void SerializeFields(Replication::FieldSerializer &fields) override {
             fields.Field(crouched);
@@ -69,6 +82,7 @@ namespace AvatarMP::Shared::Entities {
             fields.Field(jumps);
             fields.ServerField(look); // the server keeps it; the owner applies its own choice
             fields.Field(weapon);
+            fields.Field(mount);
         }
 
         void SerializeForcedState(Replication::FieldSerializer &fields) override {

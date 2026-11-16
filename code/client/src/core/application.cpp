@@ -12,6 +12,7 @@
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/shots.h"
 #include "game/weapons.h"
+#include "game/mounts.h"
 #include "game/appearance.h"
 #include "game/camera.h"
 #include "game/local_player.h"
@@ -78,6 +79,7 @@ namespace AvatarMP::Core {
         Game::InitSessionGuard();
         Game::InitSessionStart();
         Game::InitShots(0);
+        Game::InitMounts();
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
             net->RegisterRPC<Shared::RPC::Shots>([](const Shared::RPC::Shots &payload, MafiaNet::Packet *) {
                 if (payload.playerId && !payload.entries.empty()) {
@@ -86,7 +88,12 @@ namespace AvatarMP::Core {
             });
             net->RegisterRPC<Shared::RPC::AnimationState>([](const Shared::RPC::AnimationState &payload, MafiaNet::Packet *) {
                 if (payload.playerId && !payload.data.empty()) {
-                    Game::ApplyRemoteAnimation(payload.playerId, payload.data);
+                    if (payload.part == 1) {
+                        Game::ApplyMountAnimation(payload.playerId, payload.data);
+                    }
+                    else {
+                        Game::ApplyRemoteAnimation(payload.playerId, payload.data);
+                    }
                 }
             });
         }
@@ -381,16 +388,19 @@ namespace AvatarMP::Core {
         }
         _animationSentAt = now;
         const bool all   = now - _animationFullSentAt >= 500;
-        Shared::RPC::AnimationState message;
-        message.data = Game::CaptureLocalAnimation(all);
-        if (message.data.empty()) {
-            return;
-        }
         if (all) {
             _animationFullSentAt = now;
         }
-        // A client's only peer is the server.
-        net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
+        // Our character's animation variables, then our mount's while we ride. A client's only peer
+        // is the server.
+        for (uint8_t part = 0; part < 2; ++part) {
+            Shared::RPC::AnimationState message;
+            message.part = part;
+            message.data = part == 0 ? Game::CaptureLocalAnimation(all) : Game::CaptureMountAnimation(all);
+            if (!message.data.empty()) {
+                net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
+            }
+        }
     }
 
     void Application::SyncPlayers() {
@@ -417,6 +427,7 @@ namespace AvatarMP::Core {
         std::vector<Game::RemotePlayerPose> poses;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons;
+        std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts;
         static ULONGLONG lastReport = 0;
         const bool report           = GetTickCount64() - lastReport >= 5000;
         if (report) {
@@ -456,6 +467,9 @@ namespace AvatarMP::Core {
                     Shared::Entities::PlayerWeapon weapon;
                     if (Game::GetLocalWeapon(weapon) && !(player->weapon == weapon)) {
                         player->weapon = weapon;
+                    }
+                    if (const auto mount = Game::GetLocalMount(); !(player->mount == mount)) {
+                        player->mount = mount;
                     }
                     // The look the server keeps for us (from last time, or set by it): worn once.
                     if (player->look.known && !(player->look == _wornLook)) {
@@ -499,6 +513,7 @@ namespace AvatarMP::Core {
             poses.push_back(pose);
             looks.emplace_back(pose.playerId, player->look);
             weapons.emplace_back(pose.playerId, player->weapon);
+            mounts.emplace_back(pose.playerId, player->mount);
             _nametags.push_back({player->nickname, shown.position});
             std::string sync = "no character";
             Game::PuppetStats stats;
@@ -515,6 +530,7 @@ namespace AvatarMP::Core {
             Game::SetNativePlayers(poses.data(), poses.size());
             Game::SetNativeLooks(std::move(looks));
             Game::SetNativeWeapons(std::move(weapons));
+            Game::SetNativeMounts(std::move(mounts));
         }
         else {
             Game::SetNativePlayers(nullptr, 0);

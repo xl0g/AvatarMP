@@ -5,6 +5,7 @@
 #include "patterns.h"
 #include "appearance.h"
 #include "weapons.h"
+#include "mounts.h"
 #include "server_world.h"
 #include "session_guard.h"
 
@@ -491,6 +492,7 @@ namespace AvatarMP::Game {
         std::unordered_map<uint64_t, Look_t> gRemoteLooks;
         Shared::Entities::PlayerWeapon gLocalWeapon;
         std::vector<std::pair<std::string, int>> gToGive; // item GUIDs (16 bytes) and counts
+        std::unordered_map<uint64_t, Shared::Entities::PlayerMount> gRemoteMounts;
         std::unordered_map<uint64_t, Shared::Entities::PlayerWeapon> gRemoteWeapons;
         ULONGLONG gLocalBodyReadAt = 0;
 
@@ -928,11 +930,18 @@ namespace AvatarMP::Game {
             if (kind == 2 && gAnyPose.load(std::memory_order_relaxed)) {
                 PushLocalOut(agent);
             }
+            if (kind == 0 && AnyRemoteMount()) {
+                ShowRemoteMount(self, agent);
+            }
             }
             const uintptr_t result = AnimUpdate_original(self, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
             if (kind == 2) {
                 Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 ReadLocal(self, agent);
+                ReadLocalRider(agent);
+            }
+            else if (kind == 0 && IsLocalMount(agent)) {
+                ReadLocalMount(self, agent);
             }
             return result;
         }
@@ -1090,12 +1099,24 @@ namespace AvatarMP::Game {
                         ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end()).c_str());
                 }
             }
-            // The server's copy follows too (5 times a second), so the game knows where it is.
+            // The server's copy follows too (5 times a second), so the game knows where it is (not
+            // while it rides: its mount is moved instead).
             if (now - it->placedAt >= 200) {
                 it->placedAt = now;
                 Teleport(it->agent, pose.position, pose.heading);
             }
         }
+        // Mounts of the remote players who ride.
+        std::vector<RiderInfo> riders;
+        {
+            std::lock_guard lock(gLookMutex);
+            for (const auto &clone : gClones) {
+                if (const auto it = gRemoteMounts.find(clone.playerId); clone.playerId && it != gRemoteMounts.end()) {
+                    riders.push_back({clone.playerId, clone.agent, it->second});
+                }
+            }
+        }
+        ProcessMounts(riders);
     }
 
     std::string CaptureLocalAnimation(bool all) {
@@ -1133,6 +1154,14 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gLookMutex);
         look = gLocalBody;
         return look.known != 0;
+    }
+
+    void SetNativeMounts(std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts) {
+        std::lock_guard lock(gLookMutex);
+        gRemoteMounts.clear();
+        for (auto &[id, mount] : mounts) {
+            gRemoteMounts[id] = mount;
+        }
     }
 
     void GiveToMe(const std::vector<std::pair<std::string, int>> &items) {

@@ -1,0 +1,535 @@
+#include <utils/safe_win32.h>
+
+#include "mounts.h"
+
+#include "patterns.h"
+#include "server_world.h"
+
+#include "core/trace.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+
+namespace AvatarMP::Game {
+    namespace {
+        uintptr_t gBase = 0;
+
+        // Build-specific (docs/re/mounts.md section 8).
+        constexpr uintptr_t kNpcVarsVtableRva = 0x633CB88;
+        constexpr size_t kNpcVarsSize         = 0x2B90;
+        constexpr size_t kMaxRecords          = 1024;
+        constexpr float kParking[3]           = {0.0f, -2000.0f, 0.0f};
+
+        using SpawnMount_t     = void(__fastcall *)(uintptr_t, const float *, float, const int *, uint8_t);
+        using MountUp_t        = void(__fastcall *)(uintptr_t, uintptr_t, const int *);
+        using Dismount_t       = void(__fastcall *)(uintptr_t);
+        using CancelOrder_t    = void(__fastcall *)(uintptr_t, uint32_t);
+        using SetRotation_t    = void(__fastcall *)(uintptr_t, const float *);
+        SpawnMount_t gSpawnMount   = nullptr;
+        MountUp_t gMountUp         = nullptr;
+        Dismount_t gDismount       = nullptr;
+        CancelOrder_t gCancelOrder = nullptr;
+        SetRotation_t gSetRotation = nullptr;
+        bool gUsable               = false;
+
+        // --- Animation variables of the mount (an NPC variable object) ---
+        struct Record {
+            uint32_t value, size;
+        };
+        Record gRecords[kMaxRecords];
+        size_t gRecordCount = 0;
+        std::atomic_bool gRecordsKnown {false};
+
+        // The local player's riding, read on the client.
+        std::mutex gLocalMutex;
+        Mount gLocal;
+        std::atomic<uintptr_t> gLocalMountAgent {0};
+        uint8_t gLocalBlock[kNpcVarsSize];
+        bool gLocalKnown = false;
+        uint8_t gSentBlock[kNpcVarsSize];
+        bool gSentAny = false;
+
+        // Remote players' mounts: animation as received (applied 100 ms late, as the rider's), and
+        // the client replica of each (by its entity GUID).
+        struct Remote {
+            std::deque<std::pair<ULONGLONG, std::string>> pending;
+            uint8_t block[kNpcVarsSize] {};
+            bool known[kMaxRecords] {};
+        };
+        std::mutex gRemoteMutex;
+        std::unordered_map<uint64_t, std::unique_ptr<Remote>> gRemote;
+        struct Shown {
+            uint64_t guid[2];
+            uint64_t playerId;
+            Mount mount;
+        };
+        std::vector<Shown> gShown; // under gRemoteMutex
+        std::atomic_bool gAnyShown {false};
+
+        bool ReadQword(uintptr_t address, uint64_t *out) {
+            __try {
+                *out = *reinterpret_cast<const uint64_t *>(address);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool ReadName(uintptr_t record) {
+            __try {
+                const char *text   = reinterpret_cast<const char *>(record + 0x08);
+                const uint8_t flag = *reinterpret_cast<const uint8_t *>(record + 0x17);
+                if (flag > 1) {
+                    return false;
+                }
+                if (flag == 1) {
+                    text = *reinterpret_cast<const char *const *>(record + 0x08);
+                }
+                size_t i = 0;
+                for (; i < 96 && text[i]; ++i) {
+                    if (text[i] < 0x20 || text[i] > 0x7E) {
+                        return false;
+                    }
+                }
+                return i >= 2 && i < 96;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void FindRecords(uintptr_t vars) {
+            uint32_t starts[kMaxRecords];
+            size_t count = 0;
+            for (uintptr_t offset = 0x08; offset + 0x20 <= kNpcVarsSize && count < kMaxRecords; offset += 8) {
+                uint64_t vtable = 0;
+                if (!ReadQword(vars + offset, &vtable) || vtable < gBase + 0x5000000 || vtable >= gBase + 0x7000000 || !ReadName(vars + offset)) {
+                    continue;
+                }
+                starts[count++] = static_cast<uint32_t>(offset);
+                offset += 0x18;
+            }
+            for (size_t i = 0; i < count; ++i) {
+                const uint32_t end = i + 1 < count ? starts[i + 1] : static_cast<uint32_t>(kNpcVarsSize);
+                gRecords[i]        = {starts[i] + 0x1C, end - (starts[i] + 0x1C)};
+            }
+            gRecordCount = count;
+            Core::Trace("mount: %zu animation variable records", count);
+        }
+
+        uintptr_t NpcVars(uintptr_t self) {
+            __try {
+                const uintptr_t set  = *reinterpret_cast<const uintptr_t *>(self + 0x590);
+                const uintptr_t vars = set ? *reinterpret_cast<const uintptr_t *>(set + 0x08) : 0;
+                return vars && *reinterpret_cast<const uintptr_t *>(vars) == gBase + kNpcVarsVtableRva ? vars : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        bool CopyBlock(uintptr_t vars, uint8_t *block, const bool *only, bool read) {
+            __try {
+                for (size_t i = 0; i < gRecordCount; ++i) {
+                    if (only && !only[i]) {
+                        continue;
+                    }
+                    const Record &r = gRecords[i];
+                    if (read) {
+                        std::memcpy(block + r.value, reinterpret_cast<const void *>(vars + r.value), r.size);
+                    }
+                    else {
+                        std::memcpy(reinterpret_cast<void *>(vars + r.value), block + r.value, r.size);
+                    }
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // The rider's mounting component: whether it rides, the kind, and the mount (client agent).
+        bool ReadRiding(uintptr_t agent, Mount *mount, uintptr_t *mountAgent) {
+            __try {
+                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(agent + 0x278);
+                if (!mc) {
+                    return false;
+                }
+                const uint64_t g0  = *reinterpret_cast<const uint64_t *>(mc + 0x18);
+                const uint64_t g1  = *reinterpret_cast<const uint64_t *>(mc + 0x20);
+                const int ownType  = *reinterpret_cast<const int *>(mc + 0x34);
+                const uintptr_t h  = *reinterpret_cast<const uintptr_t *>(mc + 0x28);
+                mount->mounted     = (g0 || g1) && ownType == -1 ? 1 : 0;
+                mount->type        = static_cast<uint8_t>(*reinterpret_cast<const int *>(mc + 0x30) & 0xFF);
+                *mountAgent        = mount->mounted && h ? *reinterpret_cast<const uintptr_t *>(h + 0x28) : 0;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool ReadPose(uintptr_t agent, float *position, float *euler) {
+            __try {
+                std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), sizeof(float) * 3);
+                std::memcpy(euler, reinterpret_cast<const void *>(agent + 0xA0), sizeof(float) * 3);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool ReadGuid(uintptr_t agent, uint64_t *guid) {
+            __try {
+                const uintptr_t id = *reinterpret_cast<const uintptr_t *>(agent + 0x28);
+                if (!id) {
+                    return false;
+                }
+                guid[0] = *reinterpret_cast<const uint64_t *>(id + 0x18);
+                guid[1] = *reinterpret_cast<const uint64_t *>(id + 0x20);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool Rotate(uintptr_t agent, const float *euler) {
+            __try {
+                gSetRotation(agent, euler);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void Decode(Remote &remote, const std::string &data) {
+            if (data.size() < 6) {
+                return;
+            }
+            const auto *p   = reinterpret_cast<const uint8_t *>(data.data());
+            const auto *end = p + data.size();
+            uint16_t count  = 0;
+            std::memcpy(&count, p + 4, 2);
+            p += 6;
+            for (uint16_t i = 0; i < count && p + 4 <= end; ++i) {
+                uint16_t index = 0, size = 0;
+                std::memcpy(&index, p, 2);
+                std::memcpy(&size, p + 2, 2);
+                p += 4;
+                if (p + size > end) {
+                    return;
+                }
+                if (index < gRecordCount && gRecords[index].size == size) {
+                    std::memcpy(remote.block + gRecords[index].value, p, size);
+                    remote.known[index] = true;
+                }
+                p += size;
+            }
+        }
+
+        // --- Server side: the characters' mounts ---
+        struct Ridden {
+            uint64_t playerId = 0;
+            uintptr_t rider   = 0;
+            uintptr_t mount   = 0; // server agent
+            uint8_t type      = 0;
+            bool linked       = false;
+            ULONGLONG placedAt = 0;
+        };
+        std::vector<Ridden> gRidden; // server thread only
+
+        uintptr_t SpawnFor(uintptr_t rider, const Mount &state) {
+            __try {
+                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(rider + 0x278);
+                if (!mc || !*reinterpret_cast<const uintptr_t *>(mc + 0x210)) {
+                    return 0;
+                }
+                const int type = state.type;
+                gSpawnMount(mc, state.position, state.euler[0], &type, 0);
+                const uintptr_t slot   = mc + 0x238 + static_cast<uintptr_t>(type) * 0x50;
+                const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(slot + 0x10);
+                const uintptr_t record = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
+                const uintptr_t entity = record ? *reinterpret_cast<const uintptr_t *>(record + 0x08) : 0;
+                const uintptr_t mount  = entity ? *reinterpret_cast<const uintptr_t *>(entity + 0x28) : 0;
+                const uint32_t order   = *reinterpret_cast<const uint32_t *>(slot + 0x30);
+                if (record && order) {
+                    gCancelOrder(record, order);
+                    *reinterpret_cast<uint32_t *>(slot + 0x30) = 0;
+                }
+                return mount;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        bool Link(uintptr_t rider, uintptr_t mount) {
+            __try {
+                const int up = 0; // instant
+                gMountUp(rider, mount, &up);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool Unlink(uintptr_t rider) {
+            __try {
+                gDismount(*reinterpret_cast<const uintptr_t *>(rider + 0x278));
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool Teleport(uintptr_t agent, const float *position, float heading) {
+            __try {
+                const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
+                if (!movement) {
+                    return false;
+                }
+                using Teleport_t    = void(__fastcall *)(uintptr_t, const float *, float);
+                const auto teleport = reinterpret_cast<Teleport_t>((*reinterpret_cast<void ***>(movement))[0xC8 / sizeof(void *)]);
+                teleport(movement, position, heading);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
+    bool InitMounts() {
+        gBase            = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const auto check = [](const char *name, const char *pattern, uintptr_t rva) -> uintptr_t {
+            const uintptr_t found = FindPattern(pattern);
+            if (found != gBase + rva) {
+                Core::Trace("mount: %s found at %p, expected %p", name, reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + rva));
+                return 0;
+            }
+            return found;
+        };
+        gSpawnMount  = reinterpret_cast<SpawnMount_t>(check("SpawnMountForAgent thunk", "48 83 EC 48 41 8B 01 4C 8D 4C", 0xC0B3E0));
+        gMountUp     = reinterpret_cast<MountUp_t>(check("MountUp", "40 53 55 56 57 41 56 41 57 48 83 EC 58 41", 0xB7C270));
+        gDismount    = reinterpret_cast<Dismount_t>(check("Dismount", "48 89 5C 24 18 48 89 74 24 20 41 56 48 83 EC 30 48 8B", 0xAD50B0));
+        gCancelOrder = reinterpret_cast<CancelOrder_t>(check("CancelOrder", "85 D2 74 28 4C 8B 41 20 4D 85", 0x11CE3C0));
+        gSetRotation = reinterpret_cast<SetRotation_t>(check("Entity::SetRotation", "E9 ? ? ? ? 7D 4D A7 FD 46", 0x2E023D0));
+        gUsable      = gSpawnMount && gMountUp && gDismount && gCancelOrder;
+        Core::Trace("mount: %s", gUsable ? "usable" : "NOT usable");
+        return gUsable;
+    }
+
+    void ReadLocalRider(uintptr_t agent) {
+        Mount mount;
+        uintptr_t mountAgent = 0;
+        if (!ReadRiding(agent, &mount, &mountAgent)) {
+            return;
+        }
+        static uint8_t lastMounted = 0;
+        if (mount.mounted != lastMounted) {
+            lastMounted = mount.mounted;
+            Core::Trace("mount: we %s (type %u, mount %p)", mount.mounted ? "mounted" : "dismounted", mount.type, reinterpret_cast<void *>(mountAgent));
+        }
+        gLocalMountAgent = mountAgent;
+        std::lock_guard lock(gLocalMutex);
+        gLocal.mounted = mount.mounted;
+        gLocal.type    = mount.type;
+        // The mount not resolved yet: where the rider is will do.
+        if (mount.mounted && !mountAgent) {
+            ReadPose(agent, gLocal.position, gLocal.euler);
+        }
+    }
+
+    bool IsLocalMount(uintptr_t agent) {
+        return agent && agent == gLocalMountAgent.load(std::memory_order_relaxed);
+    }
+
+    void ReadLocalMount(uintptr_t self, uintptr_t agent) {
+        float position[3], euler[3];
+        if (!ReadPose(agent, position, euler)) {
+            return;
+        }
+        const uintptr_t vars = NpcVars(self);
+        if (vars && !gRecordsKnown.load(std::memory_order_relaxed)) {
+            static bool searched = false;
+            if (!searched) {
+                searched = true;
+                FindRecords(vars);
+                gRecordsKnown.store(gRecordCount > 0, std::memory_order_release);
+            }
+        }
+        std::lock_guard lock(gLocalMutex);
+        std::memcpy(gLocal.position, position, sizeof(position));
+        std::memcpy(gLocal.euler, euler, sizeof(euler));
+        if (vars && gRecordsKnown.load(std::memory_order_relaxed) && CopyBlock(vars, gLocalBlock, nullptr, true)) {
+            gLocalKnown = true;
+        }
+    }
+
+    bool AnyRemoteMount() {
+        return gAnyShown.load(std::memory_order_relaxed);
+    }
+
+    bool ShowRemoteMount(uintptr_t self, uintptr_t agent) {
+        uint64_t guid[2] {};
+        if (!ReadGuid(agent, guid)) {
+            return false;
+        }
+        Shown shown {};
+        {
+            std::lock_guard lock(gRemoteMutex);
+            const auto it = std::find_if(gShown.begin(), gShown.end(), [&](const Shown &candidate) {
+                return candidate.guid[0] == guid[0] && candidate.guid[1] == guid[1];
+            });
+            if (it == gShown.end()) {
+                return false;
+            }
+            shown = *it;
+        }
+        // Placed where the remote player's mount is, turned as it is (pitch and roll for the ikran).
+        if (gSetRotation) {
+            Rotate(agent, shown.mount.euler);
+        }
+        PlaceEntity(agent, shown.mount.position, shown.mount.euler[0]);
+        const uintptr_t vars = NpcVars(self);
+        if (!vars || !gRecordsKnown.load(std::memory_order_acquire)) {
+            return true;
+        }
+        std::lock_guard lock(gRemoteMutex);
+        const auto it = gRemote.find(shown.playerId);
+        if (it == gRemote.end()) {
+            return true;
+        }
+        Remote &remote      = *it->second;
+        const ULONGLONG now = GetTickCount64();
+        while (!remote.pending.empty() && now - remote.pending.front().first >= 100) {
+            Decode(remote, remote.pending.front().second);
+            remote.pending.pop_front();
+        }
+        CopyBlock(vars, remote.block, remote.known, false);
+        return true;
+    }
+
+    Mount GetLocalMount() {
+        std::lock_guard lock(gLocalMutex);
+        return gLocal;
+    }
+
+    std::string CaptureMountAnimation(bool all) {
+        std::string out;
+        if (!gRecordsKnown.load(std::memory_order_acquire)) {
+            return out;
+        }
+        std::lock_guard lock(gLocalMutex);
+        if (!gLocalKnown || !gLocal.mounted) {
+            return out;
+        }
+        all = all || !gSentAny;
+        out.append(4, '\0'); // no stance for a mount
+        out.append(2, '\0'); // count, set below
+        uint16_t count = 0;
+        for (size_t i = 0; i < gRecordCount; ++i) {
+            const Record &r = gRecords[i];
+            if (r.size > 0xFFFF || (!all && std::memcmp(gLocalBlock + r.value, gSentBlock + r.value, r.size) == 0)) {
+                continue;
+            }
+            const auto index = static_cast<uint16_t>(i);
+            const auto size  = static_cast<uint16_t>(r.size);
+            out.append(reinterpret_cast<const char *>(&index), 2);
+            out.append(reinterpret_cast<const char *>(&size), 2);
+            out.append(reinterpret_cast<const char *>(gLocalBlock + r.value), r.size);
+            ++count;
+        }
+        if (count == 0) {
+            return {};
+        }
+        std::memcpy(out.data() + 4, &count, 2);
+        std::memcpy(gSentBlock, gLocalBlock, sizeof(gSentBlock));
+        gSentAny = true;
+        return out;
+    }
+
+    void ApplyMountAnimation(uint64_t playerId, const std::string &data) {
+        std::lock_guard lock(gRemoteMutex);
+        auto &remote = gRemote[playerId];
+        if (!remote) {
+            remote = std::make_unique<Remote>();
+        }
+        remote->pending.emplace_back(GetTickCount64(), data);
+        while (remote->pending.size() > 64) {
+            remote->pending.pop_front();
+        }
+    }
+
+    void ProcessMounts(const std::vector<RiderInfo> &riders) {
+        if (!gUsable) {
+            return;
+        }
+        const ULONGLONG now = GetTickCount64();
+        std::vector<Shown> shown;
+        for (const auto &rider : riders) {
+            auto it = std::find_if(gRidden.begin(), gRidden.end(), [&](const Ridden &r) {
+                return r.playerId == rider.playerId;
+            });
+            if (rider.mount.mounted) {
+                if (it == gRidden.end() || it->type != rider.mount.type || it->rider != rider.agent) {
+                    if (it != gRidden.end()) {
+                        if (it->linked) {
+                            Unlink(it->rider);
+                        }
+                        Teleport(it->mount, kParking, 0.0f);
+                        gRidden.erase(it);
+                    }
+                    const uintptr_t mount = SpawnFor(rider.agent, rider.mount);
+                    if (!mount) {
+                        static ULONGLONG lastTrace = 0;
+                        if (now - lastTrace > 5000) {
+                            lastTrace = now;
+                            Core::Trace("mount: spawning a mount (type %u) for player %llu FAILED", rider.mount.type, static_cast<unsigned long long>(rider.playerId));
+                        }
+                        continue;
+                    }
+                    const bool linked = Link(rider.agent, mount);
+                    Core::Trace("mount: player %llu's character %p rides mount %p (type %u): link %s", static_cast<unsigned long long>(rider.playerId), reinterpret_cast<void *>(rider.agent), reinterpret_cast<void *>(mount),
+                        rider.mount.type, linked ? "done" : "CRASHED (caught)");
+                    gRidden.push_back({rider.playerId, rider.agent, mount, rider.mount.type, linked, 0});
+                    it = gRidden.end() - 1;
+                }
+                if (now - it->placedAt >= 200) {
+                    it->placedAt = now;
+                    Teleport(it->mount, rider.mount.position, rider.mount.euler[0]);
+                }
+                Shown entry {};
+                if (ReadGuid(it->mount, entry.guid)) {
+                    entry.playerId = rider.playerId;
+                    entry.mount    = rider.mount;
+                    shown.push_back(entry);
+                }
+            }
+            else if (it != gRidden.end()) {
+                // Off the mount: the link undone, the mount put away (made anew next time).
+                if (it->linked) {
+                    Unlink(it->rider);
+                }
+                Teleport(it->mount, kParking, 0.0f);
+                Core::Trace("mount: player %llu dismounted", static_cast<unsigned long long>(rider.playerId));
+                gRidden.erase(it);
+            }
+        }
+        std::lock_guard lock(gRemoteMutex);
+        gShown    = std::move(shown);
+        gAnyShown = !gShown.empty();
+    }
+} // namespace AvatarMP::Game

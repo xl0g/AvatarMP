@@ -1,0 +1,41 @@
+#pragma once
+
+#include "shared/entities/player_entity.h"
+
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace AvatarMP::Game {
+    // Mounts of remote players (docs/re/mounts.md). The sender reads its own mount on the client
+    // (state, pose, animation variables); for each remote player who rides, their character gets
+    // the same kind of mount on the game's server, linked as its rider, placed and animated here.
+    using Mount = Shared::Entities::PlayerMount;
+
+    bool InitMounts();
+
+    // Client (animation) thread, from the per-agent animation hook.
+    // The local player's agent, after its update: reads whether it rides, and on what.
+    void ReadLocalRider(uintptr_t agent);
+    // Any other agent, before its update: the local player's mount is read after (returns true when
+    // it was), a remote player's mount is placed and animated before.
+    bool IsLocalMount(uintptr_t agent);
+    void ReadLocalMount(uintptr_t self, uintptr_t agent);
+    bool ShowRemoteMount(uintptr_t self, uintptr_t agent);
+    bool AnyRemoteMount();
+
+    // The local player's mount state now, and its animation variables to send (changed ones, or all).
+    Mount GetLocalMount();
+    std::string CaptureMountAnimation(bool all);
+    void ApplyMountAnimation(uint64_t playerId, const std::string &data);
+
+    // Game's server thread: the characters of remote players and their mount states; spawns,
+    // links, moves and puts away their mounts.
+    struct RiderInfo {
+        uint64_t playerId;
+        uintptr_t agent;
+        Mount mount;
+    };
+    void ProcessMounts(const std::vector<RiderInfo> &riders);
+} // namespace AvatarMP::Game
