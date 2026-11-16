@@ -224,7 +224,9 @@ namespace AvatarMP::Game {
                 const uintptr_t ownLogin  = *reinterpret_cast<const uintptr_t *>(connection + kConnectionLogin);
                 const uintptr_t realChar  = realLogin ? *reinterpret_cast<const uintptr_t *>(realLogin + 0x3E0) : 0;
                 *shared                   = true;
-                if (gAddCharacterCopy && ownLogin && realChar) {
+                // A private copy kept the loading screen up forever in game (2026-11-16): off.
+                constexpr bool kPrivateCharacter = false;
+                if (kPrivateCharacter && gAddCharacterCopy && ownLogin && realChar) {
                     std::memcpy(reinterpret_cast<void *>(ownLogin + 0x3F8), reinterpret_cast<const void *>(realLogin + 0x3F8), 16); // gpid first
                     *reinterpret_cast<uintptr_t *>(ownLogin + 0x408) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x408);
                     *reinterpret_cast<uintptr_t *>(ownLogin + 0x410) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x410);
