@@ -389,6 +389,7 @@ namespace AvatarMP::Game {
         std::mutex gLookMutex;
         Look_t gMyLook;      // chosen in the editor, worn by our own character
         bool gMyLookNew = false;
+        Look_t gMyLookWorn;  // the last one given to it
         Look_t gLocalBody;   // what our character has now, for the editor
         std::unordered_map<uint64_t, Look_t> gRemoteLooks;
         ULONGLONG gLocalBodyReadAt = 0;
@@ -885,7 +886,8 @@ namespace AvatarMP::Game {
                         wear       = true;
                     }
                 }
-                if (wear) {
+                if (wear && !(mine == gMyLookWorn)) {
+                    gMyLookWorn = mine;
                     Core::Trace("native: our look: %s", ApplyLook(agent, mine).c_str());
                 }
             }

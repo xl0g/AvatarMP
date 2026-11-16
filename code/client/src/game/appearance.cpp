@@ -274,7 +274,8 @@ namespace AvatarMP::Game {
             }
             // Wearable: customization features (hair, tattoos...) and gear, in a real slot.
             const bool feature = raw.kind == 11 && raw.slot >= 0x10 && raw.slot < 0x20;
-            const bool gear    = (raw.kind == 1 || raw.kind == 6 || raw.kind == 12 || raw.kind == 18) && raw.slot < 0x10 && raw.pouch == 13;
+            // Gear: kind 1 in the gear pouch (knives, kind 18, are weapons, not looks).
+            const bool gear    = raw.kind == 1 && raw.slot < 0x10 && raw.pouch == 13;
             if ((feature || gear) && !raw.hidden) {
                 CatalogItem item {};
                 std::memcpy(item.guid, raw.guid, 16);
@@ -311,7 +312,19 @@ namespace AvatarMP::Game {
             return report + ", items not usable";
         }
         int worn = 0, already = 0, failed = 0;
+        const auto catalog = GetCatalog();
         for (uint8_t i = 0; i < look.itemCount && i < Look::kMaxItems; ++i) {
+            const char *name = "?";
+            uint32_t kind = 0, slot = 0;
+            for (const auto &item : catalog) {
+                if (std::memcmp(item.guid, look.items[i], 16) == 0) {
+                    name = item.name.c_str();
+                    kind = item.kind;
+                    slot = item.slot;
+                    break;
+                }
+            }
+            Core::Trace("look: agent %p wears %s (kind %u, slot %u)...", reinterpret_cast<void *>(agent), name, kind, slot);
             const int result = Wear(agent, look.items[i]);
             if (result == 0) {
                 ++worn;
