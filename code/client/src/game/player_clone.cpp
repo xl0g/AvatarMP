@@ -413,14 +413,14 @@ namespace AvatarMP::Game {
                 *broken = true;
                 return 0;
             }
-            InstallInventoryGuard();
-            if (!LoadSavedInventory_original) {
-                Core::Trace("native: the saved-inventory load is not guarded: no character made");
-                *broken = true;
-                return 0;
+            // Skipping the saved-inventory load crashed the game 0.3 s after the character was made
+            // (2026-11-16): off until docs/re/clone_items.md has a sound way.
+            constexpr bool kOwnInventory = false;
+            if (kOwnInventory) {
+                InstallInventoryGuard();
             }
             const int skippedBefore = gLoadsSkipped.load();
-            tMakingCharacter        = true;
+            tMakingCharacter        = kOwnInventory;
             const bool created      = CallClientFn(gFn.createAgent, client);
             uintptr_t agent         = 0;
             ReadPointer(client + kClientAgent, &agent);
