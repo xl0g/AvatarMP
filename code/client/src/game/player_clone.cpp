@@ -338,10 +338,11 @@ namespace AvatarMP::Game {
             uintptr_t client = 0;
             const bool built = BuildClient(gCreateInfo, &client);
             DestroySaveCopy(gCreateInfo);
-            // Before anything else: its persistence must never load or store the save.
-            const bool stopped = built && client && StopPersistence(client);
-            bool shared        = true;
-            if (!stopped || !LinkToReal(client, real, &shared) || !RegisterConnection(rogueServer, client)) {
+            // Its persistence runs as the game's own does: stopping it kept the loading screen up
+            // forever (2026-11-16). Its stores are skipped like every other during a session
+            // (session_guard.cpp); its load only touches the session's memory.
+            bool shared = true;
+            if (!built || !client || !LinkToReal(client, real, &shared) || !RegisterConnection(rogueServer, client)) {
                 Core::Trace("native: client %p: building or linking it FAILED", reinterpret_cast<void *>(client));
                 *broken = true;
                 return 0;
