@@ -593,7 +593,10 @@ namespace AvatarMP::Game {
         }
         // What we made earlier and is no longer worn goes: the inventory does not grow with every look.
         int removed = 0;
-        for (auto it = dressed.made.begin(); !remote && it != dressed.made.end();) {
+        // Off: taking items back out froze the game shortly after, with a remote character around
+        // (2026-11-16). Items stay; one already made is found and worn again rather than made anew.
+        constexpr bool kTakeBack = false;
+        for (auto it = dressed.made.begin(); kTakeBack && !remote && it != dressed.made.end();) {
             if (TakeBack(agent, *it)) {
                 ++removed;
                 it = dressed.made.erase(it);
