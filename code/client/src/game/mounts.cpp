@@ -552,9 +552,16 @@ namespace AvatarMP::Game {
                 gRidden.push_back(ridden);
                 it = gRidden.end() - 1;
             }
-            if (now - it->placedAt >= 200) {
-                it->placedAt = now;
-                Teleport(it->mount, rider.mount.position, rider.mount.euler[0]);
+            // The server's copy only follows from afar (keeps it in every client's reach): each
+            // teleport put the mount's animation back to idle. Clients place it every frame.
+            if (now - it->placedAt >= 1000) {
+                float where[3] {}, euler[3] {};
+                ReadPose(it->mount, where, euler);
+                const float dx = where[0] - rider.mount.position[0], dz = where[2] - rider.mount.position[2];
+                if (dx * dx + dz * dz > 40.0f * 40.0f) {
+                    it->placedAt = now;
+                    Teleport(it->mount, rider.mount.position, rider.mount.euler[0]);
+                }
             }
             Shown entry {};
             if (ReadGuid(it->mount, entry.guid)) {
