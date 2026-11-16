@@ -780,6 +780,7 @@ namespace AvatarMP::Game {
                     }
                 }
                 ShowWeapon(agent, playerId, weapon);
+                PlayShots(agent, playerId);
             }
             const uintptr_t vars = PlayerVars(self);
             if (!vars || !gRecordsKnown.load(std::memory_order_acquire)) {
@@ -977,6 +978,7 @@ namespace AvatarMP::Game {
             }
             const ULONGLONG at = GetTickCount64();
             if (agent && state == 11) {
+                SetShooter(agent);
                 Shared::Entities::PlayerWeapon weapon;
                 if (ReadWeapon(agent, weapon)) {
                     std::lock_guard lock(gLookMutex);

@@ -16,4 +16,16 @@ namespace AvatarMP::Game {
     // Client (animation) thread: gives a remote replica this weapon, when it changed or the
     // replica lost it. playerId keeps its item ids apart from everyone else's.
     void ShowWeapon(uintptr_t replica, uint64_t playerId, const Weapon &weapon);
+
+    // Shots (docs/re/weapons.md section 4). Hooks the game server's shots and projectile handlers:
+    // the local player's gun shots are queued for sending (bow/throw launches are traced only).
+    bool InitShots(uintptr_t localAgentHint);
+    // The local player's server agent, so its shots are told from the characters'.
+    void SetShooter(uintptr_t agent);
+    // Shot entries fired since the last call (0x120 bytes each), empty if none.
+    std::string TakeLocalShots();
+    // Another player's shots, played by their character on the next update.
+    void QueueRemoteShots(uint64_t playerId, const std::string &entries);
+    // Client (animation) thread: plays a remote player's queued shots on its replica.
+    void PlayShots(uintptr_t replica, uint64_t playerId);
 } // namespace AvatarMP::Game

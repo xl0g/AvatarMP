@@ -6,6 +6,12 @@
 
 #include "core/trace.h"
 
+#include <MinHook.h>
+
+#include <atomic>
+#include <deque>
+#include <string>
+
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -174,5 +180,178 @@ namespace AvatarMP::Game {
         std::memcpy(g, weapon.type, 16);
         Core::Trace("weapon: replica %p of player %llu given weapon %016llX%016llX (%u parts, in hand %u): %s", reinterpret_cast<void *>(replica), static_cast<unsigned long long>(playerId), static_cast<unsigned long long>(g[0]),
             static_cast<unsigned long long>(g[1]), weapon.partCount, weapon.inHand, ok ? "done" : "CRASHED (caught)");
+    }
+    namespace {
+        constexpr size_t kShotEntry = 0x120;
+
+        // Server shots handler (W, ctx, msg): msg+0x38 entries, msg+0x40 count.
+        using ShotsRequest_t                   = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        ShotsRequest_t ShotsRequest_original   = nullptr;
+        // Server launch-projectiles handler (W, msg): msg+0x30 entry pointers, msg+0x38 count.
+        using LaunchRequest_t                  = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        LaunchRequest_t LaunchRequest_original = nullptr;
+        // Remote OnShots (RW, unused, msg).
+        using OnShots_t       = void(__fastcall *)(uintptr_t, uintptr_t, void *);
+        OnShots_t gOnShots    = nullptr;
+        std::atomic<uintptr_t> gShooter {0};
+
+        std::mutex gShotsMutex;
+        std::string gLocalShots;
+        std::unordered_map<uint64_t, std::deque<std::string>> gRemoteShots;
+
+        bool CopyShots(uintptr_t msg, std::string *out) {
+            __try {
+                const uintptr_t entries = *reinterpret_cast<const uintptr_t *>(msg + 0x38);
+                uint32_t count          = *reinterpret_cast<const uint32_t *>(msg + 0x40);
+                if (!entries || !count) {
+                    return false;
+                }
+                if (count > 16) {
+                    count = 16;
+                }
+                const size_t at = out->size();
+                out->append(reinterpret_cast<const char *>(entries), count * kShotEntry);
+                for (uint32_t i = 0; i < count; ++i) {
+                    char *entry = out->data() + at + i * kShotEntry;
+                    std::memset(entry + 0x60, 0, 0x19); // hit entity: none
+                    std::memset(entry + 0xF0, 0, 0x10); // string: empty
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        uintptr_t AgentOf(uintptr_t w) {
+            __try {
+                return *reinterpret_cast<const uintptr_t *>(w + 0x08);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        uintptr_t __fastcall ShotsRequest(uintptr_t w, uintptr_t ctx, uintptr_t msg, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8) {
+            if (gShooter.load() && AgentOf(w) == gShooter.load()) {
+                std::lock_guard lock(gShotsMutex);
+                if (gLocalShots.size() < 16 * kShotEntry) {
+                    CopyShots(msg, &gLocalShots);
+                }
+            }
+            return ShotsRequest_original(w, ctx, msg, a4, a5, a6, a7, a8);
+        }
+
+        uintptr_t __fastcall LaunchRequest(uintptr_t w, uintptr_t msg, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8) {
+            if (gShooter.load() && AgentOf(w) == gShooter.load()) {
+                static std::atomic<int> traces {0};
+                if (traces.fetch_add(1) < 50) {
+                    Core::Trace("weapon: we launched projectiles (msg %p)", reinterpret_cast<void *>(msg));
+                }
+            }
+            return LaunchRequest_original(w, msg, a3, a4, a5, a6, a7, a8);
+        }
+
+        bool CallOnShots(uintptr_t rw, void *msg) {
+            __try {
+                gOnShots(rw, 0, msg);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // The replica's weapon in hands (its handle), if it can fire effects.
+        uintptr_t InHands(uintptr_t replica, uintptr_t *rwOut) {
+            __try {
+                const uintptr_t rw = *reinterpret_cast<const uintptr_t *>(replica + 0x250);
+                if (!rw || *reinterpret_cast<const uintptr_t *>(rw) != gBase + kRemoteWeaponVtableRva) {
+                    return 0;
+                }
+                const uintptr_t hands = *reinterpret_cast<const uintptr_t *>(rw + 0x3E40);
+                if (!hands || !*reinterpret_cast<const uintptr_t *>(hands + 0x28) || !*reinterpret_cast<const uintptr_t *>(rw + 0x3E50) || !*reinterpret_cast<const uintptr_t *>(rw + 0x3E58)) {
+                    return 0;
+                }
+                *rwOut = rw;
+                return hands;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+    } // namespace
+
+    bool InitShots(uintptr_t) {
+        Resolve();
+        const auto shots  = FindPattern("4C 89 44 24 18 48 89 4C 24 08 55 53 56 57 41 56 48");
+        const auto launch = FindPattern("48 89 54 24 10 48 89 4C 24 08 55 53 56 41 57 48 8D AC 24 F8");
+        const auto play   = FindPattern("40 55 53 41 55 41 57 48 8D AC 24 B8 FE FF FF 48 81 EC 48 02 00 00 4C");
+        gOnShots          = play == gBase + 0x3C928E0 ? reinterpret_cast<OnShots_t>(play) : nullptr;
+        bool ok           = gOnShots != nullptr;
+        if (shots == gBase + 0xEC5B90 && MH_CreateHook(reinterpret_cast<void *>(shots), reinterpret_cast<LPVOID>(&ShotsRequest), reinterpret_cast<void **>(&ShotsRequest_original)) == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(shots));
+        }
+        else {
+            ok = false;
+        }
+        if (launch == gBase + 0xEC09F0 && MH_CreateHook(reinterpret_cast<void *>(launch), reinterpret_cast<LPVOID>(&LaunchRequest), reinterpret_cast<void **>(&LaunchRequest_original)) == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(launch));
+        }
+        Core::Trace("weapon: shots handler %p, launch handler %p, remote OnShots %p: %s", reinterpret_cast<void *>(shots), reinterpret_cast<void *>(launch), reinterpret_cast<void *>(play), ok ? "ready" : "NOT ready");
+        return ok;
+    }
+
+    void SetShooter(uintptr_t agent) {
+        gShooter = agent;
+    }
+
+    std::string TakeLocalShots() {
+        std::lock_guard lock(gShotsMutex);
+        std::string out;
+        out.swap(gLocalShots);
+        return out;
+    }
+
+    void QueueRemoteShots(uint64_t playerId, const std::string &entries) {
+        std::lock_guard lock(gShotsMutex);
+        auto &queue = gRemoteShots[playerId];
+        if (queue.size() < 32) {
+            queue.push_back(entries);
+        }
+    }
+
+    void PlayShots(uintptr_t replica, uint64_t playerId) {
+        if (!gOnShots) {
+            return;
+        }
+        std::string entries;
+        {
+            std::lock_guard lock(gShotsMutex);
+            const auto it = gRemoteShots.find(playerId);
+            if (it == gRemoteShots.end() || it->second.empty()) {
+                return;
+            }
+            entries = std::move(it->second.front());
+            it->second.pop_front();
+        }
+        uintptr_t rw          = 0;
+        const uintptr_t hands = InHands(replica, &rw);
+        if (!hands) {
+            static std::atomic<int> traces {0};
+            if (traces.fetch_add(1) < 20) {
+                Core::Trace("weapon: shots of player %llu dropped: its character has no weapon in hands", static_cast<unsigned long long>(playerId));
+            }
+            return;
+        }
+        alignas(16) uint8_t msg[0x80] {};
+        *reinterpret_cast<const char **>(msg + 0x38) = entries.data();
+        *reinterpret_cast<uint32_t *>(msg + 0x40)   = static_cast<uint32_t>(entries.size() / kShotEntry);
+        std::memcpy(msg + 0x58, reinterpret_cast<const void *>(hands + 0x18), 16);
+        const bool ok = CallOnShots(rw, msg);
+        static std::atomic<int> traces {0};
+        if (traces.fetch_add(1) < 20 || !ok) {
+            Core::Trace("weapon: %zu shot(s) of player %llu played: %s", entries.size() / kShotEntry, static_cast<unsigned long long>(playerId), ok ? "done" : "CRASHED (caught)");
+        }
     }
 } // namespace AvatarMP::Game

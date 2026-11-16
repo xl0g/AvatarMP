@@ -64,6 +64,8 @@ namespace AvatarMP {
         const std::string *_botAnimationSent = nullptr;
         // /bot look: -1 the anchor's look, else this gender (1 male) and face.
         int _botLook = -1;
+        // The followed player's shots, replayed by the bot 3 s later.
+        std::deque<std::pair<double, std::string>> _botShots;
         // Players' looks, by nickname, kept while the server runs.
         std::map<std::string, Shared::Entities::PlayerLook> _looks;
         float _botFace[18] {};

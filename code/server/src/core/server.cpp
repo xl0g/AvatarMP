@@ -3,6 +3,7 @@
 #include "shared/entities/player_entity.h"
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/set_look.h"
+#include "shared/rpc/shots.h"
 
 #include <core_modules.h>
 #include <logging/logger.h>
@@ -35,6 +36,21 @@ namespace AvatarMP {
                 relayed.data     = payload.data;
                 net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, packet->guid, Framework::Networking::Channel::Presentation);
                 OnAnimationState(relayed.playerId, payload.data);
+            });
+            // A player's gun shots go to everyone else; the bot keeps the ones it replays.
+            net->RegisterRPC<Shared::RPC::Shots>([this, net](const Shared::RPC::Shots &payload, MafiaNet::Packet *packet) {
+                auto *repl   = net->GetReplicationManager();
+                auto *sender = repl ? repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid)) : nullptr;
+                if (!sender || payload.entries.empty()) {
+                    return;
+                }
+                Shared::RPC::Shots relayed;
+                relayed.playerId = sender->GetNetworkID();
+                relayed.entries  = payload.entries;
+                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, packet->guid, Framework::Networking::Channel::Presentation);
+                if (relayed.playerId == _anchorId && _botMode == BotMode::Follow) {
+                    _botShots.emplace_back(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), payload.entries);
+                }
             });
             // A player's look from the appearance editor: kept, and sent to everyone.
             net->RegisterRPC<Shared::RPC::SetLook>([this, net](const Shared::RPC::SetLook &payload, MafiaNet::Packet *packet) {
@@ -189,6 +205,20 @@ namespace AvatarMP {
             bot->look.known  = 1;
             bot->look.isMale = static_cast<uint8_t>(_botLook);
             std::copy(std::begin(_botFace), std::end(_botFace), std::begin(bot->look.facial));
+        }
+        // The shots the player fired then.
+        if (_botMode == BotMode::Follow) {
+            const double shotsAt = now - kBotDelaySeconds;
+            auto *net            = GetNetworkingEngine()->GetNetworkServer();
+            while (!_botShots.empty() && _botShots.front().first <= shotsAt) {
+                if (net) {
+                    Shared::RPC::Shots message;
+                    message.playerId = _botId;
+                    message.entries  = _botShots.front().second;
+                    net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
+                }
+                _botShots.pop_front();
+            }
         }
         // Its animation as the player's was then, to everyone (the player sees their own copy).
         if (pose.animation && pose.animation.get() != _botAnimationSent) {

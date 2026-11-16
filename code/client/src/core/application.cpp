@@ -10,6 +10,8 @@
 #include "game/session_start.h"
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/set_look.h"
+#include "shared/rpc/shots.h"
+#include "game/weapons.h"
 #include "game/appearance.h"
 #include "game/camera.h"
 #include "game/local_player.h"
@@ -75,7 +77,13 @@ namespace AvatarMP::Core {
         Game::InitNativePlayers();
         Game::InitSessionGuard();
         Game::InitSessionStart();
+        Game::InitShots(0);
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
+            net->RegisterRPC<Shared::RPC::Shots>([](const Shared::RPC::Shots &payload, MafiaNet::Packet *) {
+                if (payload.playerId && !payload.entries.empty()) {
+                    Game::QueueRemoteShots(payload.playerId, payload.entries);
+                }
+            });
             net->RegisterRPC<Shared::RPC::AnimationState>([](const Shared::RPC::AnimationState &payload, MafiaNet::Packet *) {
                 if (payload.playerId && !payload.data.empty()) {
                     Game::ApplyRemoteAnimation(payload.playerId, payload.data);
@@ -360,6 +368,12 @@ namespace AvatarMP::Core {
         auto *net = GetNetworkingEngine()->GetNetworkClient();
         if (!net || net->GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
             return;
+        }
+        // Our gun shots, as soon as they are fired.
+        if (std::string shots = Game::TakeLocalShots(); !shots.empty()) {
+            Shared::RPC::Shots message;
+            message.entries = std::move(shots);
+            net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
         }
         const ULONGLONG now = GetTickCount64();
         if (now - _animationSentAt < 50) {
