@@ -274,9 +274,11 @@ namespace AvatarMP::Game {
             }
         }
 
-        bool Link(uintptr_t rider, uintptr_t mount) {
+        // Mount-up kinds: 0 instant (works for the direhorse); the ikran was left alone with it, 3
+        // is a direct mount-up of the order-completion path (docs/re/mounts.md section 2.4).
+        bool Link(uintptr_t rider, uintptr_t mount, int type) {
             __try {
-                const int up = 0; // instant
+                const int up = type == 0 ? 3 : 0;
                 gMountUp(rider, mount, &up);
                 return true;
             }
@@ -335,7 +337,7 @@ namespace AvatarMP::Game {
         state.position[0] += 3.0f * std::sin(euler[0]);
         state.position[2] += 3.0f * std::cos(euler[0]);
         const uintptr_t mount = SpawnFor(localAgent, state);
-        const bool linked     = mount && Link(localAgent, mount);
+        const bool linked     = mount && Link(localAgent, mount, type);
         Core::Trace("mount: summoned our %s: mount %p, mounted %s", type == 0 ? "ikran" : "direhorse", reinterpret_cast<void *>(mount), linked ? "yes" : "NO");
     }
 
@@ -425,6 +427,13 @@ namespace AvatarMP::Game {
                 return false;
             }
             shown = *it;
+        }
+        static std::atomic<uintptr_t> traced {0};
+        if (traced.exchange(agent) != agent) {
+            float where[3] {}, euler[3] {};
+            ReadPose(agent, where, euler);
+            Core::Trace("mount: replica %p of player %llu's mount found at %.1f %.1f %.1f, placed at %.1f %.1f %.1f", reinterpret_cast<void *>(agent), static_cast<unsigned long long>(shown.playerId), where[0], where[1], where[2],
+                shown.mount.position[0], shown.mount.position[1], shown.mount.position[2]);
         }
         // Placed where the remote player's mount is, turned as it is (pitch and roll for the ikran).
         if (gSetRotation) {
@@ -529,7 +538,7 @@ namespace AvatarMP::Game {
                         }
                         continue;
                     }
-                    const bool linked = Link(rider.agent, mount);
+                    const bool linked = Link(rider.agent, mount, rider.mount.type);
                     Core::Trace("mount: player %llu's character %p rides mount %p (type %u): link %s", static_cast<unsigned long long>(rider.playerId), reinterpret_cast<void *>(rider.agent), reinterpret_cast<void *>(mount),
                         rider.mount.type, linked ? "done" : "CRASHED (caught)");
                     gRidden.push_back({rider.playerId, rider.agent, mount, rider.mount.type, linked, 0});
@@ -540,7 +549,16 @@ namespace AvatarMP::Game {
                     Teleport(it->mount, rider.mount.position, rider.mount.euler[0]);
                 }
                 Shown entry {};
-                if (ReadGuid(it->mount, entry.guid)) {
+                const bool hasGuid = ReadGuid(it->mount, entry.guid);
+                static ULONGLONG lastReport = 0;
+                if (now - lastReport >= 3000) {
+                    lastReport = now;
+                    float where[3] {}, euler[3] {};
+                    ReadPose(it->mount, where, euler);
+                    Core::Trace("mount: server mount %p of player %llu at %.1f %.1f %.1f (wanted %.1f %.1f %.1f), GUID %016llX %016llX", reinterpret_cast<void *>(it->mount), static_cast<unsigned long long>(rider.playerId), where[0], where[1],
+                        where[2], rider.mount.position[0], rider.mount.position[1], rider.mount.position[2], static_cast<unsigned long long>(entry.guid[0]), static_cast<unsigned long long>(entry.guid[1]));
+                }
+                if (hasGuid) {
                     entry.playerId = rider.playerId;
                     entry.mount    = rider.mount;
                     shown.push_back(entry);
