@@ -22,6 +22,7 @@
 #include "shared/version.h"
 
 #include <map>
+#include <random>
 #include <external/imgui/widgets/corner_text.h>
 #include <external/imgui/wrapper.h>
 #include <logging/logger.h>
@@ -661,7 +662,21 @@ namespace AvatarMP::Core {
             }
         }
         ImGui::EndChild();
-        if (ImGui::Button("Apply")) {
+        // Random: gender, face and one item per slot drawn at random, then worn at once.
+        bool apply = ImGui::Button("Apply");
+        ImGui::SameLine();
+        if (ImGui::Button("Random")) {
+            static std::mt19937 random {std::random_device {}()};
+            _editLook.isMale = std::uniform_int_distribution<int>(0, 1)(random) ? 1 : 0;
+            for (auto &value : _editLook.facial) {
+                value = std::uniform_real_distribution<float>(0.0f, 1.0f)(random);
+            }
+            for (const auto &[slot, items] : bySlot) {
+                _lookChoice[slot] = catalog[items[std::uniform_int_distribution<size_t>(0, items.size() - 1)(random)]].name;
+            }
+            apply = true;
+        }
+        if (apply) {
             Shared::Entities::PlayerLook look = _editLook;
             look.known                        = 1;
             look.itemCount                    = 0;
