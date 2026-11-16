@@ -85,7 +85,8 @@ MafiaHub's CONTRIBUTING.md also requires written permission for a custom launche
 - **Making one.** On the game's server thread, a `RServer_Client` is built from a create-info copied from the real client (GUID `AVATARPM` + index), its connection is registered with the net manager (`0x140E163E0`, without it the game's own sequence crashes), then `CreateClientAgent`, `InitClientAgent`, `AddClientAgentToWorld`. The client gets a real remote-player replica. Characters are never destroyed (the closing path writes progress into the shared login data); a player who leaves has theirs parked under the map for the next one.
 - **Showing it.** No game client owns it, so nothing moves the replica: it is placed on the player's pose every frame from a hook of the per-agent animation update `0x1437D1930`, and found by its GUID.
 - **Animating it.** The player variable object holds 504 named records (`+0x1C` value). Each client sends its own values (`AnimationState` RPC: changes 20 times a second, all twice a second); the server relays them; receivers apply them 100 ms late, with the pose. Crouch is the character state's stance (`+0xF8`). Confirmed in game with the bot (`/bot follow` replays the animation too).
-- **Not yet:** collision with the remote character, each player's own appearance (all clones load the local save, so they look like the local player).
+- **Collision** works in game (2026-11-16). Our push-out never ran (the local proxy path from remote_collision.md read null), so the game itself keeps the local player out of the remote character.
+- **Looks.** Each player's gender and 18 face sliders ride `PlayerEntity::look` and are set on their character's server customization component (`SetIsMale`, `SetFacialValue`, with the profile write `0x1410E1410` suppressed so the real save is untouched). Confirmed in game with `/bot look male|female`. Gear, hair and tattoos are not covered yet (docs/re/remote_appearance.md).
 
 ## Next steps
 
