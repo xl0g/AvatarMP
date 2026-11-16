@@ -521,6 +521,99 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Every variable record of the player variable object: +0x00 vtable, +0x08 name (engine
+        // string), +0x18 graph handle, +0x1C value up to the next record. Found once on the local
+        // player's object; the clone's has the same layout.
+        constexpr size_t kPlayerVarsSize = 0x4950;
+        struct Record {
+            uint32_t value; // offset of the value
+            uint32_t size;  // bytes up to the next record
+        };
+        Record gRecords[1024];
+        size_t gRecordCount = 0;
+        std::atomic_bool gRecordsKnown {false};
+        uint8_t gLocalBlock[kPlayerVarsSize];
+
+        bool ReadName(uintptr_t record, char *name, size_t size) {
+            __try {
+                const auto *text = reinterpret_cast<const char *>(record + 0x08);
+                if (*reinterpret_cast<const uint8_t *>(record + 0x17) != 0) {
+                    if (*reinterpret_cast<const uint8_t *>(record + 0x17) != 1) {
+                        return false;
+                    }
+                    text = *reinterpret_cast<const char *const *>(record + 0x08);
+                }
+                size_t i = 0;
+                for (; i + 1 < size && text[i]; ++i) {
+                    const char c = text[i];
+                    if (c < 0x20 || c > 0x7E) {
+                        return false;
+                    }
+                    name[i] = c;
+                }
+                name[i] = 0;
+                return i >= 2 && !text[i];
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool ReadQword(uintptr_t address, uint64_t *out) {
+            __try {
+                *out = *reinterpret_cast<const uint64_t *>(address);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void FindRecords(uintptr_t vars) {
+            size_t count = 0;
+            uint32_t starts[1024];
+            char name[96];
+            for (uintptr_t offset = 0x08; offset + 0x20 <= kPlayerVarsSize && count < 1024; offset += 8) {
+                uint64_t vtable = 0;
+                if (!ReadQword(vars + offset, &vtable) || vtable < gBase + 0x5000000 || vtable >= gBase + 0x7000000 || !ReadName(vars + offset, name, sizeof(name))) {
+                    continue;
+                }
+                starts[count++] = static_cast<uint32_t>(offset);
+                offset += 0x18; // the loop adds 8: the next one is at least 0x20 on
+            }
+            for (size_t i = 0; i < count; ++i) {
+                const uint32_t end = i + 1 < count ? starts[i + 1] : static_cast<uint32_t>(kPlayerVarsSize);
+                gRecords[i]        = {starts[i] + 0x1C, end - (starts[i] + 0x1C)};
+                uint64_t vtable    = 0;
+                uint64_t raw       = 0;
+                ReadQword(vars + starts[i], &vtable);
+                ReadName(vars + starts[i], name, sizeof(name));
+                ReadQword(vars + starts[i] + 0x1C, &raw);
+                const auto value = static_cast<uint32_t>(raw);
+                Core::Trace("clone client: var +%04X %-40s type +%llX, %u bytes, now %08X", starts[i], name, static_cast<unsigned long long>(vtable - gBase), gRecords[i].size, value);
+            }
+            gRecordCount = count;
+            Core::Trace("clone client: %zu variable records", count);
+        }
+
+        bool CopyBlock(uintptr_t vars, uint8_t *block, bool read) {
+            __try {
+                for (size_t i = 0; i < gRecordCount; ++i) {
+                    const Record &r = gRecords[i];
+                    if (read) {
+                        std::memcpy(block + r.value, reinterpret_cast<const void *>(vars + r.value), r.size);
+                    }
+                    else {
+                        std::memcpy(reinterpret_cast<void *>(vars + r.value), block + r.value, r.size);
+                    }
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         void __fastcall AnimUpdate(uintptr_t self) {
             uintptr_t agent = 0;
             float where[3] {};
@@ -554,7 +647,12 @@ namespace AvatarMP::Game {
                         static_cast<int>(before[9]), *reinterpret_cast<float *>(&before[16]), gLocalKnown ? "yes" : "no local values yet");
                 }
                 if (vars && gLocalKnown.load(std::memory_order_acquire)) {
-                    CopyVars(vars, gLocalValues, false);
+                    if (gRecordsKnown.load(std::memory_order_acquire)) {
+                        CopyBlock(vars, gLocalBlock, false);
+                    }
+                    else {
+                        CopyVars(vars, gLocalValues, false);
+                    }
                     CopyStance(agent, &gLocalStance, false);
                 }
             }
@@ -573,7 +671,17 @@ namespace AvatarMP::Game {
                 if (const uintptr_t vars = PlayerVars(self); vars && CopyVars(vars, gLocalValues, true)) {
                     CopyStance(agent, &gLocalStance, true);
                     gLocalKnown.store(true, std::memory_order_release);
-                    DumpVars(vars);
+                    if (!gRecordsKnown.load(std::memory_order_relaxed)) {
+                        static bool searched = false;
+                        if (!searched) {
+                            searched = true;
+                            FindRecords(vars);
+                            gRecordsKnown.store(gRecordCount > 0, std::memory_order_release);
+                        }
+                    }
+                    if (gRecordsKnown.load(std::memory_order_relaxed)) {
+                        CopyBlock(vars, gLocalBlock, true);
+                    }
                 }
                 if (ReadPose(agent, gLocalPose)) {
                     gLocalPoseKnown.store(true, std::memory_order_release);
