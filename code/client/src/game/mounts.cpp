@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -310,6 +311,33 @@ namespace AvatarMP::Game {
             }
         }
     } // namespace
+
+    namespace {
+        std::atomic<int> gSummon {-1};
+    }
+
+    void RequestSummon(int type) {
+        gSummon = type;
+    }
+
+    void SummonPending(uintptr_t localAgent) {
+        const int type = gSummon.exchange(-1);
+        if (type < 0 || !gUsable || !localAgent) {
+            return;
+        }
+        Mount state {};
+        state.type = static_cast<uint8_t>(type);
+        float euler[3] {};
+        if (!ReadPose(localAgent, state.position, euler)) {
+            return;
+        }
+        state.euler[0] = euler[0];
+        state.position[0] += 3.0f * std::sin(euler[0]);
+        state.position[2] += 3.0f * std::cos(euler[0]);
+        const uintptr_t mount = SpawnFor(localAgent, state);
+        const bool linked     = mount && Link(localAgent, mount);
+        Core::Trace("mount: summoned our %s: mount %p, mounted %s", type == 0 ? "ikran" : "direhorse", reinterpret_cast<void *>(mount), linked ? "yes" : "NO");
+    }
 
     bool InitMounts() {
         gBase            = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));

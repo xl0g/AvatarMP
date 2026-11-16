@@ -38,4 +38,9 @@ namespace AvatarMP::Game {
         Mount mount;
     };
     void ProcessMounts(const std::vector<RiderInfo> &riders);
+
+    // Our own mount, on request from the overlay (type 0 ikran, 1 direhorse): spawned beside our
+    // character on the next server tick and mounted at once. Server thread: SummonPending.
+    void RequestSummon(int type);
+    void SummonPending(uintptr_t localAgent);
 } // namespace AvatarMP::Game

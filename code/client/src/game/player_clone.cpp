@@ -988,6 +988,7 @@ namespace AvatarMP::Game {
             const ULONGLONG at = GetTickCount64();
             if (agent && state == 11) {
                 SetShooter(agent);
+                SummonPending(agent);
                 Shared::Entities::PlayerWeapon weapon;
                 if (ReadWeapon(agent, weapon)) {
                     std::lock_guard lock(gLookMutex);

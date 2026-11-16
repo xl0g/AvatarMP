@@ -616,6 +616,15 @@ namespace AvatarMP::Core {
         // Remote players as the game's own player character (docs/re/remote_player.md), or as
         // NPCs (the "Remote NPC" config).
         ImGui::Checkbox("Players as player characters", &_nativePlayers);
+        // Our mount, spawned beside us and mounted at once.
+        if (ImGui::Button("Ikran")) {
+            Game::RequestSummon(0);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Direhorse")) {
+            Game::RequestSummon(1);
+        }
+        ImGui::SameLine();
         if (ImGui::Button("Appearance...")) {
             _lookEditorVisible = true;
             _lookEditorFilled  = false;
