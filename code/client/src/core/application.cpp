@@ -4,6 +4,7 @@
 #include "trace.h"
 
 #include "game/player_clone.h"
+#include "game/session_guard.h"
 #include "shared/rpc/animation_state.h"
 #include "game/camera.h"
 #include "game/local_player.h"
@@ -54,6 +55,7 @@ namespace AvatarMP::Core {
         Game::InitCamera();
         Game::InitPuppetAnimation();
         Game::InitNativePlayers();
+        Game::InitSessionGuard();
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
             net->RegisterRPC<Shared::RPC::AnimationState>([](const Shared::RPC::AnimationState &payload, MafiaNet::Packet *) {
                 if (payload.playerId && !payload.data.empty()) {
@@ -529,6 +531,8 @@ namespace AvatarMP::Core {
     void Application::PreShutdown() {}
 
     void Application::OnConnectionFinalized(float serverTickRate) {
+        // A multiplayer session never reaches the player's save.
+        Game::BlockSaving();
         _status               = "Connected.";
         _connectWindowVisible = false;
         GetChatBox().AddMessage("", fmt::format("Connected to {}:{}", _host, _port));

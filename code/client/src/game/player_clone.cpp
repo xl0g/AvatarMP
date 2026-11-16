@@ -24,6 +24,8 @@
 namespace AvatarMP::Game {
     namespace {
         uintptr_t gBase = 0;
+        using AddCharacterCopy_t       = void(__fastcall *)(uintptr_t, uintptr_t);
+        AddCharacterCopy_t gAddCharacterCopy = nullptr;
 
         // ---------------------------------------------------------------------------------------
         // Server side: making player agents (docs/re/remote_player.md sections 1 and 5)
@@ -97,6 +99,11 @@ namespace AvatarMP::Game {
             gFn.saveCopy           = reinterpret_cast<SaveCopy_t>(gBase + 0x8AADB0);
             gFn.saveDtor           = reinterpret_cast<SaveDtor_t>(gBase + 0x3107CB0);
             gFn.registerConnection = reinterpret_cast<RegisterConnection_t>(gBase + 0xE163E0);
+            {
+                const uintptr_t found = FindPattern("40 55 56 48 83 EC 28 48 8B EA 48 8B F1 E8 ? ?");
+                gAddCharacterCopy     = found == gBase + 0x103B6D0 ? reinterpret_cast<AddCharacterCopy_t>(found) : nullptr;
+                Core::Trace("native: AddCharacterCopy at %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0x103B6D0));
+            }
             gUsable                = ok;
             return ok;
         }
@@ -189,15 +196,50 @@ namespace AvatarMP::Game {
             }
         }
 
-        bool LinkToReal(uintptr_t client, uintptr_t real) {
+        // The object at client+0x08 is the client's persistence component (docs/re/session_isolation.md):
+        // its own state machine loads the save into its character data (+0x210) and stores it every
+        // minute. Ours must never run it: state 0xC does nothing.
+        constexpr int kPersistenceIdle = 0xC;
+
+        bool StopPersistence(uintptr_t client) {
+            __try {
+                const uintptr_t persistence = *reinterpret_cast<const uintptr_t *>(client + kClientConnection);
+                if (!persistence) {
+                    return false;
+                }
+                *reinterpret_cast<int *>(persistence) = kPersistenceIdle;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Its own character data: the fresh one its constructor made, given a deep copy of the real
+        // player's current character (same gpid), so nothing the game does to the character reaches
+        // the real player's data. *shared tells whether it fell back to sharing the real one.
+        bool LinkToReal(uintptr_t client, uintptr_t real, bool *shared) {
             __try {
                 const uintptr_t connection     = *reinterpret_cast<const uintptr_t *>(client + kClientConnection);
                 const uintptr_t realConnection = *reinterpret_cast<const uintptr_t *>(real + kClientConnection);
                 if (!connection || !realConnection) {
                     return false;
                 }
-                // The real player's login and character data, shared for reading.
-                *reinterpret_cast<uintptr_t *>(connection + kConnectionLogin) = *reinterpret_cast<const uintptr_t *>(realConnection + kConnectionLogin);
+                const uintptr_t realLogin = *reinterpret_cast<const uintptr_t *>(realConnection + kConnectionLogin);
+                const uintptr_t ownLogin  = *reinterpret_cast<const uintptr_t *>(connection + kConnectionLogin);
+                const uintptr_t realChar  = realLogin ? *reinterpret_cast<const uintptr_t *>(realLogin + 0x3E0) : 0;
+                *shared                   = true;
+                if (gAddCharacterCopy && ownLogin && realChar) {
+                    std::memcpy(reinterpret_cast<void *>(ownLogin + 0x3F8), reinterpret_cast<const void *>(realLogin + 0x3F8), 16); // gpid first
+                    *reinterpret_cast<uintptr_t *>(ownLogin + 0x408) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x408);
+                    *reinterpret_cast<uintptr_t *>(ownLogin + 0x410) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x410);
+                    gAddCharacterCopy(ownLogin, realChar);
+                    const uintptr_t ownChar = *reinterpret_cast<const uintptr_t *>(ownLogin + 0x3E0);
+                    *shared                 = !ownChar || ownChar == realChar;
+                }
+                if (*shared) {
+                    *reinterpret_cast<uintptr_t *>(connection + kConnectionLogin) = realLogin;
+                }
                 *reinterpret_cast<uint8_t *>(client + 0x49)                 = *reinterpret_cast<const uint8_t *>(real + 0x49);
                 *reinterpret_cast<int *>(client + 0x650)                    = *reinterpret_cast<const int *>(real + 0x650);
                 *reinterpret_cast<int *>(client + 0x654)                    = *reinterpret_cast<const int *>(real + 0x654);
@@ -299,7 +341,10 @@ namespace AvatarMP::Game {
             uintptr_t client = 0;
             const bool built = BuildClient(gCreateInfo, &client);
             DestroySaveCopy(gCreateInfo);
-            if (!built || !client || !LinkToReal(client, real) || !RegisterConnection(rogueServer, client)) {
+            // Before anything else: its persistence must never load or store the save.
+            const bool stopped = built && client && StopPersistence(client);
+            bool shared        = true;
+            if (!stopped || !LinkToReal(client, real, &shared) || !RegisterConnection(rogueServer, client)) {
                 Core::Trace("native: client %p: building or linking it FAILED", reinterpret_cast<void *>(client));
                 *broken = true;
                 return 0;
@@ -319,7 +364,8 @@ namespace AvatarMP::Game {
                 return 0;
             }
             Teleport(agent, position, heading);
-            Core::Trace("native: character %llu made: client %p, agent %p, world %p", static_cast<unsigned long long>(index), reinterpret_cast<void *>(client), reinterpret_cast<void *>(agent), reinterpret_cast<void *>(world));
+            Core::Trace("native: character %llu made: client %p, agent %p, world %p, character data %s", static_cast<unsigned long long>(index), reinterpret_cast<void *>(client), reinterpret_cast<void *>(agent),
+                reinterpret_cast<void *>(world), shared ? "SHARED with the real player" : "its own copy");
             return agent;
         }
 
