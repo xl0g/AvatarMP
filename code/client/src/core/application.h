@@ -84,6 +84,7 @@ namespace AvatarMP::Core {
         bool _exactPlacement       = true;
         bool _driveAnimation       = true;
         bool _nativePlayers        = true;
+        bool _nativeFeatures       = false;
         // The local player's animation variables to the server, 20 times a second (all of them
         // twice a second, the rest only what changed).
         void SendAnimation();

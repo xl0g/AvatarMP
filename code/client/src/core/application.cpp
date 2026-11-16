@@ -493,6 +493,9 @@ namespace AvatarMP::Core {
         // Remote players as the game's own player character (docs/re/remote_player.md), or as
         // NPCs (the "Remote NPC" config).
         ImGui::Checkbox("Players as player characters", &_nativePlayers);
+        if (ImGui::Checkbox("Their hair and tattoos (test, back up the save)", &_nativeFeatures)) {
+            Game::SetNativeFeatures(_nativeFeatures);
+        }
 
         if (offline) {
             if (ImGui::Button("Connect")) {

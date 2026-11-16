@@ -36,6 +36,9 @@ namespace AvatarMP::Game {
     // thread every few seconds (false until known), and the remote players' to give their
     // characters.
     bool GetLocalLook(Shared::Entities::PlayerLook &look);
+    // Hair, tattoos and other features are equipped in the characters' own inventories, which
+    // might reach the real save (docs/re/remote_appearance.md section 10): off until tested.
+    void SetNativeFeatures(bool enabled);
     void SetNativeLooks(std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks);
 
     // A remote player's animation variables, applied to their character a little later, in step

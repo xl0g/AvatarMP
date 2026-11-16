@@ -336,6 +336,15 @@ namespace AvatarMP::Game {
         GetFacialValue_t gGetFacialValue = nullptr;
         ProfileFacialWrite_t ProfileFacialWrite_original = nullptr;
         bool gLooksResolved = false;
+        // Gear and features (docs/re/remote_appearance.md sections 9-12).
+        using MarkDirty_t     = void(__fastcall *)(uintptr_t);
+        using FindOrCreate_t  = uintptr_t(__fastcall *)(uintptr_t, const int *);
+        using IsEquipped_t    = uint8_t(__fastcall *)(uintptr_t, uintptr_t);
+        using Equip_t         = void(__fastcall *)(uintptr_t, uintptr_t, uint8_t);
+        MarkDirty_t gMarkDirty       = nullptr;
+        FindOrCreate_t gFindOrCreate = nullptr;
+        IsEquipped_t gIsEquipped     = nullptr;
+        std::atomic_bool gFeaturesEnabled {false};
         // SetFacialValue ends by writing the value into the real player's profile (shared with our
         // characters): that write is skipped while we set a character's face.
         thread_local bool tSuppressProfileWrites = false;
@@ -367,14 +376,38 @@ namespace AvatarMP::Game {
             if (profile && MH_CreateHook(reinterpret_cast<void *>(profile), reinterpret_cast<LPVOID>(&ProfileFacialWrite), reinterpret_cast<void **>(&ProfileFacialWrite_original)) == MH_OK) {
                 MH_EnableHook(reinterpret_cast<void *>(profile));
             }
+            gMarkDirty    = reinterpret_cast<MarkDirty_t>(check("MarkDirty", "48 8B 01 C6 41 08 01 48 85 C0 74 13", 0x90A9B0));
+            gFindOrCreate = reinterpret_cast<FindOrCreate_t>(check("map find-or-create",
+                "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B F1 48 8B FA 48 83 C1 10 E8 ? ? ? ? 48 85 C0 74 13 48 8B 00 48 8B 5C 24 38 48 8B 74 24 40 48 83 C4 20 5F C3 48 8B 05 ? ? ? ? B2 01 48 89 6C 24 30 0F B7 88 D4 00 00 00 E8 ? ? ? ? 48 8B E8 ? ? ? ? AC",
+                0xC66CA0));
+            gIsEquipped = reinterpret_cast<IsEquipped_t>(check("is-equipped", "48 8B 42 08 44 8B 80 30 01 00 00 4E", 0x28F68F0));
             const bool ok = gSetIsMale && gSetFacialValue && gGetFacialValue && ProfileFacialWrite_original;
-            Core::Trace("native: looks %s", ok ? "usable" : "NOT usable");
+            Core::Trace("native: looks %s, gear %s, features %s", ok ? "usable" : "NOT usable", gMarkDirty && gFindOrCreate ? "usable" : "NOT usable", gIsEquipped ? "usable" : "NOT usable");
             return ok;
         }
 
         uintptr_t Customization(uintptr_t agent) {
             uintptr_t s = 0;
             return ReadPointer(agent + 0x1F8, &s) ? s : 0;
+        }
+
+        // The item type of what is equipped in an equipment slot of an inventory, or 0.
+        uintptr_t EquippedType(uintptr_t inv, int slot) {
+            const uintptr_t element = *reinterpret_cast<const uintptr_t *>(inv + 0xA8 + slot * 8);
+            const uintptr_t entry   = element ? *reinterpret_cast<const uintptr_t *>(element + 0x28) : 0;
+            return entry ? *reinterpret_cast<const uintptr_t *>(entry + 0x08) : 0;
+        }
+
+        // The override entry of a visual slot in the overrides block, or 0.
+        uintptr_t FindOverride(uintptr_t overrides, uint32_t key) {
+            const uintptr_t slots = *reinterpret_cast<const uintptr_t *>(overrides + 0x30);
+            const uint32_t count  = *reinterpret_cast<const uint32_t *>(overrides + 0x38);
+            for (uint32_t i = 0; slots && i < count && i < 256; ++i) {
+                if (*reinterpret_cast<const uint32_t *>(slots + i * 0x10) == key) {
+                    return *reinterpret_cast<const uintptr_t *>(slots + i * 0x10 + 8);
+                }
+            }
+            return 0;
         }
 
         bool ReadLook(uintptr_t agent, Look_t *look) {
@@ -387,6 +420,31 @@ namespace AvatarMP::Game {
                 look->isMale = *reinterpret_cast<const uint8_t *>(g + 0x60);
                 for (int t = 0; t < 18; ++t) {
                     look->facial[t] = gGetFacialValue(s, &t);
+                }
+                // Gear as worn: per equipped gear slot, its override if one is set, else the item.
+                const uintptr_t inv       = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                const uintptr_t overrides = *reinterpret_cast<const uintptr_t *>(s + 0x60);
+                look->gearCount           = 0;
+                for (int slot = 0; inv && slot < 0x10 && look->gearCount < Look_t::kMaxGear; ++slot) {
+                    const uintptr_t type = EquippedType(inv, slot);
+                    if (!type) {
+                        continue;
+                    }
+                    auto &piece = look->gear[look->gearCount++];
+                    piece.key   = *reinterpret_cast<const uint32_t *>(type + 0x134);
+                    std::memcpy(piece.guid, reinterpret_cast<const void *>(type + 0xC8), 16);
+                    const uintptr_t entry = overrides ? FindOverride(overrides, piece.key) : 0;
+                    static const uint8_t zero[16] {};
+                    if (entry && std::memcmp(reinterpret_cast<const void *>(entry + 0x30), zero, 16) != 0) {
+                        std::memcpy(piece.guid, reinterpret_cast<const void *>(entry + 0x30), 16);
+                    }
+                }
+                // Features: hair, tattoos... in slots 0x10..0x1F.
+                for (int i = 0; inv && i < 16; ++i) {
+                    const uintptr_t type = EquippedType(inv, 0x10 + i);
+                    if (type) {
+                        std::memcpy(look->features[i], reinterpret_cast<const void *>(type + 0xC8), 16);
+                    }
                 }
                 look->known = 1;
                 return true;
@@ -410,6 +468,84 @@ namespace AvatarMP::Game {
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
+            }
+        }
+
+        // Gear: an override per visual slot on the character's own customization component
+        // (no inventory, no profile); the client re-dresses what it wears there.
+        int WriteGear(uintptr_t agent, const Look_t *look) {
+            __try {
+                const uintptr_t s         = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                const uintptr_t overrides = s ? *reinterpret_cast<const uintptr_t *>(s + 0x60) : 0;
+                if (!overrides || !gFindOrCreate || !gMarkDirty) {
+                    return -1;
+                }
+                int written = 0;
+                for (uint8_t i = 0; i < look->gearCount && i < Look_t::kMaxGear; ++i) {
+                    const auto &piece   = look->gear[i];
+                    const int key       = static_cast<int>(piece.key);
+                    const uintptr_t entry = gFindOrCreate(overrides + 0x20, &key);
+                    if (!entry || std::memcmp(reinterpret_cast<const void *>(entry + 0x30), piece.guid, 16) == 0) {
+                        continue;
+                    }
+                    std::memcpy(reinterpret_cast<void *>(entry + 0x30), piece.guid, 16);
+                    *reinterpret_cast<uint8_t *>(entry + 0x28) = 1;
+                    if (const uintptr_t parent = *reinterpret_cast<const uintptr_t *>(entry + 0x20)) {
+                        gMarkDirty(parent);
+                    }
+                    ++written;
+                }
+                return written;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
+            }
+        }
+
+        // Features: equip, in the character's own inventory, the feature item of each slot
+        // (only those the local player owns: the inventory is a copy of theirs). With test set, the
+        // next other item of the slot instead, to see a change with one game.
+        int WriteFeatures(uintptr_t agent, const Look_t *look) {
+            __try {
+                const uintptr_t inv   = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                const uintptr_t pouch = inv ? *reinterpret_cast<const uintptr_t *>(inv + 0x28 + 9 * 8) : 0;
+                if (!pouch || !gIsEquipped) {
+                    return -1;
+                }
+                const uintptr_t elements = *reinterpret_cast<const uintptr_t *>(pouch + 0x08);
+                const uint32_t count     = *reinterpret_cast<const uint32_t *>(pouch + 0x10);
+                static const uint8_t zero[16] {};
+                int equipped = 0;
+                for (int i = 0; i < 16; ++i) {
+                    if (std::memcmp(look->features[i], zero, 16) == 0) {
+                        continue;
+                    }
+                    const uint32_t slot = 0x10 + i;
+                    uintptr_t chosen    = 0;
+                    for (uint32_t e = 0; elements && e < count && e < 4096; ++e) {
+                        const uintptr_t element = *reinterpret_cast<const uintptr_t *>(elements + e * 8);
+                        const uintptr_t entry   = element ? *reinterpret_cast<const uintptr_t *>(element + 0x28) : 0;
+                        const uintptr_t type    = entry ? *reinterpret_cast<const uintptr_t *>(entry + 0x08) : 0;
+                        if (!type || *reinterpret_cast<const uint32_t *>(type + 0x130) != slot) {
+                            continue;
+                        }
+                        const bool same = std::memcmp(reinterpret_cast<const void *>(type + 0xC8), look->features[i], 16) == 0;
+                        if (look->test ? !same : same) {
+                            chosen = entry;
+                            break;
+                        }
+                    }
+                    if (!chosen || gIsEquipped(inv, chosen)) {
+                        continue;
+                    }
+                    const auto equip = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x58 / sizeof(void *)]);
+                    equip(inv, chosen, 1);
+                    ++equipped;
+                }
+                return equipped;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
             }
         }
 
@@ -882,7 +1018,19 @@ namespace AvatarMP::Game {
             if (agent && ResolveLooks() && ReadLook(agent, &look)) {
                 std::lock_guard lock(gLookMutex);
                 if (!(gLocalLook == look)) {
-                    Core::Trace("native: our look: %s, face %.2f %.2f %.2f ...", look.isMale ? "male" : "female", look.facial[0], look.facial[1], look.facial[2]);
+                    Core::Trace("native: our look: %s, face %.2f %.2f %.2f ..., %u gear pieces", look.isMale ? "male" : "female", look.facial[0], look.facial[1], look.facial[2], look.gearCount);
+                    for (uint8_t i = 0; i < look.gearCount; ++i) {
+                        uint64_t g[2];
+                        std::memcpy(g, look.gear[i].guid, 16);
+                        Core::Trace("native:   gear key %u: %016llX%016llX", look.gear[i].key, static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]));
+                    }
+                    for (int i = 0; i < 16; ++i) {
+                        uint64_t g[2];
+                        std::memcpy(g, look.features[i], 16);
+                        if (g[0] || g[1]) {
+                            Core::Trace("native:   feature slot 0x%X: %016llX%016llX", 0x10 + i, static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]));
+                        }
+                    }
                 }
                 gLocalLook = look;
             }
@@ -953,9 +1101,11 @@ namespace AvatarMP::Game {
                     tSuppressProfileWrites = true;
                     const bool ok          = WriteLook(it->agent, &wanted);
                     tSuppressProfileWrites = false;
+                    const int gear         = WriteGear(it->agent, &wanted);
+                    const int features     = gFeaturesEnabled.load() ? WriteFeatures(it->agent, &wanted) : -2;
                     it->look               = wanted;
-                    Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
-                        ok ? "done" : "CRASHED (caught)");
+                    Core::Trace("native: character %llu given player %llu's look (%s): body %s, %d gear overrides written of %u, features %d", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId),
+                        wanted.isMale ? "male" : "female", ok ? "done" : "CRASHED (caught)", gear, wanted.gearCount, features);
                 }
             }
             // The server's copy follows too (5 times a second), so the game knows where it is.
@@ -995,6 +1145,10 @@ namespace AvatarMP::Game {
         gSentStance = gLocalStance;
         gSentAny    = true;
         return out;
+    }
+
+    void SetNativeFeatures(bool enabled) {
+        gFeaturesEnabled = enabled;
     }
 
     bool GetLocalLook(Shared::Entities::PlayerLook &look) {

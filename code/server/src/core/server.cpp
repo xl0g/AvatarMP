@@ -170,7 +170,19 @@ namespace AvatarMP {
         bot->charged   = pose.charged;
         bot->jumps     = pose.jumps;
         bot->look      = anchor->look;
-        if (_botLook >= 0 && bot->look.known) {
+        if (_botLook == 2 && bot->look.known && bot->look.gearCount > 1) {
+            // Test: each gear slot shows the next slot's item, and other features.
+            auto &gear       = bot->look.gear;
+            const auto count = bot->look.gearCount;
+            uint8_t first[16];
+            std::memcpy(first, gear[0].guid, 16);
+            for (uint8_t i = 0; i + 1 < count; ++i) {
+                std::memcpy(gear[i].guid, gear[i + 1].guid, 16);
+            }
+            std::memcpy(gear[count - 1].guid, first, 16);
+            bot->look.test = 1;
+        }
+        else if (_botLook >= 0 && _botLook <= 1 && bot->look.known) {
             bot->look.isMale = static_cast<uint8_t>(_botLook);
             std::copy(std::begin(_botFace), std::end(_botFace), std::begin(bot->look.facial));
         }
@@ -269,14 +281,14 @@ namespace AvatarMP {
         else if (what == "look") {
             // Test: the bot looks like you, or the other gender with a random face.
             const std::string how = args.size() > 1 ? args[1] : "";
-            _botLook              = how == "male" ? 1 : (how == "female" ? 0 : -1);
+            _botLook              = how == "male" ? 1 : (how == "female" ? 0 : (how == "shuffle" ? 2 : -1));
             for (auto &value : _botFace) {
                 value = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
             }
-            Say(_botLook < 0 ? "The bot looks like you." : fmt::format("The bot is {} with a random face.", how));
+            Say(_botLook < 0 ? "The bot looks like you." : (_botLook == 2 ? "The bot wears your gear in other slots, with other hair and tattoos." : fmt::format("The bot is {} with a random face.", how)));
         }
         else {
-            Say("/bot follow | record | stop | play | off | look [male|female]");
+            Say("/bot follow | record | stop | play | off | look [male|female|shuffle]");
         }
     }
 

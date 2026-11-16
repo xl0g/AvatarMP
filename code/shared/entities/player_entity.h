@@ -13,12 +13,23 @@ namespace AvatarMP::Shared::Entities {
     // A connected player's avatar. The server creates one per connection and makes it the
     // connection's viewer; its transform is the player's character once the client drives it.
     // How a player's character looks, as their own game has it (docs/re/remote_appearance.md):
-    // gender and the 18 face sliders. Gear, hair and the other features are not covered yet.
+    // gender, the 18 face sliders, the gear as worn (one visual per gear slot) and the
+    // customization features (hair, tattoos...: equipment slots 0x10..0x1F).
+    struct PlayerGearPiece {
+        uint32_t key = 0; // the visual slot, itemType+0x134
+        uint8_t guid[16] {}; // the item type worn there
+        bool operator==(const PlayerGearPiece &) const = default;
+    };
+
     struct PlayerLook {
+        static constexpr size_t kMaxGear = 16;
         uint8_t known  = 0;
         uint8_t isMale = 0;
-        uint8_t reserved[2] {};
+        uint8_t gearCount = 0;
+        uint8_t test      = 0; // server test (/bot look shuffle): show other features of the same slots
         float facial[18] {};
+        PlayerGearPiece gear[kMaxGear] {};
+        uint8_t features[16][16] {}; // item type GUID per slot 0x10 + i, zero for none
 
         bool operator==(const PlayerLook &) const = default;
     };

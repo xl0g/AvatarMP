@@ -149,7 +149,7 @@ SetIsMale(S, look.isMale);                                // 0x140D71D30
 uintptr_t g = *(uintptr_t*)(S + 0x58);
 if (*(int*)(g + 0x48) != look.pronoun) {
     *(int*)(g + 0x48) = look.pronoun; *(u8*)(g + 0x40) = 1;
-    if (*(void**)(g + 0x38)) NotifyChanged();             // 0x14090A9B0 — as the game does; check its args in game
+    if (void* par = *(void**)(g + 0x38)) MarkDirty(par);  // 0x14090A9B0(parent), see §9
 }
 *(int*)(cloneAgent + 0x208) = look.pronoun;
 // 3. Facial sliders: the server setter, with its profile write suppressed (see below)
@@ -229,7 +229,171 @@ request metas `0x1499A0D30` (facial), `0x1499A2310` (override), `0x1499A1028` (o
    suppression hook on `0x1410E1410`. Back up the save before every test.
 2. `CreatePlayerAgent` itself writes `P.myIsCustomized = 1` and may call `0x141145250` on the shared
    profile (gear-override init) — already the case today; harmless for a customized character.
-3. Signature/semantics of `NotifyChanged` `0x14090A9B0` (called with no visible args after a dirty
-   flag is set) were not checked; prefer the game setters where they exist.
+3. (Resolved, §9) `0x14090A9B0` takes the field's parent pointer (`value-0x10`) and marks the chain dirty.
 4. Gear and customization features are inventory items; that part is open (§5).
 5. Replication timing of state set right after creation is inferred.
+
+---
+
+# Part 2 — gear, hair/tattoos (customization features), visual overrides
+
+(Second pass, static only. Part 1 recipe — gender + facial — is confirmed working in game.)
+
+## 9. Replicated-value helper (verified)
+
+`0x14090A9B0(parent)` = `MarkDirty`: `parent+8 = 1`, then walks `parent = *parent` setting `+8 = 1` up the
+chain (`48 8B 01 C6 41 08 01 48 85 C0 74 13`) **[code]**. Every replicated field is
+`{ +0 parent*, +8 u8 dirty, +0x10 value }` laid out as `value-0x10 / value-8 / value`, so the game's
+setter is exactly:
+
+```cpp
+template<class T> void SetRep(uint8_t* blk, size_t valOff, T v) {
+    if (*(T*)(blk + valOff) == v) return;
+    *(T*)(blk + valOff) = v;
+    *(uint8_t*)(blk + valOff - 8) = 1;
+    if (void* p = *(void**)(blk + valOff - 0x10)) MarkDirty(p);   // 0x14090A9B0
+}
+```
+
+Keyed maps inside a state block (`blk+0x20` = map header): find-or-create entry
+`0x140C66CA0(blk+0x20, int* key)` (int keys, entry type meta `0x1499A19E8`) and
+`0x140C66DB0(blk+0x20, u64[2]* key)` (16-byte keys, meta `0x1499A21B0`). Both create the entry
+(`0x142A48BA0`/`0x142A6EA20`/`0x140B44070`), insert it, append the key to the block's "changed"
+key lists (`blk+0x40`, `blk+0x50`), drop it from the "removed" list (`blk+0x60`), and mark the map
+dirty — **no profile/login write** **[code]**. Map storage for enumeration (sender side): entries at
+`*(blk+0x30)`, count `*(u32*)(blk+0x38)`; int-key maps have 0x10-byte slots `{u32 key; void* entry}`,
+16-byte-key maps 0x18-byte slots `{u64 key[2]; void* entry}` **[code, from the client callbacks
+`0x143799CB0` / `0x143797A30` and `0x140D0A970`]**.
+
+## 10. Q1 — is the clone's server inventory backed by `L`? (mostly verified)
+
+- `*(agent+0x210)` is **an object embedded in the agent's own player component**: player component
+  ctor `0x140C59DF0` → base `0x140C55570(pc, agent, 0)` → `0x140A27CD0(pc+0xE48, agent)` and
+  `agent+0x210 = pc+0xE48` **[code]**. Class: server inventory, vtable `0x14590B070`, shared base ctor
+  `0x142854E30`. It is **per agent**, not a view of `L.myInventory`; its item lists are filled from the
+  login data at creation (loadout in `CreateClientAgent` / save load) **[the fill itself: inferred,
+  not traced]**.
+- Layout used below **[code]**: pouch lists `inv+0x28 + pouch*8` (pouch 9 = customization-feature
+  pouch, as used by `0x141D59D70`), each pouch `{+0x08 elem**, +0x10 u32 count}`, element → `+0x28`
+  item entry, entry `+0x08` = item type; equipped item per equipment slot `inv+0xA8 + slot*8`
+  (`slot = *(u32*)(itemType+0x130)`); `inv+0x218` = equip listener array (0x50-byte entries, callback
+  at `+0x40`, ctx `+0x48`).
+- Equip = inventory vtable slot 11 (`+0x58`) `0x140AD7E80(inv, entry, u8)` →
+  1. `0x1428AB9C0(inv, entry)` (shared): unequips the previous item (inv vfunc `+0x60`), sets
+     `inv+0xA8[slot]`, pouch vfunc `+0x48`, agent vfunc `+0x368(agent,0)`, `0x142966D50`,
+     `agent+0x278` component vfunc `+0x60` for kind-2 agents (mount/banshee items);
+  2. `0x140B8DF50(inv, entry, 1, u8)`: replication message `0x1499A2248` to the owner's connection
+     (the clone's fake connection drops it), `0x14098C3D0` on `agent->vfunc+0x108`, then **every
+     listener in `inv+0x218`**;
+  3. `0x140A89EF0`: equipment stat effects on `*(agent+0xBB0)`.
+  None of the code of these three functions touches `conn+0x210`, `L`, `C`, `P` or `client+0x3C0`
+  **[code]**. **Not verified:** the listeners in `inv+0x218` (who registers them is unknown), the
+  vfuncs called in step 1, and the save system's own sync (closing state `0x14092AE20` →
+  `0x140BF38D0` writes agent progress into `L` — never run it on the clone). So "equip on the clone
+  writes nothing reachable from L" is **likely but not proven**.
+
+## 11. Q2 — hair, tattoos, other customization features
+
+- They are **inventory items** (item kind `CustomizationFeature`) in pouch 9, equipped in equipment
+  slots **0x10..0x1F** of `*(agent+0x210)`. No `S` state block holds them; the only `S` code that
+  touches them is `RandomizeFeature` (`0x140CBCEF0(S, int* slot, u8)` → `0x141D59D70` picks an item
+  of that slot in pouch 9 → inventory `+0x58` equip) and handler `0x140D0A010` **[code]**. The replica
+  draws them from its replicated inventory **[inferred: the inventory replication path was not
+  read]**.
+- Minimal per-slot data: the **item-type GUID** (16 bytes, `itemType+0xC8`), keyed by slot
+  (0x10..0x1F). `itemType+0xC8` is the id the game itself sends in override requests and resolves with
+  the item DB `0x1423C0630(*(realm+0x218), guid*)` **[code]**.
+- Sender (own game, server thread): `inv = *(A+0x210)`; for `slot` in 0x10..0x1F:
+  `h = *(void**)(inv+0xA8+slot*8)`; if `h`: `e = *(void**)(h+0x28)`, `type = *(void**)(e+0x08)`,
+  GUID = `*(u64[2]*)(type+0xC8)` **[inferred from `0x14377F840` / `0x1428AB9C0` field use]**.
+- Clone write (no `S` setter exists, and no profile write on the path below **[code]**): in the
+  clone's inventory, find the pouch-9 element whose `*(*(elem+0x28)+0x08)+0xC8` equals the GUID;
+  `entry = *(elem+0x28)`; if not already equipped (`0x1428F68F0(inv, entry)` returns 0 → not
+  equipped) call `(*(fn**)(*(void**)inv + 0x58))(inv, entry, 1)`. The clone's inventory is a copy of
+  the **local** player's, so this works only for feature items the local player owns; default
+  features are likely all granted (`myHasDefaultCustomizationItems`) **[inferred]**. If the item is
+  missing, skip it (creating items was not researched).
+- Do **not** use handler `0x140D0A010` on the clone (after equipping it calls `0x14103E670` on the
+  real `P`); `0x140CBCEF0` has no profile write but picks a random item.
+
+## 12. Q3 — gear as worn, visual only
+
+Two `S` blocks change how gear *looks* without touching inventories **[code]**:
+
+| block | key | entry fields | server request handler (writes P!) | client callback |
+|---|---|---|---|---|
+| `*(S+0x60)` meta `0x1499A2118` — **gear overrides** (`P.myCurrentOverrides`) | int visual slot = `itemType+0x134` of the worn item | `+0x30/+0x38` override item-type GUID | `0x140D0AED0` → profile `0x1411451B0` | `0x143799CB0` |
+| `*(S+0x68)` meta `0x1499A21E0` — **transmog / outfit parts** (`P.myCurrentTransmogData`) | 16-byte part id (`itemType+0xE8`) | `+0x30/+0x38` item-type GUID, `+0x50/+0x58` GUID (material/tint), `+0x70` int | outfit `0x140D0A970`, `0x140D0A7D0`… | `0x143797A30` |
+
+The override callback (`0x143799CB0`) looks up, for each changed key, the item equipped in that
+visual slot of the **replica's inventory** (`0x1428D9D10(inv, &key, &list)`, then
+`*(entry+8)+0x134 == key`) and re-dresses it with the override type; with nothing equipped in that
+slot it does nothing **[code]**. So an override re-skins whatever the clone wears there — the clone
+wears the local player's gear, so all slots the local player has filled can take the remote
+player's look.
+
+**Read (sender, own server agent `A`, `S = *(A+0x1F8)`, `inv = *(A+0x210)`):** for each equipped
+gear item (`inv+0xA8[slot]` non-null, slots below 0x10): `type` as in §11, `key = *(u32*)(type+0x134)`;
+the visual worn there is the override if `*(S+0x60)` has an entry for `key` with a non-zero GUID at
+`+0x30` (enumerate as in §9), else `type+0xC8`. Send `{u32 key, u64 guid[2]}` per slot.
+
+**Write (clone):**
+```cpp
+uint8_t* ov = *(uint8_t**)(cloneS + 0x60);
+for (auto& g : look.gear) {
+    uint8_t* e = (uint8_t*)FindOrCreateIntEntry(ov + 0x20, &g.key);   // 0x140C66CA0
+    // 16-byte value: set both halves, then dirty + MarkDirty once
+    if (memcmp(e + 0x30, g.guid, 16)) {
+        memcpy(e + 0x30, g.guid, 16); e[0x28] = 1;
+        if (void* p = *(void**)(e + 0x20)) MarkDirty(p);              // 0x14090A9B0
+    }
+}
+```
+No profile write on this path (the handler `0x140D0AED0` is bypassed) **[code]**. The handler's own
+validity checks (item must be kind 4 / vanity-unlocked in `S+0xF8`) are skipped too — whether the
+client renders a non-vanity gear type as an override is **not verified**; if it doesn't, fall back
+to equipping the item in the clone's inventory (§11 method, gear slots) when the local player owns
+it.
+
+Outfits (`S+0x80` + per-part entries in `S+0x68` + slots 1..5 of `S+0x60`) need the outfit to be in
+the clone's unlock list `*(S+0xF8)+0x1B0` and the handler writes `P` through `0x141145130`,
+`0x141148060/0x141148160/0x1411480E0/0x1411481E0/0x141148260`. Not recommended; the per-slot
+override above already reproduces an outfit's look if the sender sends the effective visual per slot.
+
+## 13. Profile/login writers to suppress (if any handler is ever called on the clone)
+
+`0x1410E1410` facial, `0x14103E670` gender/pronoun, `0x1411451B0` override, `0x141145440`
+banshee/transmog, `0x141145130` outfit id, `0x141148060`, `0x141148160`, `0x1411480E0`,
+`0x1411481E0`, `0x141148260` outfit part slots, `0x141145250` override reset (called by
+`CreatePlayerAgent`). The recipes in §11–§12 call none of them.
+
+## 14. Patterns (unique in both `afop.exe` and `afop_dump.exe`)
+
+| Function | VA | Pattern |
+|---|---|---|
+| `MarkDirty(parent)` | `0x14090A9B0` | `48 8B 01 C6 41 08 01 48 85 C0 74 13` |
+| map find-or-create, int key | `0x140C66CA0` | `48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B F1 48 8B FA 48 83 C1 10 E8 ? ? ? ? 48 85 C0 74 13 48 8B 00 48 8B 5C 24 38 48 8B 74 24 40 48 83 C4 20 5F C3 48 8B 05 ? ? ? ? B2 01 48 89 6C 24 30 0F B7 88 D4 00 00 00 E8 ? ? ? ? 48 8B E8 ? ? ? ? AC` |
+| map find-or-create, 16-byte key | `0x140C66DB0` | same as above with last byte `B3` |
+| inventory equip (vt slot 11) | `0x140AD7E80` | `48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 41 0F B6 F0 48 8B DA 48 8B F9 E8 ? ? ? ? 84 C0 75 10 48 8B 5C 24 30 48 8B 74 24 38 48 83 C4 20 5F C3 44 0F B6 CE 41 B0` |
+| shared equip core | `0x1428AB9C0` | `40 55 53 56 57 41 54 48 8B EC 48 83` |
+| is-equipped `(inv, entry)` | `0x1428F68F0` | `48 8B 42 08 44 8B 80 30 01 00 00 4E` |
+| find entry in pouch `(inv, int* pouch, itemType)` | `0x1428D5740` | `8B 02 49 8B D0 48 8B 4C C1 28 E9 ? ? ? ? CC 48 89 5C 24 08 48 89 6C` (runs into the next function) |
+| items of a slot `(inv, int* slot, list*)` | `0x1428D9C30` | `48 83 EC 28 48 63 12 4C 8B D1 83 FA` |
+| override request handler (writes P) | `0x140D0AED0` | `48 89 5C 24 20 56 57 41 57 48 83 EC 20 65 48 8B` |
+| profile write: override | `0x1411451B0` | `48 89 5C 24 18 48 89 6C 24 20 56 57 41 56 48 83 EC 20 8B 02` |
+| server inventory ctor | `0x140A27CD0` | `48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 4C 89 64 24 20 55 41 56 41 57 48 8D 6C 24 80 48 81 EC 80 01 00 00 48 8B DA 48 8B F9 E8 ? ? ? ? 48 8D 05 ?` |
+| player component base ctor | `0x140C55570` | `4C 89 44 24 18 48 89 54 24 10 48 89 4C 24 08 53 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 28 48 8B EA 48 8B` |
+| outfit part profile writers | `0x141148060` / `0x141148160` / `0x1411480E0` / `0x1411481E0` / `0x141148260` | `48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 0F B7 81` + `F0` / `F4` / `F8` / `FC` / `00` |
+
+## 15. First safe in-game test
+
+Back up the save. With one clone spawned (local game only, no second player needed):
+1. On the server thread, log for the **local** player's `A`: every `inv+0xA8[slot]` (slot, `type+0x130`,
+   `type+0x134`, GUID `type+0xC8`), and the entries of `*(S+0x60)` and `*(S+0x68)` (§9 enumeration).
+   This checks the layouts read-only.
+2. Then, for the clone only, write one override (§12) on the torso key with the GUID of a *different*
+   gear item from that log (e.g. the legs item's type, or a vanity item seen in `S+0x60`). Expect the
+   clone's torso to change and the local player not to.
+3. Quit without saving / reload the backup and confirm the local player's look is unchanged.
+Only after that try one feature equip on the clone (§11, slot 0x10 hair, picking a different pouch-9
+item) and re-check the local player's hair after reload.
