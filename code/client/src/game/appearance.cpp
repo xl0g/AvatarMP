@@ -9,6 +9,7 @@
 
 #include <MinHook.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -34,6 +35,9 @@ namespace AvatarMP::Game {
         using Equip_t                      = void(__fastcall *)(uintptr_t, uintptr_t, uint8_t);
         using MarkDirty_t                  = void(__fastcall *)(uintptr_t);
         using RemoveItem_t                 = uint8_t(__fastcall *)(uintptr_t, uintptr_t, void *);
+        using AssembledOf_t                = uintptr_t(__fastcall *)(uintptr_t);
+        using PlainItem_t                  = uintptr_t(__fastcall *)(uintptr_t, const void *);
+        using BuildAssembled_t             = uintptr_t(__fastcall *)(uintptr_t, const void *, void *);
         using FindOrCreate_t               = uintptr_t(__fastcall *)(uintptr_t, const int *);
 
         struct Functions {
@@ -50,6 +54,9 @@ namespace AvatarMP::Game {
             IsEquipped_t isEquipped;
             MarkDirty_t markDirty;
             RemoveItem_t removeItem;
+            AssembledOf_t assembledOf;
+            PlainItem_t plainItem;
+            BuildAssembled_t buildAssembled;
             FindOrCreate_t findOrCreate;
         };
         Functions gFn {};
@@ -101,6 +108,10 @@ namespace AvatarMP::Game {
                 0xC66CA0));
             gFn.removeItem = reinterpret_cast<RemoveItem_t>(check("RemoveItem",
                 "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 40 49 8B F0 48 8B DA 4C 8B C2 48 8B F9 48 8D 54 24 68 E8 ? ? ? ? 4C 8B 43 08 48 8D 54 24 58 45 33 C9 C6 44 24 20 00 48 8B", 0xACE640));
+            gFn.assembledOf = reinterpret_cast<AssembledOf_t>(check("assembled type of a base",
+                "48 89 5C 24 08 57 48 83 EC 20 65 48 8B 04 25 58 00 00 00 48 8B F9 8B 15 ? ? ? ? 48 8B 1C D0 B8 EC 0E 00 00 80 3C 18 00 75 05 E8 ? ? ? ? 48 8B 0D ? ? ? ? 4C", 0x28CB020));
+            gFn.plainItem      = reinterpret_cast<PlainItem_t>(check("plain item create", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 48 8B F1 48 8B FA 48 8D 4C", 0x12D35D0));
+            gFn.buildAssembled = reinterpret_cast<BuildAssembled_t>(check("build assembled item", "48 89 5C 24 08 48 89 6C 24 10 56 57 41 56 48 83 EC 40 48 8B E9 ? ? ?", 0x12D5010));
             gBodyUsable          = gFn.setIsMale && gFn.setFacialValue && gFn.getFacialValue && ProfileFacialWrite_original;
             gItemsUsable = gFn.findType && gFn.setNotifications && gFn.makeItemInfo && gFn.createItem && gFn.addCtxInit && gFn.addItem && gFn.findInPouch && gFn.isEquipped;
             Core::Trace("look: body %s, items %s", gBodyUsable ? "usable" : "NOT usable", gItemsUsable ? "usable" : "NOT usable");
@@ -251,6 +262,74 @@ namespace AvatarMP::Game {
                 return -3;
             }
         }
+        // Gear (docs/re/gear_assembly.md section 4): the look of a worn piece is its parts, the base
+        // first. The piece in that slot is taken off and out (the gear pouch keeps one per slot), and
+        // a new one is assembled from the base, as the game builds one, then worn.
+        // Returns 0 worn, -1 unknown or not a base, -2 refused, -3 crashed; *made the new item.
+        int WearGearBase(uintptr_t agent, const uint8_t *guid, uintptr_t *made, uintptr_t *removed) {
+            __try {
+                const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
+                const uintptr_t baseType = gFn.findType(database, guid);
+                const uintptr_t asmType  = baseType ? gFn.assembledOf(baseType) : 0;
+                const uintptr_t inv      = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                if (!asmType || !inv) {
+                    return -1;
+                }
+                gFn.setNotifications(inv, 0);
+                const uint32_t slot = *reinterpret_cast<const uint32_t *>(asmType + 0x130);
+                if (slot >= 0x10) {
+                    return -1;
+                }
+                const int reason = 0x17, source = 6, gearPouch = 13;
+                // 1. the slot freed
+                const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(inv + 0xA8 + slot * 8);
+                uintptr_t old          = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
+                if (!old) {
+                    old = gFn.findInPouch(inv, &gearPouch, asmType);
+                }
+                if (old) {
+                    alignas(16) uint8_t ctx[0x80] {};
+                    gFn.addCtxInit(ctx, &reason);
+                    const auto unequip = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x60 / sizeof(void *)]);
+                    unequip(inv, old, 1);
+                    gFn.removeItem(inv, old, ctx);
+                    *removed = old;
+                }
+                // 2. the base as a part, 3. the assembled item
+                const uintptr_t factory = *reinterpret_cast<const uintptr_t *>(
+                    *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x96A17A0) + 0x90) + 0x48) + 0x30);
+                alignas(16) uint8_t partInfo[0x30] {};
+                gFn.makeItemInfo(partInfo, baseType, &source);
+                const uintptr_t part = gFn.plainItem(factory, partInfo);
+                if (!part) {
+                    return -2;
+                }
+                void *ids[1] {*reinterpret_cast<void *const *>(part + 0x10)};
+                struct {
+                    void **data;
+                    uint32_t count, capacity;
+                } list {ids, 1, 1};
+                alignas(16) uint8_t info[0x30] {};
+                gFn.makeItemInfo(info, asmType, &source);
+                const uintptr_t item = gFn.buildAssembled(factory, info, &list);
+                if (!item) {
+                    return -2;
+                }
+                alignas(16) uint8_t ctx[0x80] {};
+                gFn.addCtxInit(ctx, &reason);
+                if (!gFn.addItem(inv, item, ctx)) {
+                    return -2;
+                }
+                *made            = item;
+                const auto equip = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x58 / sizeof(void *)]);
+                equip(inv, item, 1);
+                return 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -3;
+            }
+        }
+
         // Takes an item we made back out of the inventory, unless it is worn. True if removed.
         bool TakeBack(uintptr_t agent, uintptr_t item) {
             __try {
@@ -387,7 +466,34 @@ namespace AvatarMP::Game {
                     }
                 }
             }
-            if ((feature || key >= 0) && !raw.hidden) {
+            // Gear bases: what a worn piece looks like (Researcher Shirt, Zeswa Rider Cuirass...).
+            const std::string shown = uiName;
+            bool base               = false;
+            if (raw.kind == 6 && named.find("gear_base_") != std::string::npos && !shown.empty() && shown != "INVALID ITEM" && shown.find("PLACEHOLDER") == std::string::npos && shown[0] != '!') {
+                static const struct {
+                    const char *word;
+                    const char *label;
+                    uint32_t slot;
+                } kGear[] = {{"base_head", "Gear: head", 0x201}, {"base_torso", "Gear: torso", 0x203}, {"base_arm", "Gear: arms", 0x200}, {"base_waist", "Gear: waist", 0x207}, {"base_leg", "Gear: legs", 0x202}};
+                for (const auto &candidate : kGear) {
+                    if (named.find(candidate.word) != std::string::npos) {
+                        base = true;
+                        part = candidate.label;
+                        key  = -1;
+                        CatalogItem item {};
+                        std::memcpy(item.guid, raw.guid, 16);
+                        item.name     = name;
+                        item.uiName   = uiName;
+                        item.kind     = raw.kind;
+                        item.slot     = candidate.slot;
+                        item.gearBase = true;
+                        item.group    = part;
+                        items.push_back(std::move(item));
+                        break;
+                    }
+                }
+            }
+            if (!base && (feature || key >= 0) && !raw.hidden) {
                 CatalogItem item {};
                 std::memcpy(item.guid, raw.guid, 16);
                 item.name        = name;
@@ -445,15 +551,22 @@ namespace AvatarMP::Game {
                 }
             }
             int overrideKey = -1;
+            bool gearBase   = false;
             for (const auto &item : catalog) {
                 if (std::memcmp(item.guid, look.items[i], 16) == 0) {
                     overrideKey = item.overrideKey;
+                    gearBase    = item.gearBase;
                     break;
                 }
             }
-            Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : "");
-            uintptr_t created = 0;
-            const int result  = overrideKey >= 0 ? SetOverride(agent, overrideKey, look.items[i]) : Wear(agent, look.items[i], &created);
+            Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : (gearBase ? ", gear base" : ""));
+            uintptr_t created = 0, removedOld = 0;
+            const int result  = overrideKey >= 0 ? SetOverride(agent, overrideKey, look.items[i])
+                                : (gearBase ? WearGearBase(agent, look.items[i], &created, &removedOld) : Wear(agent, look.items[i], &created));
+            if (removedOld) {
+                // Gone from the game: never touched again.
+                dressed.made.erase(std::remove(dressed.made.begin(), dressed.made.end(), removedOld), dressed.made.end());
+            }
             if (created) {
                 dressed.made.push_back(created);
             }
