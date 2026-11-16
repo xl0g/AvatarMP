@@ -31,6 +31,8 @@ namespace AvatarMP::Game {
         using Dismount_t       = void(__fastcall *)(uintptr_t);
         using CancelOrder_t    = void(__fastcall *)(uintptr_t, uint32_t);
         using SetRotation_t    = void(__fastcall *)(uintptr_t, const float *);
+        using SetMountState_t  = void(__fastcall *)(uintptr_t, const uint64_t *, const int *, const int *);
+        SetMountState_t gSetMountState = nullptr;
         SpawnMount_t gSpawnMount   = nullptr;
         MountUp_t gMountUp         = nullptr;
         Dismount_t gDismount       = nullptr;
@@ -288,6 +290,33 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The bare link (docs/re/mounts.md section 2.1): each side's mounting component names the
+        // other, replicated to the clients; nothing else (no stats, no mount events).
+        bool BareLink(uintptr_t rider, uintptr_t mount, int type, bool link) {
+            __try {
+                const uintptr_t riderMc = *reinterpret_cast<const uintptr_t *>(rider + 0x278);
+                const uintptr_t mountMc = *reinterpret_cast<const uintptr_t *>(mount + 0x278);
+                if (!riderMc || !mountMc) {
+                    return false;
+                }
+                uint64_t riderGuid[2] {}, mountGuid[2] {};
+                const uintptr_t riderId = *reinterpret_cast<const uintptr_t *>(rider + 0x28);
+                const uintptr_t mountId = *reinterpret_cast<const uintptr_t *>(mount + 0x28);
+                if (link && riderId && mountId) {
+                    std::memcpy(riderGuid, reinterpret_cast<const void *>(riderId + 0x18), 16);
+                    std::memcpy(mountGuid, reinterpret_cast<const void *>(mountId + 0x18), 16);
+                }
+                const int none = -1, up = 0;
+                const int ridden = link ? type : -1;
+                gSetMountState(riderMc, mountGuid, &ridden, &up);
+                gSetMountState(mountMc, riderGuid, &none, &up);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         bool Unlink(uintptr_t rider) {
             __try {
                 gDismount(*reinterpret_cast<const uintptr_t *>(rider + 0x278));
@@ -357,6 +386,7 @@ namespace AvatarMP::Game {
         gDismount    = reinterpret_cast<Dismount_t>(check("Dismount", "48 89 5C 24 18 48 89 74 24 20 41 56 48 83 EC 30 48 8B", 0xAD50B0));
         gCancelOrder = reinterpret_cast<CancelOrder_t>(check("CancelOrder", "85 D2 74 28 4C 8B 41 20 4D 85", 0x11CE3C0));
         gSetRotation = reinterpret_cast<SetRotation_t>(check("Entity::SetRotation", "E9 ? ? ? ? 7D 4D A7 FD 46", 0x2E023D0));
+        gSetMountState = reinterpret_cast<SetMountState_t>(check("SetMountState", "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8B 02 48 8B", 0xC06DC0));
         gUsable      = gSpawnMount && gMountUp && gDismount && gCancelOrder;
         Core::Trace("mount: %s", gUsable ? "usable" : "NOT usable");
         return gUsable;
@@ -522,6 +552,9 @@ namespace AvatarMP::Game {
                 return r.playerId == rider.playerId;
             });
             if (it != gRidden.end() && (!rider.mount.mounted || it->type != rider.mount.type)) {
+                if (gSetMountState) {
+                    BareLink(it->rider, it->mount, it->type, false);
+                }
                 DespawnNpc(it->record);
                 Core::Trace("mount: player %llu's mount put away", static_cast<unsigned long long>(rider.playerId));
                 gRidden.erase(it);
@@ -543,7 +576,11 @@ namespace AvatarMP::Game {
                 if (!mount) {
                     continue;
                 }
+                // Its rider linked to it, so the character rides it (riding animations).
+                const bool linked = gSetMountState && BareLink(rider.agent, mount, rider.mount.type, true);
+                Core::Trace("mount: player %llu's character linked to its mount: %s", static_cast<unsigned long long>(rider.playerId), linked ? "yes" : "NO");
                 Ridden ridden {};
+                ridden.linked   = linked;
                 ridden.playerId = rider.playerId;
                 ridden.rider    = rider.agent;
                 ridden.mount    = mount;
