@@ -121,8 +121,10 @@ namespace AvatarMP::Game {
                 }
                 return;
             }
-            // Only the local game (the online path must never be taken), and once.
-            if (f.localMode != 1 || f.selected) {
+            // Only from the plain main menu, where "Continue" starts the local game: the mode reads 2
+            // there and becomes 1 once the profile is selected (seen in game). Any other mode could
+            // be the online path, which must never be taken.
+            if ((f.localMode != 1 && f.localMode != 2) || f.selected) {
                 return;
             }
             const int index = ContinueIndex(f);
