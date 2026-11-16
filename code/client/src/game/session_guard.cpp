@@ -17,8 +17,6 @@ namespace AvatarMP::Game {
         // pc+0x10 asks for the final store on quit.
         using PersistenceTick_t                    = uintptr_t(__fastcall *)(uintptr_t);
         PersistenceTick_t PersistenceTick_original = nullptr;
-        constexpr int kRunning                     = 4;
-        constexpr int kIdle                        = 0xC;
         std::atomic_bool gBlocking {false};
 
         int ReadState(uintptr_t pc) {
@@ -30,37 +28,54 @@ namespace AvatarMP::Game {
             }
         }
 
-        bool Idle(uintptr_t pc) {
+        // Every store goes through StorageQueue::Enqueue(storage, &result, &request), which hands
+        // the request to the storage worker (UPC_StorageFileWrite) and returns a result object the
+        // caller waits on: +0x08 done (non-zero), +0x1C status (1 succeeded). While blocking, no
+        // request is queued and the result is done and successful at once, so nothing waits.
+        using Enqueue_t              = uintptr_t *(__fastcall *)(uintptr_t, uintptr_t *, uintptr_t *);
+        using MakeResult_t           = uintptr_t *(__fastcall *)(uintptr_t *);
+        Enqueue_t Enqueue_original   = nullptr;
+        MakeResult_t gMakeResult     = nullptr;
+
+        bool Complete(uintptr_t *result) {
             __try {
-                if (*reinterpret_cast<const uint8_t *>(pc + 0x10)) {
-                    *reinterpret_cast<int *>(pc) = kIdle; // the quit store: skipped, as done
-                    return true;
+                gMakeResult(result);
+                const uintptr_t object = *result;
+                if (!object) {
+                    return false;
                 }
-                return false;
+                *reinterpret_cast<volatile int *>(object + 0x1C) = 1;
+                *reinterpret_cast<volatile int *>(object + 0x08) = 1;
+                return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
             }
         }
 
-        uintptr_t __fastcall PersistenceTick(uintptr_t pc) {
-            const int before = ReadState(pc);
-            if (gBlocking.load(std::memory_order_relaxed) && before == kRunning) {
-                static std::atomic_bool traced {false};
-                if (!traced.exchange(true)) {
-                    Core::Trace("session: saving blocked (persistence %p)", reinterpret_cast<void *>(pc));
+        uintptr_t *__fastcall Enqueue(uintptr_t storage, uintptr_t *result, uintptr_t *request) {
+            if (gBlocking.load(std::memory_order_relaxed) && gMakeResult) {
+                if (Complete(result)) {
+                    static std::atomic<int> traces {0};
+                    if (traces.fetch_add(1) < 50) {
+                        Core::Trace("session: a store was skipped and reported done");
+                    }
+                    return result;
                 }
-                if (Idle(pc)) {
-                    Core::Trace("session: the save on quit was skipped (persistence %p)", reinterpret_cast<void *>(pc));
-                }
-                return 0;
+                Core::Trace("session: skipping a store FAILED, it goes through");
             }
+            return Enqueue_original(storage, result, request);
+        }
+
+        // Log only: the persistence states, to see stores happen.
+        uintptr_t __fastcall PersistenceTick(uintptr_t pc) {
+            const int before       = ReadState(pc);
             const uintptr_t result = PersistenceTick_original(pc);
             const int after        = ReadState(pc);
             if (after != before) {
                 static std::atomic<int> traces {0};
                 if (traces.fetch_add(1) < 200) {
-                    Core::Trace("session: persistence %p state %d -> %d%s", reinterpret_cast<void *>(pc), before, after, gBlocking ? " (saving blocked)" : "");
+                    Core::Trace("session: persistence %p state %d -> %d%s", reinterpret_cast<void *>(pc), before, after, gBlocking ? " (stores skipped)" : "");
                 }
             }
             return result;
@@ -79,7 +94,21 @@ namespace AvatarMP::Game {
             MH_EnableHook(reinterpret_cast<void *>(target));
         }
         Core::Trace("session: PersistenceTick at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
-        return status == MH_OK;
+
+        const auto enqueue = FindPattern("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 40 48 8B FA 48 8B D9 48 8B D1 49 8B F0 48 8D 4C 24 50 E8");
+        const auto make    = FindPattern("48 89 5C 24 08 57 48 83 EC 20 33 FF 48 8B D9 48 89 39 8D 4F 20 E8");
+        if (enqueue != base + 0x16B5BD0 || make != base + 0x16B5880) {
+            Core::Trace("session: store queue at %p / %p, expected %p / %p: saving NOT guarded", reinterpret_cast<void *>(enqueue), reinterpret_cast<void *>(make), reinterpret_cast<void *>(base + 0x16B5BD0),
+                reinterpret_cast<void *>(base + 0x16B5880));
+            return false;
+        }
+        gMakeResult         = reinterpret_cast<MakeResult_t>(make);
+        const auto queued   = MH_CreateHook(reinterpret_cast<void *>(enqueue), reinterpret_cast<LPVOID>(&Enqueue), reinterpret_cast<void **>(&Enqueue_original));
+        if (queued == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(enqueue));
+        }
+        Core::Trace("session: store queue at %p hooked: %s", reinterpret_cast<void *>(enqueue), queued == MH_OK ? "yes" : "no");
+        return status == MH_OK && queued == MH_OK;
     }
 
     void BlockSaving() {
