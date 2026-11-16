@@ -676,11 +676,11 @@ namespace AvatarMP::Core {
         // Weapons and ammo, given (not worn) for the session.
         if (ImGui::CollapsingHeader("Weapons")) {
             const auto armory = Game::GetArmory();
-            if (ImGui::Button("Give every ammo (x5)")) {
+            if (ImGui::Button("Refill all ammo")) {
                 std::vector<std::pair<std::string, int>> give;
                 for (const auto &item : armory) {
                     if (item.kind == 3) {
-                        give.emplace_back(std::string(reinterpret_cast<const char *>(item.guid), 16), 5);
+                        give.emplace_back(std::string(reinterpret_cast<const char *>(item.guid), 16), -1); // -1: ammo
                     }
                 }
                 Game::GiveToMe(give);

@@ -41,6 +41,10 @@ namespace AvatarMP::Game {
     // short report.
     std::string GiveItems(uintptr_t agent, const std::vector<std::pair<std::string, int>> &guidsAndCounts);
 
+    // Server thread: every ammo type owned and its reserve raised by `rounds`, then every weapon
+    // refilled (reserve and clips) as the game's own script node does (docs/re/ammo.md).
+    std::string RefillAmmo(uintptr_t agent, const std::vector<std::string> &ammoGuids, int rounds);
+
     // Gives a character a look; returns a short report for the trace.
     // remote: another player's character: body and outfit pieces only. Its inventory shares item
     // objects with the local player's (docs/re/clone_items.md): items made there froze the game.

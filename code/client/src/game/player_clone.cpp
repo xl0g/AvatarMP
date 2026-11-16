@@ -1023,7 +1023,23 @@ namespace AvatarMP::Game {
                     give.swap(gToGive);
                 }
                 if (!give.empty()) {
-                    Core::Trace("native: items given to us: %s", GiveItems(agent, give).c_str());
+                    // Ammo (count -1 marks the request): reserves raised, weapons refilled.
+                    std::vector<std::string> ammo;
+                    std::vector<std::pair<std::string, int>> items;
+                    for (auto &[guid, count] : give) {
+                        if (count < 0) {
+                            ammo.push_back(guid);
+                        }
+                        else {
+                            items.emplace_back(guid, count);
+                        }
+                    }
+                    if (!items.empty()) {
+                        Core::Trace("native: items given to us: %s", GiveItems(agent, items).c_str());
+                    }
+                    if (!ammo.empty()) {
+                        Core::Trace("native: ammo: %s", RefillAmmo(agent, ammo, 300).c_str());
+                    }
                 }
                 if (wear && !(mine == gMyLookWorn)) {
                     gMyLookWorn = mine;

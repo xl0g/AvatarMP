@@ -439,6 +439,127 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    namespace {
+        using EnsureAmmo_t = void(__fastcall *)(uintptr_t, uintptr_t);
+        using GetWallet_t  = int(__fastcall *)(uintptr_t, uintptr_t);
+        using SetReserve_t = void(__fastcall *)(uintptr_t, int, uintptr_t);
+        using RefillAll_t  = void(__fastcall *)(uintptr_t, int, int, int, float);
+        EnsureAmmo_t gEnsureAmmo = nullptr;
+        GetWallet_t gGetWallet   = nullptr;
+        SetReserve_t gSetReserve = nullptr;
+        RefillAll_t gRefillAll   = nullptr;
+        bool gAmmoResolved       = false;
+
+        void ResolveAmmo() {
+            if (gAmmoResolved) {
+                return;
+            }
+            gAmmoResolved = true;
+            const auto ensure = FindPattern("48 89 5C 24 10 48 89 74 24 18 57 48 81 EC B0 00 00 00 48 8B 41 08");
+            const auto refill = FindPattern("40 53 48 83 EC 30 F3 0F 10 44 24 60 48 8B D9");
+            // The add-N node's calls: GetWallet at +0x0D, SetReserve at +0x1B (rel32 after E8).
+            const auto site = FindPattern("48 8B 9B 48 02 00 00 48 8B D6 48 8B CB E8 ? ? ? ? 4C 8B C6 48 8B CB 8D 14 28 E8");
+            gEnsureAmmo     = ensure == gBase + 0xEBF4C0 ? reinterpret_cast<EnsureAmmo_t>(ensure) : nullptr;
+            gRefillAll      = refill == gBase + 0xF1F5D0 ? reinterpret_cast<RefillAll_t>(refill) : nullptr;
+            if (site == gBase + 0xAE9AD7) {
+                gGetWallet  = reinterpret_cast<GetWallet_t>(site + 0x12 + *reinterpret_cast<const int32_t *>(site + 0x0E));
+                gSetReserve = reinterpret_cast<SetReserve_t>(site + 0x20 + *reinterpret_cast<const int32_t *>(site + 0x1C));
+            }
+            Core::Trace("look: ammo: ensure %p, wallet %p, set reserve %p, refill all %p", reinterpret_cast<void *>(gEnsureAmmo), reinterpret_cast<void *>(gGetWallet), reinterpret_cast<void *>(gSetReserve), reinterpret_cast<void *>(gRefillAll));
+        }
+
+        // One ammo type: owned (its item made if missing), reserve + rounds. -1 unknown, -3 crashed.
+        int AddAmmo(uintptr_t agent, const uint8_t *guid, int rounds, int *now) {
+            __try {
+                const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
+                const uintptr_t type     = gFn.findType(database, guid);
+                const uintptr_t data     = type ? *reinterpret_cast<const uintptr_t *>(type + 0x1A8) : 0;
+                const uintptr_t ammo     = *reinterpret_cast<const uintptr_t *>(agent + 0x248);
+                const uintptr_t inv      = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                if (!data || !ammo || !inv) {
+                    return -1;
+                }
+                const uintptr_t key = data + 0x18;
+                gFn.setNotifications(inv, 0);
+                gEnsureAmmo(ammo, key);
+                const int current = gGetWallet(ammo, key);
+                gSetReserve(ammo, current + rounds, key);
+                *now = gGetWallet(ammo, key);
+                return 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -3;
+            }
+        }
+
+        // The wallet's save write is skipped while store+0x20 is set (docs/re/ammo.md section 1).
+        bool QuietWallet(uintptr_t agent, uint8_t *was, bool restore) {
+            __try {
+                const uintptr_t store = *reinterpret_cast<const uintptr_t *>(agent + 0x738);
+                if (!store) {
+                    return false;
+                }
+                if (restore) {
+                    *reinterpret_cast<uint8_t *>(store + 0x20) = *was;
+                }
+                else {
+                    *was                                       = *reinterpret_cast<const uint8_t *>(store + 0x20);
+                    *reinterpret_cast<uint8_t *>(store + 0x20) = 1;
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool CallRefillAll(uintptr_t agent) {
+            __try {
+                const uintptr_t w = *reinterpret_cast<const uintptr_t *>(agent + 0x250);
+                if (!w) {
+                    return false;
+                }
+                gRefillAll(w, 1, 0, 0, 1.0f);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
+    std::string RefillAmmo(uintptr_t agent, const std::vector<std::string> &ammoGuids, int rounds) {
+        Resolve();
+        ResolveAmmo();
+        if (!gItemsUsable || !gEnsureAmmo || !gGetWallet || !gSetReserve) {
+            return "ammo not usable";
+        }
+        uint8_t was         = 0;
+        const bool quieted  = QuietWallet(agent, &was, false);
+        int done = 0, failed = 0, sample = -1;
+        for (const auto &guid : ammoGuids) {
+            if (guid.size() != 16) {
+                continue;
+            }
+            int now          = 0;
+            const int result = AddAmmo(agent, reinterpret_cast<const uint8_t *>(guid.data()), rounds, &now);
+            if (result == 0) {
+                ++done;
+                sample = now;
+            }
+            else {
+                ++failed;
+            }
+        }
+        const bool refilled = gRefillAll && CallRefillAll(agent);
+        if (quieted) {
+            QuietWallet(agent, &was, true);
+        }
+        char report[128];
+        std::snprintf(report, sizeof(report), "%d ammo types raised (last reserve %d), %d failed, weapons refilled: %s", done, sample, failed, refilled ? "yes" : "no");
+        return report;
+    }
+
     std::vector<CatalogItem> GetArmory() {
         std::lock_guard lock(gCatalogMutex);
         return gArmory;
