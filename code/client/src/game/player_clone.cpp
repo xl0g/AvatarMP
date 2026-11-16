@@ -402,6 +402,7 @@ namespace AvatarMP::Game {
             ULONGLONG placedAt = 0;
             ULONGLONG shownAt  = 0; // when it was given to its player
             Look_t look;          // as last given
+            ULONGLONG lookAt = 0;
         };
         std::vector<Clone> gClones;
         bool gBroken = false;
@@ -878,9 +879,12 @@ namespace AvatarMP::Game {
                 }
                 Look_t mine;
                 bool wear = false;
-                {
+                // At most one look every half second: the latest one wins.
+                static ULONGLONG lastWorn = 0;
+                if (at - lastWorn >= 500) {
                     std::lock_guard lock(gLookMutex);
                     if (gMyLookNew) {
+                        lastWorn = at;
                         gMyLookNew = false;
                         mine       = gMyLook;
                         wear       = true;
@@ -946,7 +950,7 @@ namespace AvatarMP::Game {
                 gPlayerOfIndex[it->index] = pose.playerId;
             }
             // Its player's look, once it is there (half a second on) and whenever it changes.
-            if (now - it->shownAt >= 500) {
+            if (now - it->shownAt >= 500 && now - it->lookAt >= 500) {
                 Look_t wanted;
                 {
                     std::lock_guard lock(gLookMutex);
@@ -955,7 +959,8 @@ namespace AvatarMP::Game {
                     }
                 }
                 if (wanted.known && !(wanted == it->look)) {
-                    it->look = wanted;
+                    it->look   = wanted;
+                    it->lookAt = now;
                     Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
                         ApplyLook(it->agent, wanted).c_str());
                 }

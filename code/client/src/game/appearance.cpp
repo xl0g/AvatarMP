@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 
 namespace AvatarMP::Game {
     namespace {
@@ -32,6 +33,7 @@ namespace AvatarMP::Game {
         using IsEquipped_t                 = uint8_t(__fastcall *)(uintptr_t, uintptr_t);
         using Equip_t                      = void(__fastcall *)(uintptr_t, uintptr_t, uint8_t);
         using MarkDirty_t                  = void(__fastcall *)(uintptr_t);
+        using RemoveItem_t                 = uint8_t(__fastcall *)(uintptr_t, uintptr_t, void *);
         using FindOrCreate_t               = uintptr_t(__fastcall *)(uintptr_t, const int *);
 
         struct Functions {
@@ -47,6 +49,7 @@ namespace AvatarMP::Game {
             FindInPouch_t findInPouch;
             IsEquipped_t isEquipped;
             MarkDirty_t markDirty;
+            RemoveItem_t removeItem;
             FindOrCreate_t findOrCreate;
         };
         Functions gFn {};
@@ -96,6 +99,8 @@ namespace AvatarMP::Game {
             gFn.findOrCreate     = reinterpret_cast<FindOrCreate_t>(check("map find-or-create",
                 "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B F1 48 8B FA 48 83 C1 10 E8 ? ? ? ? 48 85 C0 74 13 48 8B 00 48 8B 5C 24 38 48 8B 74 24 40 48 83 C4 20 5F C3 48 8B 05 ? ? ? ? B2 01 48 89 6C 24 30 0F B7 88 D4 00 00 00 E8 ? ? ? ? 48 8B E8 ? ? ? ? AC",
                 0xC66CA0));
+            gFn.removeItem = reinterpret_cast<RemoveItem_t>(check("RemoveItem",
+                "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 40 49 8B F0 48 8B DA 4C 8B C2 48 8B F9 48 8D 54 24 68 E8 ? ? ? ? 4C 8B 43 08 48 8D 54 24 58 45 33 C9 C6 44 24 20 00 48 8B", 0xACE640));
             gBodyUsable          = gFn.setIsMale && gFn.setFacialValue && gFn.getFacialValue && ProfileFacialWrite_original;
             gItemsUsable = gFn.findType && gFn.setNotifications && gFn.makeItemInfo && gFn.createItem && gFn.addCtxInit && gFn.addItem && gFn.findInPouch && gFn.isEquipped;
             Core::Trace("look: body %s, items %s", gBodyUsable ? "usable" : "NOT usable", gItemsUsable ? "usable" : "NOT usable");
@@ -209,7 +214,7 @@ namespace AvatarMP::Game {
         // (docs/re/item_catalog.md section 4.3). The inventory's notifications stay off: nothing done
         // to it mirrors into the character data, the profile, quests or the codex.
         // Returns 0 worn, 1 already worn, -1 unknown item, -2 could not be added, -3 crashed.
-        int Wear(uintptr_t agent, const uint8_t *guid) {
+        int Wear(uintptr_t agent, const uint8_t *guid, uintptr_t *created) {
             __try {
                 const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
                 const uintptr_t type     = gFn.findType(database, guid);
@@ -233,6 +238,7 @@ namespace AvatarMP::Game {
                     if (!gFn.addItem(inv, item, ctx)) {
                         return -2;
                     }
+                    *created = item;
                 }
                 if (gFn.isEquipped(inv, item)) {
                     return 1;
@@ -245,6 +251,31 @@ namespace AvatarMP::Game {
                 return -3;
             }
         }
+        // Takes an item we made back out of the inventory, unless it is worn. True if removed.
+        bool TakeBack(uintptr_t agent, uintptr_t item) {
+            __try {
+                const uintptr_t inv = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                if (!inv || !gFn.removeItem || gFn.isEquipped(inv, item)) {
+                    return false;
+                }
+                alignas(16) uint8_t ctx[0x80] {};
+                const int reason = 0x17;
+                gFn.addCtxInit(ctx, &reason);
+                return gFn.removeItem(inv, item, ctx) != 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Per character: the items we made for it, and the body it was last given.
+        struct Dressed {
+            std::vector<uintptr_t> made;
+            Look body;
+            bool bodySet = false;
+        };
+        std::unordered_map<uintptr_t, Dressed> gDressed;
+
         // An outfit piece: an override in the customization component's overrides block, keyed by
         // the visual slot; the client redraws the gear worn there with it
         // (docs/re/remote_appearance.md section 12). Returns 0 set, 1 already, -1 not usable, -3 crashed.
@@ -384,11 +415,18 @@ namespace AvatarMP::Game {
     std::string ApplyLook(uintptr_t agent, const Look &look) {
         Resolve();
         std::string report;
-        if (gBodyUsable) {
+        Dressed &dressed = gDressed[agent];
+        const bool sameBody = dressed.bodySet && dressed.body.isMale == look.isMale && std::memcmp(dressed.body.facial, look.facial, sizeof(look.facial)) == 0;
+        if (gBodyUsable && !sameBody) {
             tSuppress     = true;
             const bool ok = SetBody(agent, &look);
             tSuppress     = false;
             report        = ok ? "body set" : "body CRASHED (caught)";
+            dressed.body    = look;
+            dressed.bodySet = ok;
+        }
+        else {
+            report = "body unchanged";
         }
         if (!gItemsUsable) {
             return report + ", items not usable";
@@ -414,7 +452,11 @@ namespace AvatarMP::Game {
                 }
             }
             Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : "");
-            const int result = overrideKey >= 0 ? SetOverride(agent, overrideKey, look.items[i]) : Wear(agent, look.items[i]);
+            uintptr_t created = 0;
+            const int result  = overrideKey >= 0 ? SetOverride(agent, overrideKey, look.items[i]) : Wear(agent, look.items[i], &created);
+            if (created) {
+                dressed.made.push_back(created);
+            }
             if (result == 0) {
                 ++worn;
             }
@@ -428,8 +470,19 @@ namespace AvatarMP::Game {
                 Core::Trace("look: item %016llX%016llX not worn (%d)", static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]), result);
             }
         }
-        char counts[96];
-        std::snprintf(counts, sizeof(counts), ", %d items worn, %d already, %d failed", worn, already, failed);
+        // What we made earlier and is no longer worn goes: the inventory does not grow with every look.
+        int removed = 0;
+        for (auto it = dressed.made.begin(); it != dressed.made.end();) {
+            if (TakeBack(agent, *it)) {
+                ++removed;
+                it = dressed.made.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
+        char counts[128];
+        std::snprintf(counts, sizeof(counts), ", %d items worn, %d already, %d failed, %d taken back", worn, already, failed, removed);
         return report + counts;
     }
 } // namespace AvatarMP::Game
