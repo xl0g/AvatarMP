@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -636,11 +637,106 @@ namespace AvatarMP::Game {
             }
         }
 
+        // --- Collision (docs/re/remote_collision.md) ---
+        // Replicas have no physics body: only the local player has a character proxy. So the
+        // local player's proxy is pushed out of every remote character, through the game's own
+        // setter PhysChar::SetPosition(pc, pos, keepVertical, syncBody).
+        using PhysSetPosition_t                = void(__fastcall *)(uintptr_t, const float *, bool, bool);
+        PhysSetPosition_t gPhysSetPosition     = nullptr;
+        constexpr uintptr_t kPhysCharVtableRva = 0x60DBB48;
+        constexpr float kBodyRadius            = 0.8f; // both characters together
+        constexpr float kBodyHeight            = 1.8f;
+
+        uintptr_t PhysChar(uintptr_t agent) {
+            __try {
+                const uintptr_t component = *reinterpret_cast<const uintptr_t *>(agent + 0x230);
+                const uintptr_t pc        = component ? *reinterpret_cast<const uintptr_t *>(component + 0xA8) : 0;
+                return pc && *reinterpret_cast<const uintptr_t *>(pc) == gBase + kPhysCharVtableRva ? pc : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        bool ReadPosition(uintptr_t agent, float *out) {
+            __try {
+                std::memcpy(out, reinterpret_cast<const void *>(agent + 0x94), sizeof(float) * 3);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool CallPhysSetPosition(uintptr_t pc, const float *position) {
+            __try {
+                gPhysSetPosition(pc, position, false, true);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void PushLocalOut(uintptr_t agent) {
+            if (!gPhysSetPosition) {
+                return;
+            }
+            const uintptr_t pc = PhysChar(agent);
+            static bool traced = false;
+            if (!traced) {
+                traced = true;
+                Core::Trace("native: local player's character proxy %p", reinterpret_cast<void *>(pc));
+            }
+            float me[3];
+            if (!pc || !ReadPosition(agent, me)) {
+                return;
+            }
+            std::vector<RemotePlayerPose> poses;
+            {
+                std::lock_guard lock(gMutex);
+                poses = gPoses;
+            }
+            for (const auto &pose : poses) {
+                const float *it = pose.position;
+                float dx = me[0] - it[0], dz = me[2] - it[2];
+                const float d2 = dx * dx + dz * dz;
+                if (d2 >= kBodyRadius * kBodyRadius || std::fabs(me[1] - it[1]) >= kBodyHeight) {
+                    continue;
+                }
+                float d = std::sqrt(d2);
+                if (d < 1e-3f) {
+                    dx = 1.0f;
+                    dz = 0.0f;
+                    d  = 1.0f;
+                }
+                alignas(16) float out[4] {it[0] + dx / d * kBodyRadius, me[1], it[2] + dz / d * kBodyRadius, 0.0f};
+                static std::atomic_bool pushTraced {false};
+                const bool ok = CallPhysSetPosition(pc, out);
+                if (!pushTraced.exchange(true) || !ok) {
+                    Core::Trace("native: pushed out of player %llu: %s", static_cast<unsigned long long>(pose.playerId), ok ? "ok" : "CRASHED (caught)");
+                }
+                if (!ok) {
+                    gPhysSetPosition = nullptr;
+                    return;
+                }
+                me[0] = out[0];
+                me[2] = out[2];
+            }
+        }
+
         void __fastcall AnimUpdate(uintptr_t self) {
             uintptr_t agent = 0;
             const int kind  = PlayerKind(self, &agent);
             if (kind == 1 && gAnyPose.load(std::memory_order_relaxed)) {
                 ShowReplica(self, agent);
+                static std::atomic<uintptr_t> tracedReplica {0};
+                if (tracedReplica.exchange(agent) != agent) {
+                    Core::Trace("native: replica %p character proxy %p (none expected)", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(PhysChar(agent)));
+                }
+            }
+            if (kind == 2 && gAnyPose.load(std::memory_order_relaxed)) {
+                PushLocalOut(agent);
             }
             AnimUpdate_original(self);
             if (kind == 2) {
@@ -661,6 +757,9 @@ namespace AvatarMP::Game {
             MH_EnableHook(reinterpret_cast<void *>(target));
         }
         Core::Trace("native: anim update at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
+        const auto setPosition = FindPattern("48 89 6C 24 18 56 48 83 EC 50 8B 81 98 01 00 00 41 0F B6 E8");
+        gPhysSetPosition       = setPosition == gBase + 0x34362A0 ? reinterpret_cast<PhysSetPosition_t>(setPosition) : nullptr;
+        Core::Trace("native: PhysChar::SetPosition at %p (expected %p)", reinterpret_cast<void *>(setPosition), reinterpret_cast<void *>(gBase + 0x34362A0));
         return status == MH_OK;
     }
 
