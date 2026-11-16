@@ -637,7 +637,9 @@ namespace AvatarMP::Game {
         // Client side: replicas and animation variables (docs/re/remote_player.md section 3)
         // ---------------------------------------------------------------------------------------
 
-        using AnimUpdate_t               = void(__fastcall *)(uintptr_t);
+        // It takes more than the agent: a stack argument is an output pointer it writes to (crashed
+        // when called on with one argument). Every argument is passed on, register and stack ones.
+        using AnimUpdate_t = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
         AnimUpdate_t AnimUpdate_original = nullptr;
         constexpr uintptr_t kRemoteExtensionVtableRva = 0x619A688;
         constexpr uintptr_t kLocalExtensionVtableRva  = 0x619A6B0;
@@ -1018,7 +1020,7 @@ namespace AvatarMP::Game {
             }
         }
 
-        void __fastcall AnimUpdate(uintptr_t self) {
+        uintptr_t __fastcall AnimUpdate(uintptr_t self, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
             uintptr_t agent = 0;
             int kind        = 0;
             {
@@ -1035,11 +1037,12 @@ namespace AvatarMP::Game {
                 PushLocalOut(agent);
             }
             }
-            AnimUpdate_original(self);
+            const uintptr_t result = AnimUpdate_original(self, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
             if (kind == 2) {
                 Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 ReadLocal(self, agent);
             }
+            return result;
         }
     } // namespace
 
