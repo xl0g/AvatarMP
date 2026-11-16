@@ -252,12 +252,18 @@ namespace AvatarMP::Game {
             return LaunchRequest_original(w, msg, a3, a4, a5, a6, a7, a8);
         }
 
+        void *gShotFault = nullptr;
+        int Fault(EXCEPTION_POINTERS *info) {
+            gShotFault = info->ExceptionRecord->ExceptionAddress;
+            return EXCEPTION_EXECUTE_HANDLER;
+        }
+
         bool CallOnShots(uintptr_t rw, void *msg) {
             __try {
                 gOnShots(rw, 0, msg);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (Fault(GetExceptionInformation())) {
                 return false;
             }
         }
@@ -344,14 +350,14 @@ namespace AvatarMP::Game {
             }
             return;
         }
-        alignas(16) uint8_t msg[0x80] {};
+        alignas(16) uint8_t msg[0x200] {};
         *reinterpret_cast<const char **>(msg + 0x38) = entries.data();
         *reinterpret_cast<uint32_t *>(msg + 0x40)   = static_cast<uint32_t>(entries.size() / kShotEntry);
         std::memcpy(msg + 0x58, reinterpret_cast<const void *>(hands + 0x18), 16);
         const bool ok = CallOnShots(rw, msg);
         static std::atomic<int> traces {0};
         if (traces.fetch_add(1) < 20 || !ok) {
-            Core::Trace("weapon: %zu shot(s) of player %llu played: %s", entries.size() / kShotEntry, static_cast<unsigned long long>(playerId), ok ? "done" : "CRASHED (caught)");
+            Core::Trace("weapon: %zu shot(s) of player %llu played: %s (fault at %p)", entries.size() / kShotEntry, static_cast<unsigned long long>(playerId), ok ? "done" : "CRASHED (caught)", ok ? nullptr : gShotFault);
         }
     }
 } // namespace AvatarMP::Game

@@ -243,6 +243,7 @@ namespace AvatarMP::Game {
             uint64_t playerId = 0;
             uintptr_t rider   = 0;
             uintptr_t mount   = 0; // server agent
+            uintptr_t record  = 0; // its spawn record
             uint8_t type      = 0;
             bool linked       = false;
             ULONGLONG placedAt = 0;
@@ -324,7 +325,7 @@ namespace AvatarMP::Game {
 
     void SummonPending(uintptr_t localAgent) {
         const int type = gSummon.exchange(-1);
-        if (type < 0 || !gUsable || !localAgent) {
+        if (type < 0 || !gSpawnMount || !gMountUp || !localAgent) {
             return;
         }
         Mount state {};
@@ -511,67 +512,55 @@ namespace AvatarMP::Game {
     }
 
     void ProcessMounts(const std::vector<RiderInfo> &riders) {
-        if (!gUsable) {
-            return;
-        }
+        // A remote player's mount is an NPC of the same kind, spawned beside their character as
+        // the NPC puppets were, and placed on their mount's pose: the mount the game spawns for a
+        // player stayed at 0,0,0 for our characters (2026-11-17), out of every client's reach.
         const ULONGLONG now = GetTickCount64();
         std::vector<Shown> shown;
         for (const auto &rider : riders) {
             auto it = std::find_if(gRidden.begin(), gRidden.end(), [&](const Ridden &r) {
                 return r.playerId == rider.playerId;
             });
-            if (rider.mount.mounted) {
-                if (it == gRidden.end() || it->type != rider.mount.type || it->rider != rider.agent) {
-                    if (it != gRidden.end()) {
-                        if (it->linked) {
-                            Unlink(it->rider);
-                        }
-                        Teleport(it->mount, kParking, 0.0f);
-                        gRidden.erase(it);
-                    }
-                    const uintptr_t mount = SpawnFor(rider.agent, rider.mount);
-                    if (!mount) {
-                        static ULONGLONG lastTrace = 0;
-                        if (now - lastTrace > 5000) {
-                            lastTrace = now;
-                            Core::Trace("mount: spawning a mount (type %u) for player %llu FAILED", rider.mount.type, static_cast<unsigned long long>(rider.playerId));
-                        }
-                        continue;
-                    }
-                    const bool linked = Link(rider.agent, mount, rider.mount.type);
-                    Core::Trace("mount: player %llu's character %p rides mount %p (type %u): link %s", static_cast<unsigned long long>(rider.playerId), reinterpret_cast<void *>(rider.agent), reinterpret_cast<void *>(mount),
-                        rider.mount.type, linked ? "done" : "CRASHED (caught)");
-                    gRidden.push_back({rider.playerId, rider.agent, mount, rider.mount.type, linked, 0});
-                    it = gRidden.end() - 1;
-                }
-                if (now - it->placedAt >= 200) {
-                    it->placedAt = now;
-                    Teleport(it->mount, rider.mount.position, rider.mount.euler[0]);
-                }
-                Shown entry {};
-                const bool hasGuid = ReadGuid(it->mount, entry.guid);
-                static ULONGLONG lastReport = 0;
-                if (now - lastReport >= 3000) {
-                    lastReport = now;
-                    float where[3] {}, euler[3] {};
-                    ReadPose(it->mount, where, euler);
-                    Core::Trace("mount: server mount %p of player %llu at %.1f %.1f %.1f (wanted %.1f %.1f %.1f), GUID %016llX %016llX", reinterpret_cast<void *>(it->mount), static_cast<unsigned long long>(rider.playerId), where[0], where[1],
-                        where[2], rider.mount.position[0], rider.mount.position[1], rider.mount.position[2], static_cast<unsigned long long>(entry.guid[0]), static_cast<unsigned long long>(entry.guid[1]));
-                }
-                if (hasGuid) {
-                    entry.playerId = rider.playerId;
-                    entry.mount    = rider.mount;
-                    shown.push_back(entry);
-                }
-            }
-            else if (it != gRidden.end()) {
-                // Off the mount: the link undone, the mount put away (made anew next time).
-                if (it->linked) {
-                    Unlink(it->rider);
-                }
-                Teleport(it->mount, kParking, 0.0f);
-                Core::Trace("mount: player %llu dismounted", static_cast<unsigned long long>(rider.playerId));
+            if (it != gRidden.end() && (!rider.mount.mounted || it->type != rider.mount.type)) {
+                DespawnNpc(it->record);
+                Core::Trace("mount: player %llu's mount put away", static_cast<unsigned long long>(rider.playerId));
                 gRidden.erase(it);
+                it = gRidden.end();
+            }
+            if (!rider.mount.mounted) {
+                continue;
+            }
+            if (it == gRidden.end()) {
+                static ULONGLONG lastTry = 0;
+                if (now - lastTry < 1000) {
+                    continue;
+                }
+                lastTry            = now;
+                const char *config = rider.mount.type == 0 ? "wildlife_banshee_donothing" : "wildlife_direhorse_friendly_mounted";
+                uintptr_t record   = 0;
+                const uintptr_t mount = SpawnNpcAt(config, rider.mount.position, rider.mount.euler[0], &record);
+                Core::Trace("mount: player %llu's mount (%s): %p", static_cast<unsigned long long>(rider.playerId), config, reinterpret_cast<void *>(mount));
+                if (!mount) {
+                    continue;
+                }
+                Ridden ridden {};
+                ridden.playerId = rider.playerId;
+                ridden.rider    = rider.agent;
+                ridden.mount    = mount;
+                ridden.record   = record;
+                ridden.type     = rider.mount.type;
+                gRidden.push_back(ridden);
+                it = gRidden.end() - 1;
+            }
+            if (now - it->placedAt >= 200) {
+                it->placedAt = now;
+                Teleport(it->mount, rider.mount.position, rider.mount.euler[0]);
+            }
+            Shown entry {};
+            if (ReadGuid(it->mount, entry.guid)) {
+                entry.playerId = rider.playerId;
+                entry.mount    = rider.mount;
+                shown.push_back(entry);
             }
         }
         std::lock_guard lock(gRemoteMutex);

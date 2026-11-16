@@ -1071,6 +1071,34 @@ namespace AvatarMP::Game {
         gRemotePoses = std::move(poses);
     }
 
+    uintptr_t SpawnNpcAt(const char *config, const float position[3], float heading, uintptr_t *record) {
+        const uintptr_t manager = CurrentSpawnManager();
+        const uintptr_t found   = FindConfig(config);
+        *record                 = 0;
+        if (!manager || !found || !gSpawnNPC) {
+            return 0;
+        }
+        uint32_t faction = 0;
+        ReadU32(found + kConfigFaction, &faction);
+        if (!CallSpawn(manager, found, position, heading, static_cast<int>(faction), record) || !*record) {
+            return 0;
+        }
+        uintptr_t handle = 0, agent = 0;
+        if (ReadPointer(*record + kRecordAgentHandle, &handle) && handle) {
+            ReadPointer(handle + kHandleEntity, &agent);
+        }
+        return agent;
+    }
+
+    void DespawnNpc(uintptr_t record) {
+        const uintptr_t manager = CurrentSpawnManager();
+        uint64_t group[2] {};
+        if (!manager || !record || !gDespawnGroup || !ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&group[0])) || !ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&group[1]))) {
+            return;
+        }
+        CallDespawn(manager, group);
+    }
+
     bool PlaceEntity(uintptr_t entity, const float position[3], float heading) {
         if (!gSetPosition || !gSetHeading || !gSyncMatrix) {
             return false;

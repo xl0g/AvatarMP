@@ -927,9 +927,8 @@ namespace AvatarMP::Game {
                     Core::Trace("native: replica %p character proxy %p (none expected)", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(PhysChar(agent)));
                 }
             }
-            if (kind == 2 && gAnyPose.load(std::memory_order_relaxed)) {
-                PushLocalOut(agent);
-            }
+            // (PushLocalOut: off. The game keeps players apart by itself, and the proxy lookup read
+            // invalid memory every frame.)
             if (kind == 0 && AnyRemoteMount()) {
                 ShowRemoteMount(self, agent);
             }

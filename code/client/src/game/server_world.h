@@ -39,6 +39,11 @@ namespace AvatarMP::Game {
     };
     bool GetPuppetStats(uint64_t playerId, PuppetStats &stats);
 
+    // Game's server thread: an NPC of a config spawned now (its agent, and its spawn record for
+    // DespawnNpc), or 0.
+    uintptr_t SpawnNpcAt(const char *config, const float position[3], float heading, uintptr_t *record);
+    void DespawnNpc(uintptr_t record);
+
     // Places an entity (a client replica as well as a server agent) at a position and heading.
     bool PlaceEntity(uintptr_t entity, const float position[3], float heading);
 
