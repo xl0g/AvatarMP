@@ -634,6 +634,36 @@ namespace AvatarMP::Core {
                 ImGui::SliderFloat(fmt::format("Face {}", i + 1).c_str(), &_editLook.facial[i], 0.0f, 1.0f);
             }
         }
+        // Weapons and ammo, given (not worn) for the session.
+        if (ImGui::CollapsingHeader("Weapons")) {
+            const auto armory = Game::GetArmory();
+            if (ImGui::Button("Give every ammo (x5)")) {
+                std::vector<std::pair<std::string, int>> give;
+                for (const auto &item : armory) {
+                    if (item.kind == 3) {
+                        give.emplace_back(std::string(reinterpret_cast<const char *>(item.guid), 16), 5);
+                    }
+                }
+                Game::GiveToMe(give);
+            }
+            ImGui::InputText("Weapon filter", _weaponFilter, sizeof(_weaponFilter));
+            const std::string weaponFilter = _weaponFilter;
+            if (ImGui::BeginChild("armory", ImVec2(0.0f, 200.0f), true)) {
+                for (size_t i = 0; i < armory.size(); ++i) {
+                    const auto &item       = armory[i];
+                    const std::string text = fmt::format("[{}] {} ({})", item.group, item.uiName, item.name);
+                    if (!weaponFilter.empty() && text.find(weaponFilter) == std::string::npos) {
+                        continue;
+                    }
+                    if (ImGui::SmallButton(fmt::format("Give##w{}", i).c_str())) {
+                        Game::GiveToMe({{std::string(reinterpret_cast<const char *>(item.guid), 16), 1}});
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextUnformatted(text.c_str());
+                }
+            }
+            ImGui::EndChild();
+        }
         ImGui::InputText("Filter", _lookFilter, sizeof(_lookFilter));
         const std::string filter = _lookFilter;
         // One choice per slot: features (hair, tattoos...) are slots 0x10..0x1F, gear below.

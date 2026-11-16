@@ -184,6 +184,7 @@ namespace AvatarMP::Game {
 
         std::mutex gCatalogMutex;
         std::vector<CatalogItem> gCatalog;
+        std::vector<CatalogItem> gArmory;
         bool gCatalogLoaded = false;
 
         bool BodyOf(uintptr_t agent, Look *look) {
@@ -330,6 +331,33 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Makes an item in the agent's inventory, not worn (weapons, ammo). 0 given, -1 unknown,
+        // -2 refused, -3 crashed.
+        int Give(uintptr_t agent, const uint8_t *guid) {
+            __try {
+                const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
+                const uintptr_t type     = gFn.findType(database, guid);
+                const uintptr_t inv      = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                if (!type || !inv) {
+                    return -1;
+                }
+                gFn.setNotifications(inv, 0);
+                alignas(16) uint8_t info[0x30] {};
+                alignas(16) uint8_t ctx[0x80] {};
+                const int source = 5, reason = 0x17;
+                gFn.makeItemInfo(info, type, &source);
+                const uintptr_t item = gFn.createItem(agent, info);
+                if (!item) {
+                    return -2;
+                }
+                gFn.addCtxInit(ctx, &reason);
+                return gFn.addItem(inv, item, ctx) ? 0 : -2;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -3;
+            }
+        }
+
         // Takes an item we made back out of the inventory, unless it is worn. True if removed.
         bool TakeBack(uintptr_t agent, uintptr_t item) {
             __try {
@@ -411,6 +439,38 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    std::vector<CatalogItem> GetArmory() {
+        std::lock_guard lock(gCatalogMutex);
+        return gArmory;
+    }
+
+    std::string GiveItems(uintptr_t agent, const std::vector<std::pair<std::string, int>> &items) {
+        Resolve();
+        if (!gItemsUsable) {
+            return "items not usable";
+        }
+        int given = 0, failed = 0;
+        for (const auto &[guid, count] : items) {
+            if (guid.size() != 16) {
+                continue;
+            }
+            for (int i = 0; i < count; ++i) {
+                const int result = Give(agent, reinterpret_cast<const uint8_t *>(guid.data()));
+                if (result == 0) {
+                    ++given;
+                }
+                else {
+                    ++failed;
+                    Core::Trace("look: giving an item failed (%d)", result);
+                    break;
+                }
+            }
+        }
+        char report[64];
+        std::snprintf(report, sizeof(report), "%d given, %d failed", given, failed);
+        return report;
+    }
+
     std::vector<CatalogItem> GetCatalog() {
         std::lock_guard lock(gCatalogMutex);
         return gCatalog;
@@ -427,7 +487,7 @@ namespace AvatarMP::Game {
             return;
         }
         gCatalogLoaded = true;
-        std::vector<CatalogItem> items;
+        std::vector<CatalogItem> items, armory;
         const std::string path = Core::gProjectPath + "\\item_catalog.txt";
         FILE *file             = std::fopen(path.c_str(), "w");
         char name[128], uiName[128];
@@ -496,6 +556,19 @@ namespace AvatarMP::Game {
                     }
                 }
             }
+            // Weapons, weapon bases and ammo, for the weapons tab.
+            const std::string label = uiName;
+            const bool usable       = !label.empty() && label != "INVALID ITEM" && label.find("PLACEHOLDER") == std::string::npos && label.find("(CUT)") == std::string::npos && label[0] != '!' && label[0] != '|';
+            if (usable && !raw.hidden && ((raw.kind == 2 && raw.pouch == 13 && raw.slot == 4) || (raw.kind == 8 && named.find("weapon_base") != std::string::npos) || raw.kind == 3)) {
+                CatalogItem item {};
+                std::memcpy(item.guid, raw.guid, 16);
+                item.name   = name;
+                item.uiName = uiName;
+                item.kind   = raw.kind;
+                item.slot   = raw.slot;
+                item.group  = raw.kind == 3 ? "Ammo" : (raw.kind == 8 ? "Weapon bases" : "Weapons");
+                armory.push_back(std::move(item));
+            }
             if (!base && (feature || key >= 0) && !raw.hidden) {
                 CatalogItem item {};
                 std::memcpy(item.guid, raw.guid, 16);
@@ -514,6 +587,7 @@ namespace AvatarMP::Game {
         Core::Trace("look: catalog of %u item types, %zu wearable, written to %s", count, items.size(), path.c_str());
         std::lock_guard lock(gCatalogMutex);
         gCatalog = std::move(items);
+        gArmory  = std::move(armory);
     }
 
     bool ReadBody(uintptr_t agent, Look &look) {

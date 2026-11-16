@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace AvatarMP::Game {
@@ -33,6 +34,13 @@ namespace AvatarMP::Game {
     void LoadCatalog();
     // The gender and face a character has now, for the editor.
     bool ReadBody(uintptr_t agent, Look &look);
+    // Weapons and ammo of the catalog (kind 2 weapons, kind 8 weapon bases, kind 3 ammo), for the
+    // editor's weapons tab.
+    std::vector<CatalogItem> GetArmory();
+    // Server thread: puts items in a character's inventory (not worn; never saved). Returns a
+    // short report.
+    std::string GiveItems(uintptr_t agent, const std::vector<std::pair<std::string, int>> &guidsAndCounts);
+
     // Gives a character a look; returns a short report for the trace.
     // remote: another player's character: body and outfit pieces only. Its inventory shares item
     // objects with the local player's (docs/re/clone_items.md): items made there froze the game.

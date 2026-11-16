@@ -490,6 +490,7 @@ namespace AvatarMP::Game {
         Look_t gLocalBody;   // what our character has now, for the editor
         std::unordered_map<uint64_t, Look_t> gRemoteLooks;
         Shared::Entities::PlayerWeapon gLocalWeapon;
+        std::vector<std::pair<std::string, int>> gToGive; // item GUIDs (16 bytes) and counts
         std::unordered_map<uint64_t, Shared::Entities::PlayerWeapon> gRemoteWeapons;
         ULONGLONG gLocalBodyReadAt = 0;
 
@@ -1004,6 +1005,14 @@ namespace AvatarMP::Game {
                         wear       = true;
                     }
                 }
+                std::vector<std::pair<std::string, int>> give;
+                {
+                    std::lock_guard lock(gLookMutex);
+                    give.swap(gToGive);
+                }
+                if (!give.empty()) {
+                    Core::Trace("native: items given to us: %s", GiveItems(agent, give).c_str());
+                }
                 if (wear && !(mine == gMyLookWorn)) {
                     gMyLookWorn = mine;
                     Core::Trace("native: our look: %s", ApplyLook(agent, mine, false).c_str());
@@ -1122,6 +1131,11 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gLookMutex);
         look = gLocalBody;
         return look.known != 0;
+    }
+
+    void GiveToMe(const std::vector<std::pair<std::string, int>> &items) {
+        std::lock_guard lock(gLookMutex);
+        gToGive.insert(gToGive.end(), items.begin(), items.end());
     }
 
     bool GetLocalWeapon(Shared::Entities::PlayerWeapon &weapon) {

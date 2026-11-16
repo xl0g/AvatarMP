@@ -99,6 +99,7 @@ namespace AvatarMP::Core {
         Shared::Entities::PlayerLook _wornLook; // the look our character was last given
         std::map<uint32_t, std::string> _lookChoice; // slot -> item instance name
         char _lookFilter[64] {};
+        char _weaponFilter[64] {};
         // The local player's animation variables to the server, 20 times a second (all of them
         // twice a second, the rest only what changed).
         void SendAnimation();
