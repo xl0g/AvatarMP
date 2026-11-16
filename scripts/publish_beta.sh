@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Usage: scripts/publish_beta.sh [--no-build]
+# Builds the client, the proxy and the launcher, then publishes the build for the testers' launcher:
+# each file once under files/<sha256> (only those not already there are uploaded), then
+# manifest.txt, which names them and the server to connect to. The launcher itself goes up as
+# AvatarMPLauncher.exe, the link to hand out.
+#
+# AVATARMP_R2_REMOTE      rclone destination, e.g. r2:avatarmp-beta (see docs/BETA.md)
+# AVATARMP_UPDATE_URL     public URL of that bucket, e.g. https://pub-xxxx.r2.dev (baked into the launcher)
+# AVATARMP_PUBLIC_SERVER  "host port" the testers connect to, e.g. "abc.ply.gg 12345"
+set -euo pipefail
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+remote=${AVATARMP_R2_REMOTE:?set AVATARMP_R2_REMOTE (rclone remote:bucket)}
+url=${AVATARMP_UPDATE_URL:?set AVATARMP_UPDATE_URL (public bucket URL)}
+server=${AVATARMP_PUBLIC_SERVER:?set AVATARMP_PUBLIC_SERVER (\"host port\")}
+command -v rclone >/dev/null || { echo "rclone is needed (sudo pacman -S rclone)" >&2; exit 1; }
+bin=$repo/builds/build-prod-64/bin
+runtime=(msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids vcruntime140 vcruntime140_1 concrt140)
+
+if [[ ${1:-} != --no-build ]]; then
+    for target in AvatarMPClient AvatarMPProxy; do
+        "$repo/scripts/build_windows_container.sh" "$target" Release
+    done
+    FW_CMAKE_ARGS="${FW_CMAKE_ARGS:-} -DAVATARMP_UPDATE_URL=$url" "$repo/scripts/build_windows_container.sh" AvatarMPLauncher Release
+fi
+[[ -f "$repo/_external/redist/msvcp140.dll" ]] || { echo "Run scripts/deploy_game.sh once first (it fetches the C++ runtime)" >&2; exit 1; }
+
+# What goes in the game folder: as scripts/deploy_game.sh lays it out.
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/AvatarMP"
+rsync -a --exclude dinput8.dll --exclude AvatarMPLauncher.exe --exclude afop_dump.exe --exclude '*.flag' --exclude logs --exclude trace.log \
+    --exclude 'vulkan-1.dll' --exclude 'vk_swiftshader*' --exclude item_catalog.txt --exclude npc_configs.txt --exclude server.txt --exclude imgui.ini \
+    --exclude '*.pdb' --exclude '*.ilk' --exclude '*.lib' --exclude '*.exp' "$bin/" "$stage/AvatarMP/"
+cp "$bin/dinput8.dll" "$stage/"
+for dll in "${runtime[@]}"; do
+    cp "$repo/_external/redist/$dll.dll" "$stage/"
+done
+
+version="$(git -C "$repo" describe --always --dirty) $(date -u +%Y-%m-%dT%H:%MZ)"
+manifest=$stage.manifest
+{
+    echo "version $version"
+    echo "server $server"
+    (cd "$stage" && find . -type f -printf '%P\n' | sort) | while read -r path; do
+        sum=$(sha256sum "$stage/$path" | cut -d' ' -f1)
+        size=$(stat -c %s "$stage/$path")
+        echo "file $sum $size $path"
+    done
+} > "$manifest"
+
+# Content-addressed: a file is uploaded only when its hash is new.
+existing=$(rclone lsf "$remote/files/" 2>/dev/null || true)
+uploaded=0
+while read -r kind sum size path; do
+    [[ $kind == file ]] || continue
+    if ! grep -qx "$sum" <<<"$existing"; then
+        rclone copyto "$stage/$path" "$remote/files/$sum" --s3-no-check-bucket
+        existing+=$'\n'"$sum"
+        uploaded=$((uploaded + 1))
+        echo "uploaded $path"
+    fi
+done < "$manifest"
+rclone copyto "$bin/AvatarMPLauncher.exe" "$remote/AvatarMPLauncher.exe" --s3-no-check-bucket
+rclone copyto "$manifest" "$remote/manifest.txt" --s3-no-check-bucket --header-upload "Cache-Control: no-cache"
+rm -f "$manifest"
+echo "Published $version: $uploaded new file(s). Launcher: $url/AvatarMPLauncher.exe"
