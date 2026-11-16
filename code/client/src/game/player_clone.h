@@ -2,9 +2,13 @@
 
 #include "server_world.h"
 
+#include "shared/entities/player_entity.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace AvatarMP::Game {
     // Remote players shown with the game's own player character (docs/re/remote_player.md): for
@@ -27,6 +31,12 @@ namespace AvatarMP::Game {
     // The local player's animation variables, encoded for AnimationState: those changed since the
     // last call, or all of them. Empty when there is nothing to send.
     std::string CaptureLocalAnimation(bool all);
+
+    // Looks (shared/entities/player_entity.h): the local player's, read on the game's server
+    // thread every few seconds (false until known), and the remote players' to give their
+    // characters.
+    bool GetLocalLook(Shared::Entities::PlayerLook &look);
+    void SetNativeLooks(std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks);
 
     // A remote player's animation variables, applied to their character a little later, in step
     // with their pose (which is shown delayed too).

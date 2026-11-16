@@ -323,12 +323,109 @@ namespace AvatarMP::Game {
             return agent;
         }
 
+        // --- Looks (docs/re/remote_appearance.md section 5) ---
+        // The server customization component S = *(agent+0x1F8) of each player agent; the game
+        // replicates it to the client, whose replica rebuilds the body from it.
+        using Look_t              = Shared::Entities::PlayerLook;
+        using SetIsMale_t         = void(__fastcall *)(uintptr_t, uint8_t);
+        using SetFacialValue_t    = void(__fastcall *)(uintptr_t, const int *, float);
+        using GetFacialValue_t    = float(__fastcall *)(uintptr_t, const int *);
+        using ProfileFacialWrite_t = void(__fastcall *)(uintptr_t, const int *, float);
+        SetIsMale_t gSetIsMale           = nullptr;
+        SetFacialValue_t gSetFacialValue = nullptr;
+        GetFacialValue_t gGetFacialValue = nullptr;
+        ProfileFacialWrite_t ProfileFacialWrite_original = nullptr;
+        bool gLooksResolved = false;
+        // SetFacialValue ends by writing the value into the real player's profile (shared with our
+        // characters): that write is skipped while we set a character's face.
+        thread_local bool tSuppressProfileWrites = false;
+
+        void __fastcall ProfileFacialWrite(uintptr_t profile, const int *type, float value) {
+            if (tSuppressProfileWrites) {
+                return;
+            }
+            ProfileFacialWrite_original(profile, type, value);
+        }
+
+        bool ResolveLooks() {
+            if (gLooksResolved) {
+                return gSetIsMale && gSetFacialValue && gGetFacialValue && ProfileFacialWrite_original;
+            }
+            gLooksResolved   = true;
+            const auto check = [](const char *name, const char *pattern, uintptr_t rva) -> uintptr_t {
+                const uintptr_t found = FindPattern(pattern);
+                if (found != gBase + rva) {
+                    Core::Trace("native: %s found at %p, expected %p", name, reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + rva));
+                    return 0;
+                }
+                return found;
+            };
+            gSetIsMale              = reinterpret_cast<SetIsMale_t>(check("SetIsMale", "48 89 5C 24 08 57 48 83 EC 20 48 8B 41 58 0F B6", 0xD71D30));
+            gSetFacialValue         = reinterpret_cast<SetFacialValue_t>(check("SetFacialValue", "40 55 57 48 83 EC 38 83 3A 12 48 8B", 0xD710C0));
+            gGetFacialValue         = reinterpret_cast<GetFacialValue_t>(check("GetFacialValue", "48 83 EC 28 48 8B 49 50 48 85 C9 74", 0xCF5AA0));
+            const uintptr_t profile = check("profile facial write", "48 89 5C 24 08 57 48 83 EC 30 48 63 02 0F 29 74", 0x10E1410);
+            if (profile && MH_CreateHook(reinterpret_cast<void *>(profile), reinterpret_cast<LPVOID>(&ProfileFacialWrite), reinterpret_cast<void **>(&ProfileFacialWrite_original)) == MH_OK) {
+                MH_EnableHook(reinterpret_cast<void *>(profile));
+            }
+            const bool ok = gSetIsMale && gSetFacialValue && gGetFacialValue && ProfileFacialWrite_original;
+            Core::Trace("native: looks %s", ok ? "usable" : "NOT usable");
+            return ok;
+        }
+
+        uintptr_t Customization(uintptr_t agent) {
+            uintptr_t s = 0;
+            return ReadPointer(agent + 0x1F8, &s) ? s : 0;
+        }
+
+        bool ReadLook(uintptr_t agent, Look_t *look) {
+            __try {
+                const uintptr_t s = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                const uintptr_t g = s ? *reinterpret_cast<const uintptr_t *>(s + 0x58) : 0;
+                if (!g) {
+                    return false;
+                }
+                look->isMale = *reinterpret_cast<const uint8_t *>(g + 0x60);
+                for (int t = 0; t < 18; ++t) {
+                    look->facial[t] = gGetFacialValue(s, &t);
+                }
+                look->known = 1;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool WriteLook(uintptr_t agent, const Look_t *look) {
+            __try {
+                const uintptr_t s = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                if (!s) {
+                    return false;
+                }
+                gSetIsMale(s, look->isMale);
+                for (int t = 0; t < 18; ++t) {
+                    gSetFacialValue(s, &t, look->facial[t]);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        std::mutex gLookMutex;
+        Look_t gLocalLook;
+        std::unordered_map<uint64_t, Look_t> gRemoteLooks;
+        ULONGLONG gLocalLookReadAt = 0;
+
         // The characters, on the server thread only.
         struct Clone {
             uint64_t index    = 0; // in the GUID, from 1
             uintptr_t agent   = 0;
             uint64_t playerId = 0; // 0: parked
             ULONGLONG placedAt = 0;
+            ULONGLONG shownAt  = 0; // when it was given to its player
+            Look_t look;          // as last given
         };
         std::vector<Clone> gClones;
         bool gBroken = false;
@@ -770,6 +867,26 @@ namespace AvatarMP::Game {
     }
 
     void ProcessNativePlayers(uintptr_t worldOwner) {
+        // Our own look, for the others, every 2 seconds.
+        if (const ULONGLONG at = GetTickCount64(); at - gLocalLookReadAt >= 2000) {
+            gLocalLookReadAt = at;
+            uintptr_t manager = 0, real = 0, agent = 0;
+            ReadPointer(worldOwner + kOwnerClientManager, &manager);
+            if (manager) {
+                ReadPointer(manager + kManagerClient, &real);
+            }
+            if (real) {
+                ReadPointer(real + kClientAgent, &agent);
+            }
+            Look_t look;
+            if (agent && ResolveLooks() && ReadLook(agent, &look)) {
+                std::lock_guard lock(gLookMutex);
+                if (!(gLocalLook == look)) {
+                    Core::Trace("native: our look: %s, face %.2f %.2f %.2f ...", look.isMale ? "male" : "female", look.facial[0], look.facial[1], look.facial[2]);
+                }
+                gLocalLook = look;
+            }
+        }
         if (gClones.empty() && !gAnyPose.load(std::memory_order_relaxed)) {
             return;
         }
@@ -817,9 +934,29 @@ namespace AvatarMP::Game {
                 }
                 it->playerId = pose.playerId;
                 it->placedAt = 0;
+                it->shownAt  = now;
+                it->look     = {};
                 Core::Trace("native: player %llu shown by character %llu", static_cast<unsigned long long>(pose.playerId), static_cast<unsigned long long>(it->index));
                 std::lock_guard lock(gMutex);
                 gPlayerOfIndex[it->index] = pose.playerId;
+            }
+            // Its player's look, once it is there (half a second on) and whenever it changes.
+            if (now - it->shownAt >= 500) {
+                Look_t wanted;
+                {
+                    std::lock_guard lock(gLookMutex);
+                    if (const auto found = gRemoteLooks.find(pose.playerId); found != gRemoteLooks.end()) {
+                        wanted = found->second;
+                    }
+                }
+                if (wanted.known && !(wanted == it->look) && ResolveLooks()) {
+                    tSuppressProfileWrites = true;
+                    const bool ok          = WriteLook(it->agent, &wanted);
+                    tSuppressProfileWrites = false;
+                    it->look               = wanted;
+                    Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
+                        ok ? "done" : "CRASHED (caught)");
+                }
             }
             // The server's copy follows too (5 times a second), so the game knows where it is.
             if (now - it->placedAt >= 200) {
@@ -858,6 +995,20 @@ namespace AvatarMP::Game {
         gSentStance = gLocalStance;
         gSentAny    = true;
         return out;
+    }
+
+    bool GetLocalLook(Shared::Entities::PlayerLook &look) {
+        std::lock_guard lock(gLookMutex);
+        look = gLocalLook;
+        return look.known != 0;
+    }
+
+    void SetNativeLooks(std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks) {
+        std::lock_guard lock(gLookMutex);
+        gRemoteLooks.clear();
+        for (auto &[id, look] : looks) {
+            gRemoteLooks[id] = look;
+        }
     }
 
     void ApplyRemoteAnimation(uint64_t playerId, const std::string &data) {

@@ -11,7 +11,9 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <iterator>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -167,6 +169,11 @@ namespace AvatarMP {
         bot->traversal = pose.traversal;
         bot->charged   = pose.charged;
         bot->jumps     = pose.jumps;
+        bot->look      = anchor->look;
+        if (_botLook >= 0 && bot->look.known) {
+            bot->look.isMale = static_cast<uint8_t>(_botLook);
+            std::copy(std::begin(_botFace), std::end(_botFace), std::begin(bot->look.facial));
+        }
         // Its animation as the player's was then, to everyone (the player sees their own copy).
         if (pose.animation && pose.animation.get() != _botAnimationSent) {
             _botAnimationSent = pose.animation.get();
@@ -259,8 +266,17 @@ namespace AvatarMP {
             _botMode = BotMode::Off;
             Say("Bot removed.");
         }
+        else if (what == "look") {
+            // Test: the bot looks like you, or the other gender with a random face.
+            const std::string how = args.size() > 1 ? args[1] : "";
+            _botLook              = how == "male" ? 1 : (how == "female" ? 0 : -1);
+            for (auto &value : _botFace) {
+                value = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
+            }
+            Say(_botLook < 0 ? "The bot looks like you." : fmt::format("The bot is {} with a random face.", how));
+        }
         else {
-            Say("/bot follow | record | stop | play | off");
+            Say("/bot follow | record | stop | play | off | look [male|female]");
         }
     }
 

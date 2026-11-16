@@ -60,6 +60,9 @@ namespace AvatarMP {
         uint64_t _anchorId    = 0;
         std::shared_ptr<const std::string> _anchorAnimationAll;
         const std::string *_botAnimationSent = nullptr;
+        // /bot look: -1 the anchor's look, else this gender (1 male) and face.
+        int _botLook = -1;
+        float _botFace[18] {};
         std::deque<TrailPose> _botTrail;
         std::vector<TrailPose> _recording; // times from 0
         bool _recordingNow         = false;

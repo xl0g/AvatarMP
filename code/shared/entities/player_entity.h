@@ -12,6 +12,17 @@ namespace AvatarMP::Shared::Entities {
 
     // A connected player's avatar. The server creates one per connection and makes it the
     // connection's viewer; its transform is the player's character once the client drives it.
+    // How a player's character looks, as their own game has it (docs/re/remote_appearance.md):
+    // gender and the 18 face sliders. Gear, hair and the other features are not covered yet.
+    struct PlayerLook {
+        uint8_t known  = 0;
+        uint8_t isMale = 0;
+        uint8_t reserved[2] {};
+        float facial[18] {};
+
+        bool operator==(const PlayerLook &) const = default;
+    };
+
     class PlayerEntity : public Replication::NetworkEntity {
       public:
         static constexpr const char *kTypeName = "AvatarMP::Player";
@@ -26,6 +37,7 @@ namespace AvatarMP::Shared::Entities {
         uint8_t traversal = 0; // 0 none, 1 step up, 2 vault/climb
         uint8_t charged   = 0; // the last jump was a charged (power) jump
         uint16_t jumps    = 0; // counts the owner's jumps: a change is a new jump
+        PlayerLook look;
 
         void SerializeFields(Replication::FieldSerializer &fields) override {
             fields.Field(crouched);
@@ -33,6 +45,7 @@ namespace AvatarMP::Shared::Entities {
             fields.Field(traversal);
             fields.Field(charged);
             fields.Field(jumps);
+            fields.Field(look);
         }
 
         void OnSerializeConstruction(Replication::FieldSerializer &fields) override {

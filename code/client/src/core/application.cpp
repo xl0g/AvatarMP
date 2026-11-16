@@ -319,6 +319,7 @@ namespace AvatarMP::Core {
         _remotePlayers.clear();
         _nametags.clear();
         std::vector<Game::RemotePlayerPose> poses;
+        std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks;
         static ULONGLONG lastReport = 0;
         const bool report           = GetTickCount64() - lastReport >= 5000;
         if (report) {
@@ -355,6 +356,10 @@ namespace AvatarMP::Core {
                         player->charged   = movement.jumpHeight > 2.0f ? 1 : 0;
                         player->jumps     = static_cast<uint16_t>(movement.jumpCount);
                     }
+                    Shared::Entities::PlayerLook look;
+                    if (Game::GetLocalLook(look) && !(player->look == look)) {
+                        player->look = look;
+                    }
                 }
                 return;
             }
@@ -390,6 +395,7 @@ namespace AvatarMP::Core {
                 pose.yawRate = turn.rate;
             }
             poses.push_back(pose);
+            looks.emplace_back(pose.playerId, player->look);
             _nametags.push_back({player->nickname, shown.position});
             std::string sync = "no character";
             Game::PuppetStats stats;
@@ -404,6 +410,7 @@ namespace AvatarMP::Core {
             Game::PublishAnimationPoses(nullptr, 0);
             Game::SetRemotePlayers({});
             Game::SetNativePlayers(poses.data(), poses.size());
+            Game::SetNativeLooks(std::move(looks));
         }
         else {
             Game::SetNativePlayers(nullptr, 0);
