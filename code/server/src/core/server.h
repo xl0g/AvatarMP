@@ -5,7 +5,10 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <cstdint>
 #include <deque>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -47,7 +50,16 @@ namespace AvatarMP {
             uint8_t traversal;
             uint8_t charged;
             uint16_t jumps;
+            // The player's animation variables at that time (an AnimationState, all of them).
+            std::shared_ptr<const std::string> animation;
         };
+        // The animation variables of the player the bot copies, as rebuilt from their messages.
+        void OnAnimationState(uint64_t senderId, const std::string &data);
+        std::map<uint16_t, std::string> _anchorAnimation;
+        int32_t _anchorStance = 0;
+        uint64_t _anchorId    = 0;
+        std::shared_ptr<const std::string> _anchorAnimationAll;
+        const std::string *_botAnimationSent = nullptr;
         std::deque<TrailPose> _botTrail;
         std::vector<TrailPose> _recording; // times from 0
         bool _recordingNow         = false;

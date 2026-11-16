@@ -83,6 +83,12 @@ namespace AvatarMP::Core {
         char _npcConfig[96]        = "navi_rainforest_hunter_male1";
         bool _exactPlacement       = true;
         bool _driveAnimation       = true;
+        bool _nativePlayers        = true;
+        // The local player's animation variables to the server, 20 times a second (all of them
+        // twice a second, the rest only what changed).
+        void SendAnimation();
+        ULONGLONG _animationSentAt     = 0;
+        ULONGLONG _animationFullSentAt = 0;
         std::string _status;
         int _charactersTraced = 0;
         int _keyEdgesTraced   = 0;

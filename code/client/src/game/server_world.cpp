@@ -993,7 +993,7 @@ namespace AvatarMP::Game {
         void __fastcall WorldOwnerTick(uintptr_t worldOwner) {
             WorldOwnerTick_original(worldOwner);
             OnServerTick(worldOwner);
-            ProcessPlayerClone(worldOwner);
+            ProcessNativePlayers(worldOwner);
         }
     } // namespace
 

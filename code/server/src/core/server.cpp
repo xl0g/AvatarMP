@@ -1,6 +1,7 @@
 #include "server.h"
 
 #include "shared/entities/player_entity.h"
+#include "shared/rpc/animation_state.h"
 
 #include <core_modules.h>
 #include <logging/logger.h>
@@ -13,9 +14,26 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 namespace AvatarMP {
     void Server::PostInit() {
+        // Each player's animation variables go to everyone else, as they are (lossy and in order:
+        // a newer one replaces a lost one, and all of them come twice a second).
+        if (auto *net = GetNetworkingEngine()->GetNetworkServer()) {
+            net->RegisterRPC<Shared::RPC::AnimationState>([this, net](const Shared::RPC::AnimationState &payload, MafiaNet::Packet *packet) {
+                auto *repl   = net->GetReplicationManager();
+                auto *sender = repl ? repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid)) : nullptr;
+                if (!sender || payload.data.empty()) {
+                    return;
+                }
+                Shared::RPC::AnimationState relayed;
+                relayed.playerId = sender->GetNetworkID();
+                relayed.data     = payload.data;
+                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, packet->guid, Framework::Networking::Channel::Presentation);
+                OnAnimationState(relayed.playerId, payload.data);
+            });
+        }
 
         Framework::Logging::GetLogger("AvatarMP")->info("Server ready");
     }
@@ -69,10 +87,15 @@ namespace AvatarMP {
         }
 
         const double now = Seconds();
-        const TrailPose current {now, anchor->position, anchor->velocity, anchor->rotation, anchor->crouched, anchor->airType, anchor->traversal, anchor->charged, anchor->jumps};
+        if (_anchorId != anchor->GetNetworkID()) {
+            _anchorId = anchor->GetNetworkID();
+            _anchorAnimation.clear();
+            _anchorAnimationAll.reset();
+        }
+        const TrailPose current {now, anchor->position, anchor->velocity, anchor->rotation, anchor->crouched, anchor->airType, anchor->traversal, anchor->charged, anchor->jumps, _anchorAnimationAll};
         const auto changed = [&](const TrailPose &last) {
             return last.position != current.position || last.rotation != current.rotation || last.crouched != current.crouched || last.airType != current.airType || last.traversal != current.traversal
-                || last.jumps != current.jumps;
+                || last.jumps != current.jumps || last.animation != current.animation;
         };
         const bool moved = _botTrail.empty() || changed(_botTrail.back());
         if (moved) {
@@ -144,6 +167,51 @@ namespace AvatarMP {
         bot->traversal = pose.traversal;
         bot->charged   = pose.charged;
         bot->jumps     = pose.jumps;
+        // Its animation as the player's was then, to everyone (the player sees their own copy).
+        if (pose.animation && pose.animation.get() != _botAnimationSent) {
+            _botAnimationSent = pose.animation.get();
+            if (auto *net = GetNetworkingEngine()->GetNetworkServer()) {
+                Shared::RPC::AnimationState message;
+                message.playerId = _botId;
+                message.data     = *pose.animation;
+                net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
+            }
+        }
+    }
+
+    void Server::OnAnimationState(uint64_t senderId, const std::string &data) {
+        if (senderId != _anchorId || data.size() < 6) {
+            return;
+        }
+        // stance, count, then {index, size, bytes} records (shared/rpc/animation_state.h).
+        const auto *p   = reinterpret_cast<const uint8_t *>(data.data());
+        const auto *end = p + data.size();
+        std::memcpy(&_anchorStance, p, 4);
+        uint16_t count = 0;
+        std::memcpy(&count, p + 4, 2);
+        p += 6;
+        for (uint16_t i = 0; i < count && p + 4 <= end; ++i) {
+            uint16_t index = 0, size = 0;
+            std::memcpy(&index, p, 2);
+            std::memcpy(&size, p + 2, 2);
+            p += 4;
+            if (p + size > end) {
+                break;
+            }
+            _anchorAnimation[index].assign(reinterpret_cast<const char *>(p), size);
+            p += size;
+        }
+        auto all = std::make_shared<std::string>();
+        all->append(reinterpret_cast<const char *>(&_anchorStance), 4);
+        const auto records = static_cast<uint16_t>(_anchorAnimation.size());
+        all->append(reinterpret_cast<const char *>(&records), 2);
+        for (const auto &[index, bytes] : _anchorAnimation) {
+            const auto size = static_cast<uint16_t>(bytes.size());
+            all->append(reinterpret_cast<const char *>(&index), 2);
+            all->append(reinterpret_cast<const char *>(&size), 2);
+            all->append(bytes);
+        }
+        _anchorAnimationAll = std::move(all);
     }
 
     void Server::Say(const std::string &text) {

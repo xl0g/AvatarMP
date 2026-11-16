@@ -4,6 +4,7 @@
 #include "trace.h"
 
 #include "game/player_clone.h"
+#include "shared/rpc/animation_state.h"
 #include "game/camera.h"
 #include "game/local_player.h"
 #include "game/puppet_animation.h"
@@ -52,7 +53,14 @@ namespace AvatarMP::Core {
         Game::InitServerWorld();
         Game::InitCamera();
         Game::InitPuppetAnimation();
-        Game::InitPlayerCloneClient();
+        Game::InitNativePlayers();
+        if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
+            net->RegisterRPC<Shared::RPC::AnimationState>([](const Shared::RPC::AnimationState &payload, MafiaNet::Packet *) {
+                if (payload.playerId && !payload.data.empty()) {
+                    Game::ApplyRemoteAnimation(payload.playerId, payload.data);
+                }
+            });
+        }
         Framework::Logging::GetLogger("AvatarMP")->info("Client initialized");
     }
 
@@ -266,6 +274,29 @@ namespace AvatarMP::Core {
         }
     } // namespace
 
+    void Application::SendAnimation() {
+        auto *net = GetNetworkingEngine()->GetNetworkClient();
+        if (!net || net->GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
+            return;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now - _animationSentAt < 50) {
+            return;
+        }
+        _animationSentAt = now;
+        const bool all   = now - _animationFullSentAt >= 500;
+        Shared::RPC::AnimationState message;
+        message.data = Game::CaptureLocalAnimation(all);
+        if (message.data.empty()) {
+            return;
+        }
+        if (all) {
+            _animationFullSentAt = now;
+        }
+        // A client's only peer is the server.
+        net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
+    }
+
     void Application::SyncPlayers() {
         auto *replication = Framework::CoreModules::GetReplication();
         if (!replication) {
@@ -273,6 +304,7 @@ namespace AvatarMP::Core {
                 _remotePlayers.clear();
                 Game::SetRemotePlayers({});
                 Game::PublishAnimationPoses(nullptr, 0);
+                Game::SetNativePlayers(nullptr, 0);
             }
             return;
         }
@@ -368,8 +400,17 @@ namespace AvatarMP::Core {
             _remotePlayers.push_back(fmt::format("{}  {:.1f} m away  -  {}  -  {}{}, jump #{}{}{}", player->nickname, hasLocal ? glm::distance(player->position, localPosition) : 0.0f, sync,
                 player->crouched ? "crouched, " : "", air, player->jumps, player->charged ? " (power)" : "", player->traversal == 2 ? ", climbing" : (player->traversal == 1 ? ", step up" : "")));
         });
-        Game::PublishAnimationPoses(poses.data(), poses.size());
-        Game::SetRemotePlayers(std::move(poses));
+        if (_nativePlayers) {
+            Game::PublishAnimationPoses(nullptr, 0);
+            Game::SetRemotePlayers({});
+            Game::SetNativePlayers(poses.data(), poses.size());
+        }
+        else {
+            Game::SetNativePlayers(nullptr, 0);
+            Game::PublishAnimationPoses(poses.data(), poses.size());
+            Game::SetRemotePlayers(std::move(poses));
+        }
+        SendAnimation();
     }
 
     void Application::PostUpdate() {
@@ -442,16 +483,9 @@ namespace AvatarMP::Core {
         if (ImGui::Checkbox("Drive animation", &_driveAnimation)) {
             Game::SetPuppetAnimation(_driveAnimation);
         }
-        // Test (docs/re/remote_player.md): a second player character from the game's own server,
-        // 3 m in front of the player. Once per session.
-        if (ImGui::Button("Test: player clone")) {
-            Game::LocalPlayerState player;
-            if (Game::ReadLocalPlayer(player)) {
-                const float position[3] {player.position[0] + 3.0f * std::sin(player.heading), player.position[1], player.position[2] + 3.0f * std::cos(player.heading)};
-                Game::RequestPlayerClone(position, player.heading);
-                Trace("player clone requested");
-            }
-        }
+        // Remote players as the game's own player character (docs/re/remote_player.md), or as
+        // NPCs (the "Remote NPC" config).
+        ImGui::Checkbox("Players as player characters", &_nativePlayers);
 
         if (offline) {
             if (ImGui::Button("Connect")) {
