@@ -311,6 +311,55 @@ namespace AvatarMP::Game {
 
         uint8_t gCreateInfo[kCreateInfoSize];
 
+        // A character made from the real player's data would load their saved inventory with the
+        // same item instance ids: both inventories would then share item objects, and changing one
+        // froze the game (docs/re/clone_items.md). The load is skipped while we make a character;
+        // it keeps its template items and default features, all with ids of its own.
+        using LoadSavedInventory_t = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        LoadSavedInventory_t LoadSavedInventory_original = nullptr;
+        using SetNotifications_t                         = void(__fastcall *)(uintptr_t, uint8_t);
+        SetNotifications_t gSetNotifications             = nullptr;
+        thread_local bool tMakingCharacter               = false;
+        std::atomic<int> gLoadsSkipped {0};
+
+        uintptr_t __fastcall LoadSavedInventory(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
+            if (tMakingCharacter) {
+                ++gLoadsSkipped;
+                return 0;
+            }
+            return LoadSavedInventory_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+        }
+
+        void InstallInventoryGuard() {
+            static bool done = false;
+            if (done) {
+                return;
+            }
+            done             = true;
+            const auto load  = FindPattern("40 53 55 56 57 41 54 41 55 41 56 41 57 48 81 EC 88 00 00 00 4C 8B F1");
+            const auto notif = FindPattern("4C 8D 49 28 88 91 21 02 00 00 4C 8D");
+            gSetNotifications = notif == gBase + 0xC06100 ? reinterpret_cast<SetNotifications_t>(notif) : nullptr;
+            if (load == gBase + 0xB74D10 && MH_CreateHook(reinterpret_cast<void *>(load), reinterpret_cast<LPVOID>(&LoadSavedInventory), reinterpret_cast<void **>(&LoadSavedInventory_original)) == MH_OK) {
+                MH_EnableHook(reinterpret_cast<void *>(load));
+            }
+            Core::Trace("native: saved-inventory load at %p (expected %p) %s, notifications switch %p", reinterpret_cast<void *>(load), reinterpret_cast<void *>(gBase + 0xB74D10),
+                LoadSavedInventory_original ? "guarded" : "NOT guarded", reinterpret_cast<void *>(gSetNotifications));
+        }
+
+        bool QuietInventory(uintptr_t agent) {
+            __try {
+                const uintptr_t inv = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                if (!inv || !gSetNotifications) {
+                    return false;
+                }
+                gSetNotifications(inv, 0);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // Makes one player agent; 0 if it failed. Sets broken when the game may be left with a
         // half-made one (no more tries then).
         uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, bool *broken) {
@@ -364,10 +413,23 @@ namespace AvatarMP::Game {
                 *broken = true;
                 return 0;
             }
-            const bool created = CallClientFn(gFn.createAgent, client);
-            uintptr_t agent    = 0;
+            InstallInventoryGuard();
+            if (!LoadSavedInventory_original) {
+                Core::Trace("native: the saved-inventory load is not guarded: no character made");
+                *broken = true;
+                return 0;
+            }
+            const int skippedBefore = gLoadsSkipped.load();
+            tMakingCharacter        = true;
+            const bool created      = CallClientFn(gFn.createAgent, client);
+            uintptr_t agent         = 0;
             ReadPointer(client + kClientAgent, &agent);
-            if (!created || !agent || !CallClientFn(gFn.initAgent, client)) {
+            const bool initialised = created && agent && CallClientFn(gFn.initAgent, client);
+            tMakingCharacter       = false;
+            // Its inventory never mirrors into the shared character data.
+            const bool quiet = agent && QuietInventory(agent);
+            Core::Trace("native: character %llu: saved inventory load skipped %d time(s), notifications off: %s", static_cast<unsigned long long>(index), gLoadsSkipped.load() - skippedBefore, quiet ? "yes" : "NO");
+            if (!initialised) {
                 Core::Trace("native: creating agent %p CRASHED (caught)", reinterpret_cast<void *>(agent));
                 *broken = true;
                 return 0;
