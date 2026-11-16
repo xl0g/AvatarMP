@@ -1,0 +1,176 @@
+#include <utils/safe_win32.h>
+
+#include "session_start.h"
+
+#include "patterns.h"
+
+#include "core/trace.h"
+
+#include <MinHook.h>
+
+#include <atomic>
+#include <cstdint>
+
+namespace AvatarMP::Game {
+    namespace {
+        using ModuleUpdate_t                 = void(__fastcall *)(uintptr_t);
+        using SelectProfileByIndex_t         = uint8_t(__fastcall *)(uintptr_t, uint32_t, uintptr_t);
+        using GetProfileEntry_t              = uintptr_t(__fastcall *)(uintptr_t, uint32_t);
+        ModuleUpdate_t ModuleUpdate_original = nullptr;
+        SelectProfileByIndex_t gSelectProfile = nullptr;
+        GetProfileEntry_t gGetProfileEntry    = nullptr;
+        uintptr_t gBase                       = 0;
+        uintptr_t gClientModuleGlobal         = 0; // RClient_Module*
+
+        // Build-specific (docs/re/session_start.md).
+        constexpr uintptr_t kMainMenuStageRva = 0x64C9EE8;
+        constexpr uintptr_t kLocalStageRva    = 0x64C9F18;
+        constexpr uintptr_t kInGameStageRva   = 0x64C9DC8;
+
+        std::atomic_bool gWanted {false};
+
+        struct Frontend {
+            uintptr_t game, fe, pm, flags, stageVtable;
+            int localMode;
+            uint8_t selected;
+            uint32_t profiles;
+        };
+
+        bool ReadFrontend(Frontend *out) {
+            __try {
+                const uintptr_t module = *reinterpret_cast<const uintptr_t *>(gClientModuleGlobal);
+                out->game              = module ? *reinterpret_cast<const uintptr_t *>(module + 0x128) : 0;
+                if (!out->game) {
+                    return false;
+                }
+                out->fe = *reinterpret_cast<const uintptr_t *>(out->game + 0xD0);
+                const uintptr_t stages = *reinterpret_cast<const uintptr_t *>(out->game + 0xD8);
+                const uintptr_t stage  = stages ? *reinterpret_cast<const uintptr_t *>(stages) : 0;
+                out->stageVtable       = stage ? *reinterpret_cast<const uintptr_t *>(stage) : 0;
+                if (!out->fe) {
+                    return false;
+                }
+                out->pm        = out->fe + 0x330;
+                out->flags     = *reinterpret_cast<const uintptr_t *>(out->fe + 0xC50);
+                out->localMode = *reinterpret_cast<const int *>(out->fe + 0xDA0);
+                out->selected  = *reinterpret_cast<const uint8_t *>(out->pm + 0x6C0);
+                out->profiles  = *reinterpret_cast<const uint32_t *>(out->pm + 0x28);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // The "Continue" profile: the largest last-used time (entry+0xE0).
+        int ContinueIndex(const Frontend &f) {
+            __try {
+                int best            = -1;
+                uint64_t bestTime   = 0;
+                for (uint32_t i = 0; i < f.profiles && i < 64; ++i) {
+                    const uintptr_t entry = gGetProfileEntry(f.pm, i);
+                    if (!entry) {
+                        continue;
+                    }
+                    const uint64_t time = *reinterpret_cast<const uint64_t *>(entry + 0xE0);
+                    if (best < 0 || time > bestTime) {
+                        best     = static_cast<int>(i);
+                        bestTime = time;
+                    }
+                }
+                return best;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
+            }
+        }
+
+        // What the SelectProfile node does: select, then the UI flags (loading screen).
+        bool Select(const Frontend &f, int index) {
+            __try {
+                if (!gSelectProfile(f.pm, static_cast<uint32_t>(index), 0)) {
+                    return false;
+                }
+                if (f.flags) {
+                    auto *flags = reinterpret_cast<uint32_t *>(f.flags);
+                    *flags      = (*flags & ~0x800u) | 0x200000u;
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void Tick() {
+            Frontend f {};
+            if (!ReadFrontend(&f)) {
+                return;
+            }
+            static ULONGLONG lastTrace = 0;
+            const ULONGLONG now        = GetTickCount64();
+            if (now - lastTrace >= 1000) {
+                lastTrace = now;
+                Core::Trace("start: stage +0x%llX%s, local mode %d, %u profiles, selected %u, waiting to start: %s", static_cast<unsigned long long>(f.stageVtable ? f.stageVtable - gBase : 0),
+                    f.stageVtable == gBase + kMainMenuStageRva ? " (main menu)" : (f.stageVtable == gBase + kLocalStageRva ? " (loading)" : (f.stageVtable == gBase + kInGameStageRva ? " (in game)" : "")), f.localMode, f.profiles, f.selected,
+                    gWanted ? "yes" : "no");
+            }
+            if (f.stageVtable != gBase + kMainMenuStageRva) {
+                if (f.stageVtable == gBase + kLocalStageRva || f.stageVtable == gBase + kInGameStageRva) {
+                    gWanted = false; // started
+                }
+                return;
+            }
+            // Only the local game (the online path must never be taken), and once.
+            if (f.localMode != 1 || f.selected) {
+                return;
+            }
+            const int index = ContinueIndex(f);
+            if (index < 0) {
+                return;
+            }
+            // Refused while the profile manager is busy: tried again next frame.
+            if (Select(f, index)) {
+                Core::Trace("start: profile %d selected, the world starts", index);
+                gWanted = false;
+            }
+        }
+
+        void __fastcall ModuleUpdate(uintptr_t self) {
+            ModuleUpdate_original(self);
+            if (gWanted.load(std::memory_order_relaxed)) {
+                Tick();
+            }
+        }
+    } // namespace
+
+    bool InitSessionStart() {
+        gBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        // RClient_Module* global, from GetClientGame: mov rax, [rip+disp32].
+        if (const auto getGame = FindPattern("48 8B 05 ? ? ? ? 48 85 C0 74 08 48 8B 80 28")) {
+            gClientModuleGlobal = getGame + 7 + *reinterpret_cast<const int32_t *>(getGame + 3);
+        }
+        // SelectProfileByIndex: protector stub, so through the call in the SelectProfile node.
+        if (const auto node = FindPattern("40 53 48 83 EC 20 48 8B CA BA 01 00 00 00 E8 ? ? ? ? 48 8B 1D ? ? ? ? 48 85 DB 74 47 48"); node && *reinterpret_cast<const uint8_t *>(node + 0x43) == 0xE8) {
+            gSelectProfile = reinterpret_cast<SelectProfileByIndex_t>(node + 0x48 + *reinterpret_cast<const int32_t *>(node + 0x44));
+        }
+        gGetProfileEntry  = reinterpret_cast<GetProfileEntry_t>(FindPattern("39 51 28 76 0B 48 8B 41 20 8B D2 48"));
+        const auto update = FindPattern("40 57 48 83 EC 40 80 3D ? ? ? ? 00 48 8B F9");
+        Core::Trace("start: client module global %p (expected %p), SelectProfileByIndex %p (expected %p), GetProfileEntry %p, RClient_Module::Update %p", reinterpret_cast<void *>(gClientModuleGlobal),
+            reinterpret_cast<void *>(gBase + 0x9ADB058), reinterpret_cast<void *>(gSelectProfile), reinterpret_cast<void *>(gBase + 0x3CD9DD0), reinterpret_cast<void *>(gGetProfileEntry), reinterpret_cast<void *>(update));
+        if (gClientModuleGlobal != gBase + 0x9ADB058 || reinterpret_cast<uintptr_t>(gSelectProfile) != gBase + 0x3CD9DD0 || !gGetProfileEntry || update != gBase + 0x35FC1F0) {
+            Core::Trace("start: not where expected, the world is not started from the mod");
+            return false;
+        }
+        const auto status = MH_CreateHook(reinterpret_cast<void *>(update), reinterpret_cast<LPVOID>(&ModuleUpdate), reinterpret_cast<void **>(&ModuleUpdate_original));
+        if (status == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(update));
+        }
+        return status == MH_OK;
+    }
+
+    void RequestSessionStart() {
+        gWanted = true;
+        Core::Trace("start: the world will be started from the main menu");
+    }
+} // namespace AvatarMP::Game

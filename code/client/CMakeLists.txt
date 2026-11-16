@@ -13,6 +13,7 @@ set(AVATARMP_CLIENT_FILES
     src/game/player_clone.cpp
     src/game/puppet_animation.cpp
     src/game/session_guard.cpp
+    src/game/session_start.cpp
     src/game/server_world.cpp
     src/game/state_probe.cpp
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
