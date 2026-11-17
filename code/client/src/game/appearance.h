@@ -45,8 +45,8 @@ namespace AvatarMP::Game {
     // refilled (reserve and clips) as the game's own script node does (docs/re/ammo.md).
     std::string RefillAmmo(uintptr_t agent, const std::vector<std::string> &ammoGuids, int rounds);
 
-    // Gives a character a look; returns a short report for the trace.
-    // remote: another player's character: body and outfit pieces only. Its inventory shares item
-    // objects with the local player's (docs/re/clone_items.md): items made there froze the game.
-    std::string ApplyLook(uintptr_t agent, const Look &look, bool remote);
+    // shared: a remote character still sharing the local player's character data (body and outfit
+    // pieces only: items there froze the game). clone: any remote character (no gear swap: its
+    // client replica crashed calling a null function right after, 2026-11-17).
+    std::string ApplyLook(uintptr_t agent, const Look &look, bool shared, bool clone);
 } // namespace AvatarMP::Game

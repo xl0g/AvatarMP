@@ -1059,7 +1059,7 @@ namespace AvatarMP::Game {
                 }
                 if (wear && !(mine == gMyLookWorn)) {
                     gMyLookWorn = mine;
-                    Core::Trace("native: our look: %s", ApplyLook(agent, mine, false).c_str());
+                    Core::Trace("native: our look: %s", ApplyLook(agent, mine, false, false).c_str());
                 }
             }
         }
@@ -1129,7 +1129,7 @@ namespace AvatarMP::Game {
                     it->look   = wanted;
                     it->lookAt = now;
                     Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
-                        ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end()).c_str());
+                        ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true).c_str());
                 }
             }
             // The server's copy follows too (5 times a second), so the game knows where it is (not

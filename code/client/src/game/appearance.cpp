@@ -724,7 +724,7 @@ namespace AvatarMP::Game {
         return gBodyUsable && BodyOf(agent, &look);
     }
 
-    std::string ApplyLook(uintptr_t agent, const Look &look, bool remote) {
+    std::string ApplyLook(uintptr_t agent, const Look &look, bool remote, bool clone) {
         Resolve();
         std::string report;
         Dressed &dressed = gDressed[agent];
@@ -773,7 +773,7 @@ namespace AvatarMP::Game {
             Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : (gearBase ? ", gear base" : ""));
             uintptr_t created = 0, removedOld = 0;
             const int result  = overrideKey >= 0 ? SetOverride(agent, overrideKey, look.items[i])
-                                : (remote ? -4 : (gearBase ? WearGearBase(agent, look.items[i], &created, &removedOld) : Wear(agent, look.items[i], &created)));
+                                : (remote ? -4 : (gearBase ? (clone ? -4 : WearGearBase(agent, look.items[i], &created, &removedOld)) : Wear(agent, look.items[i], &created)));
             if (removedOld) {
                 // Gone from the game: never touched again.
                 dressed.made.erase(std::remove(dressed.made.begin(), dressed.made.end(), removedOld), dressed.made.end());
