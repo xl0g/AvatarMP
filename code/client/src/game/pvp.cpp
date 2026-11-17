@@ -253,7 +253,7 @@ namespace AvatarMP::Game {
                 }
             }
             if (attacker == gLocalAgent.load() && gHitTraces.fetch_add(1) < 20) {
-                Core::Trace("pvp: our hit damage (shot %p)", reinterpret_cast<void *>(shot));
+                Core::Trace("pvp: our hit damage (shot %p, hit %d, target %p)", reinterpret_cast<void *>(shot), HitFlag(shot) ? 1 : 0, reinterpret_cast<void *>(AgentOfHandle(shot + 0x50)));
             }
             HitDamage_original(pool, attacker, weapon, shot, a, b);
         }
