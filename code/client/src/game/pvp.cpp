@@ -6,6 +6,8 @@
 
 #include "core/trace.h"
 
+#include <MinHook.h>
+
 #include <atomic>
 #include <cmath>
 #include <mutex>
@@ -26,6 +28,63 @@ namespace AvatarMP::Game {
         std::vector<std::pair<uint64_t, float>> gDealt;
         // Per character: the health we last set it to (what its player reported).
         std::unordered_map<uintptr_t, float> gMirrored;
+
+        // Our server agent and our characters of other players, for the relation hooks below.
+        std::atomic<uintptr_t> gLocalAgent {0};
+        std::mutex gAgentsMutex;
+        std::vector<uintptr_t> gCharacterAgents;
+
+        bool IsPvpPair(uintptr_t a, uintptr_t b) {
+            const uintptr_t local = gLocalAgent.load();
+            if (!local || a == b || (a != local && b != local)) {
+                return false;
+            }
+            const uintptr_t other = a == local ? b : a;
+            std::lock_guard lock(gAgentsMutex);
+            for (const auto agent : gCharacterAgents) {
+                if (agent == other) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Server agent relations (vtable 0x145975C38, docs/re/weapons.md 6.1): players are friends
+        // (same faction, and our characters of others share our party), which skips the damage of
+        // a hit. Between us and another player's character they are enemies instead.
+        using Relation_t = bool(__fastcall *)(uintptr_t, uintptr_t);
+        Relation_t IsFriendly_original = nullptr;
+        Relation_t IsHostile_original  = nullptr;
+        std::atomic<int> gRelationTraces {0};
+
+        bool __fastcall IsFriendly(uintptr_t self, uintptr_t other) {
+            if (IsPvpPair(self, other)) {
+                if (gRelationTraces.fetch_add(1) < 5) {
+                    Core::Trace("pvp: %p and %p are enemies (friendly check)", reinterpret_cast<void *>(self), reinterpret_cast<void *>(other));
+                }
+                return false;
+            }
+            return IsFriendly_original(self, other);
+        }
+
+        bool __fastcall IsHostile(uintptr_t self, uintptr_t other) {
+            if (IsPvpPair(self, other)) {
+                return true;
+            }
+            return IsHostile_original(self, other);
+        }
+
+        // Hitscan hit -> damage event (0x1409A5E60): traced, to see hits on our characters of others.
+        using HitDamage_t = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint8_t, uint8_t);
+        HitDamage_t HitDamage_original = nullptr;
+        std::atomic<int> gHitTraces {0};
+
+        void __fastcall HitDamage(uintptr_t pool, uintptr_t attacker, uintptr_t weapon, uintptr_t shot, uint8_t a, uint8_t b) {
+            if (attacker == gLocalAgent.load() && gHitTraces.fetch_add(1) < 20) {
+                Core::Trace("pvp: our hit damage (shot %p)", reinterpret_cast<void *>(shot));
+            }
+            HitDamage_original(pool, attacker, weapon, shot, a, b);
+        }
 
         bool ReadHealth(uintptr_t agent, float *health) {
             __try {
@@ -98,6 +157,17 @@ namespace AvatarMP::Game {
         gSetHealth        = health == gBase + 0x9D7A80 ? reinterpret_cast<SetHealth_t>(health) : nullptr;
         gKill             = kill == gBase + 0xD13CB0 ? reinterpret_cast<Kill_t>(kill) : nullptr;
         Core::Trace("pvp: SetHealth %p, Kill %p", reinterpret_cast<void *>(gSetHealth), reinterpret_cast<void *>(gKill));
+        const auto friendly = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 84 C0 75 35 48 8B 8B 90 06 00 00");
+        const auto hostile  = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 84 C0 74 35 48 8B 8B 90 06 00 00");
+        const auto hit      = FindPattern("4C 89 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 48 8D AC 24 50 C0 FF FF");
+        const bool friendlyOk = friendly == gBase + 0xD130A0
+                                && MH_CreateHook(reinterpret_cast<void *>(friendly), reinterpret_cast<LPVOID>(&IsFriendly), reinterpret_cast<void **>(&IsFriendly_original)) == MH_OK;
+        const bool hostileOk = hostile == gBase + 0xD13100
+                               && MH_CreateHook(reinterpret_cast<void *>(hostile), reinterpret_cast<LPVOID>(&IsHostile), reinterpret_cast<void **>(&IsHostile_original)) == MH_OK;
+        const bool hitOk = hit == gBase + 0x9A5E60
+                           && MH_CreateHook(reinterpret_cast<void *>(hit), reinterpret_cast<LPVOID>(&HitDamage), reinterpret_cast<void **>(&HitDamage_original)) == MH_OK;
+        Core::Trace("pvp: friendly check %p (%s), hostile check %p (%s), hit damage %p (%s)", reinterpret_cast<void *>(friendly), friendlyOk ? "hooked" : "NOT hooked",
+                    reinterpret_cast<void *>(hostile), hostileOk ? "hooked" : "NOT hooked", reinterpret_cast<void *>(hit), hitOk ? "hooked" : "NOT hooked");
         return gSetHealth && gKill;
     }
 
@@ -106,6 +176,14 @@ namespace AvatarMP::Game {
             return;
         }
         AllowFriendlyDamage(localAgent);
+        gLocalAgent = localAgent;
+        {
+            std::lock_guard lock(gAgentsMutex);
+            gCharacterAgents.clear();
+            for (const auto &character : characters) {
+                gCharacterAgents.push_back(character.agent);
+            }
+        }
         float mine = -1.0f, max = 0.0f;
         ReadHealth(localAgent, &mine);
         ReadMaxHealth(localAgent, &max);
