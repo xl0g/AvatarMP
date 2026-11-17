@@ -31,14 +31,18 @@
 namespace AvatarMP::Game {
     namespace {
         uintptr_t gBase = 0;
-        using AddCharacterCopy_t       = void(__fastcall *)(uintptr_t, uintptr_t);
+        using AddCharacterCopy_t       = int(__fastcall *)(uintptr_t, uintptr_t);
         AddCharacterCopy_t gAddCharacterCopy = nullptr;
+        using AccountCopy_t            = void(__fastcall *)(uintptr_t, uintptr_t, char, char);
+        AccountCopy_t gAccountCopy     = nullptr;
         using NewCharacter_t                 = int(__fastcall *)(uintptr_t);
         using SelectCurrent_t                = void(__fastcall *)(uintptr_t);
         using Field_t                        = uintptr_t(__fastcall *)(uintptr_t, uint16_t);
         NewCharacter_t gNewCharacter         = nullptr;
         SelectCurrent_t gSelectCurrent       = nullptr;
         Field_t gField                       = nullptr;
+        // Remote characters get a copy of our character of their own (clone_character.md).
+        constexpr bool gOwnCharacters        = true;
 
         // ---------------------------------------------------------------------------------------
         // Server side: making player agents (docs/re/remote_player.md sections 1 and 5)
@@ -121,6 +125,9 @@ namespace AvatarMP::Game {
                 gNewCharacter  = create == gBase + 0x103B4A0 ? reinterpret_cast<NewCharacter_t>(create) : nullptr;
                 gSelectCurrent = select == gBase + 0x108C5A0 ? reinterpret_cast<SelectCurrent_t>(select) : nullptr;
                 gField         = field == gBase + 0x1075CC0 ? reinterpret_cast<Field_t>(field) : nullptr;
+                const uintptr_t account = FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 20 44 88 44 24 18 57 41 54 41 55 41 56 41 57 48 83 EC 20 0F");
+                gAccountCopy            = account == gBase + 0x10CD370 ? reinterpret_cast<AccountCopy_t>(account) : nullptr;
+                Core::Trace("native: account copy %p", reinterpret_cast<void *>(gAccountCopy));
                 Core::Trace("native: new character %p, select %p, field %p", reinterpret_cast<void *>(gNewCharacter), reinterpret_cast<void *>(gSelectCurrent), reinterpret_cast<void *>(gField));
                 Core::Trace("native: AddCharacterCopy at %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0x103B6D0));
             }
@@ -229,6 +236,82 @@ namespace AvatarMP::Game {
             return true;
         }
 
+        // Field handle -> storage (docs/re/clone_character.md section 1).
+        uintptr_t FieldOf(uintptr_t handle) {
+            return gField(handle - *reinterpret_cast<const uint16_t *>(handle), *reinterpret_cast<const uint16_t *>(handle + 2));
+        }
+
+        uintptr_t ListOf(uintptr_t handle, uint32_t *count) {
+            const auto storage = reinterpret_cast<const uintptr_t *>(FieldOf(handle));
+            *count             = storage ? *reinterpret_cast<const uint32_t *>(storage + 1) : 0;
+            return storage ? storage[0] : 0;
+        }
+
+        void Rekey(uintptr_t id, uint64_t k0, uint64_t k1) {
+            auto q = reinterpret_cast<uint64_t *>(id);
+            if (q[0] | q[1]) {
+                q[0] ^= k0;
+                q[1] ^= k1;
+            }
+        }
+
+        bool CopyCharacter(uintptr_t connection, uintptr_t realLogin, uintptr_t ownLogin, uintptr_t realChar, uintptr_t client) {
+            __try {
+                *reinterpret_cast<int *>(connection) = 0xC;
+                std::memcpy(reinterpret_cast<void *>(ownLogin + 0x3F8), reinterpret_cast<const void *>(realLogin + 0x3F8), 16);
+                *reinterpret_cast<uintptr_t *>(ownLogin + 0x408) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x408);
+                *reinterpret_cast<uintptr_t *>(ownLogin + 0x410) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x410);
+                const int index    = gAddCharacterCopy(ownLogin, realChar);
+                const uintptr_t copy = *reinterpret_cast<const uintptr_t *>(ownLogin + 0x3E0);
+                if (index != 0 || !copy || copy == realChar) {
+                    Core::Trace("native: character copy FAILED (index %d, copy %p, real %p)", index, reinterpret_cast<void *>(copy), reinterpret_cast<void *>(realChar));
+                    return false;
+                }
+                gAccountCopy(FieldOf(ownLogin + 0x3D0), FieldOf(realLogin + 0x3D0), 0, 1);
+                const uintptr_t inventory = FieldOf(copy + 0x3D8), realInventory = FieldOf(realChar + 0x3D8);
+                uint32_t records = 0, realRecords = 0, entries = 0, parts = 0;
+                const uintptr_t record = ListOf(inventory + 0x70, &records), realRecord = ListOf(realInventory + 0x70, &realRecords);
+                if (records && record == realRecord) {
+                    Core::Trace("native: character copy shares the real item records: NOT used");
+                    return false;
+                }
+                // One key per character: its client's address.
+                const uint64_t k0 = 0x415641544152504DULL, k1 = static_cast<uint64_t>(client) | 1;
+                uint8_t before[16] {}, realBefore[16] {}, after[16] {}, realAfter[16] {};
+                if (records) {
+                    std::memcpy(before, reinterpret_cast<const void *>(FieldOf(record + 0x38) + 8), 16);
+                    std::memcpy(realBefore, reinterpret_cast<const void *>(FieldOf(realRecord + 0x38) + 8), 16);
+                }
+                for (uint32_t i = 0; i < records; ++i) {
+                    const uintptr_t r = record + i * 0x80;
+                    Rekey(FieldOf(r + 0x38) + 8, k0, k1);
+                    uint32_t count = 0;
+                    const uintptr_t list = ListOf(r + 0x44, &count);
+                    for (uint32_t j = 0; j < count; ++j) {
+                        Rekey(list + j * 0x18 + 8, k0, k1);
+                    }
+                    parts += count;
+                }
+                const uintptr_t entry = ListOf(inventory + 0x3C, &entries);
+                for (uint32_t i = 0; i < entries; ++i) {
+                    Rekey(FieldOf(entry + i * 0x40 + 0x38) + 8, k0, k1);
+                }
+                if (records) {
+                    std::memcpy(after, reinterpret_cast<const void *>(FieldOf(record + 0x38) + 8), 16);
+                    std::memcpy(realAfter, reinterpret_cast<const void *>(FieldOf(realRecord + 0x38) + 8), 16);
+                }
+                Core::Trace("native: character copied (copy %p of %p): %u records, %u parts, %u pouch entries re-keyed; first id %016llx -> %016llx, real's %016llx -> %016llx (%s)",
+                    reinterpret_cast<void *>(copy), reinterpret_cast<void *>(realChar), records, parts, entries, *reinterpret_cast<unsigned long long *>(before + 8),
+                    *reinterpret_cast<unsigned long long *>(after + 8), *reinterpret_cast<unsigned long long *>(realBefore + 8), *reinterpret_cast<unsigned long long *>(realAfter + 8),
+                    std::memcmp(realBefore, realAfter, 16) == 0 ? "unchanged" : "CHANGED");
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                Core::Trace("native: character copy CRASHED (caught)");
+                return false;
+            }
+        }
+
         // Its own character data: the fresh one its constructor made, given a deep copy of the real
         // player's current character (same gpid), so nothing the game does to the character reaches
         // the real player's data. *shared tells whether it fell back to sharing the real one.
@@ -243,37 +326,14 @@ namespace AvatarMP::Game {
                 const uintptr_t ownLogin  = *reinterpret_cast<const uintptr_t *>(connection + kConnectionLogin);
                 const uintptr_t realChar  = realLogin ? *reinterpret_cast<const uintptr_t *>(realLogin + 0x3E0) : 0;
                 *shared                   = true;
-                // Its own character data: a NEW character in the fresh data its persistence made
-                // (docs/re/clone_items.md section 7). Sharing the real player's made both inventories
-                // share item objects, which froze or crashed the game. Its persistence is parked
-                // (state 0xC) first: it never loads or stores anything.
-                // Off (2026-11-17): a new character came out grey, and every look change on it then
-                // crashed the client. The character shares the real player's data again, with body,
-                // outfit pieces, weapon and riding only (stable before).
-                // On again with docs/re/remote_gear.md: the crashes on looks were the replicated
-                // "item added" messages, now avoided.
-                // Off again: a new character crashed with any look, even body only (2026-11-17).
-                // Hair, tattoos and gear are dressed on its replica client side instead.
-                constexpr bool kOwnCharacter = false;
-                if (kOwnCharacter && gNewCharacter && gSelectCurrent && gField && ownLogin && realChar) {
-                    *reinterpret_cast<int *>(connection) = 0xC;
-                    const int index    = gNewCharacter(ownLogin);
-                    const uintptr_t list = *reinterpret_cast<const uintptr_t *>(gField(ownLogin + 0x3D8 - *reinterpret_cast<const uint16_t *>(ownLogin + 0x3D8), *reinterpret_cast<const uint16_t *>(ownLogin + 0x3DA)));
-                    const uintptr_t made = list ? list + static_cast<uintptr_t>(index) * 0x438 : 0;
-                    if (index >= 0 && made) {
-                        const uintptr_t profile = gField(made + 0x430 - *reinterpret_cast<const uint16_t *>(made + 0x430), *reinterpret_cast<const uint16_t *>(made + 0x432));
-                        const uintptr_t gpid    = profile ? gField(profile + 0x38 - *reinterpret_cast<const uint16_t *>(profile + 0x38), *reinterpret_cast<const uint16_t *>(profile + 0x3A)) : 0;
-                        if (gpid) {
-                            std::memcpy(reinterpret_cast<void *>(gpid), reinterpret_cast<const void *>(realLogin + 0x3F8), 16);
-                            // (Marking it customized/gendered through the profile's fields corrupted the
-                            // heap: crash 0.3 s after it was made, 2026-11-17. Not done.)
-                            std::memcpy(reinterpret_cast<void *>(ownLogin + 0x3F8), reinterpret_cast<const void *>(realLogin + 0x3F8), 16);
-                            *reinterpret_cast<uintptr_t *>(ownLogin + 0x408) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x408);
-                            *reinterpret_cast<uintptr_t *>(ownLogin + 0x410) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x410);
-                            gSelectCurrent(ownLogin);
-                            *shared = *reinterpret_cast<const uintptr_t *>(ownLogin + 0x3E0) != made;
-                        }
-                    }
+                // Its own character data (docs/re/clone_character.md section 6): the game's own
+                // "one character to a fresh account" copy of the real player's character into the
+                // fresh data its constructor made, with every item instance id re-keyed so none is
+                // shared with the real player's items (shared ids froze or crashed the game). Its
+                // persistence is parked (state 0xC): it never loads or stores anything.
+                // (Earlier tries, off: sharing the real data; a NEW character, grey and crashing.)
+                if (gOwnCharacters && gAddCharacterCopy && gAccountCopy && gField && ownLogin && realChar && ownLogin != realLogin) {
+                    *shared = !CopyCharacter(connection, realLogin, ownLogin, realChar, client);
                 }
                 if (*shared) {
                     *reinterpret_cast<uintptr_t *>(connection + kConnectionLogin) = realLogin;
@@ -1218,6 +1278,11 @@ namespace AvatarMP::Game {
     }
 
     void DressRemoteReplicas() {
+        // Characters with data of their own wear their items on the game's server (ApplyLook), which
+        // replicates them; dressing replicas from outside crashed.
+        if (gOwnCharacters) {
+            return;
+        }
         static ULONGLONG last = 0;
         const ULONGLONG now   = GetTickCount64();
         if (now - last < 250) {
