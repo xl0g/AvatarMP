@@ -47,6 +47,9 @@ namespace AvatarMP::Game {
 
         uintptr_t gBase = 0;
         std::atomic_bool gEnabled {true};
+        // Movement only (speed, direction, turn): no crouch/jump state requests (human puppets
+        // crouched and aimed with them).
+        std::atomic_bool gMotionOnly {false};
 
         // Poses for the hook: two buffers, the one readers use is flipped after the other is
         // written. A reader racing a flip at worst sees a pose one frame old.
@@ -362,7 +365,7 @@ namespace AvatarMP::Game {
                 thread_local std::unordered_map<uintptr_t, uint32_t> lastState;
                 const uint32_t state = mine->crouched | (mine->airType << 8) | (mine->traversal << 16) | (static_cast<uint32_t>(mine->jumps & 0xFF) << 24);
                 auto &last           = lastState[agent];
-                if (last != state) {
+                if (last != state && !gMotionOnly.load(std::memory_order_relaxed)) {
                     const uint8_t lastAir = static_cast<uint8_t>(last >> 8);
                     int position          = -1;
                     uint8_t crouching     = 0;
@@ -424,5 +427,9 @@ namespace AvatarMP::Game {
 
     void SetPuppetAnimation(bool enabled) {
         gEnabled = enabled;
+    }
+
+    void SetPuppetMotionOnly(bool motionOnly) {
+        gMotionOnly = motionOnly;
     }
 } // namespace AvatarMP::Game
