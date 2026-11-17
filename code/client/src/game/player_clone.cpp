@@ -246,7 +246,11 @@ namespace AvatarMP::Game {
                 // (docs/re/clone_items.md section 7). Sharing the real player's made both inventories
                 // share item objects, which froze or crashed the game. Its persistence is parked
                 // (state 0xC) first: it never loads or stores anything.
-                if (gNewCharacter && gSelectCurrent && gField && ownLogin && realChar) {
+                // Off (2026-11-17): a new character came out grey, and every look change on it then
+                // crashed the client. The character shares the real player's data again, with body,
+                // outfit pieces, weapon and riding only (stable before).
+                constexpr bool kOwnCharacter = false;
+                if (kOwnCharacter && gNewCharacter && gSelectCurrent && gField && ownLogin && realChar) {
                     *reinterpret_cast<int *>(connection) = 0xC;
                     const int index    = gNewCharacter(ownLogin);
                     const uintptr_t list = *reinterpret_cast<const uintptr_t *>(gField(ownLogin + 0x3D8 - *reinterpret_cast<const uint16_t *>(ownLogin + 0x3D8), *reinterpret_cast<const uint16_t *>(ownLogin + 0x3DA)));
