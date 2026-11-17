@@ -61,6 +61,8 @@ namespace AvatarMP::Game {
         // Per character: the health we last set it to (what its player reported).
         std::unordered_map<uintptr_t, float> gMirrored;
         std::unordered_map<uint64_t, ULONGLONG> gHitAt;
+        // Characters that died here (their body is gone on the client: never used again).
+        std::vector<uintptr_t> gDiedAgents;
         // Players whose character is dead here (until they report health again).
         std::unordered_map<uint64_t, bool> gDead;
 
@@ -706,6 +708,9 @@ namespace AvatarMP::Game {
                 std::lock_guard lock(gMutex);
                 // Dead for its player, or still dead here (not brought back yet): left where it fell.
                 gDead[character.playerId] = character.health <= 0.0f || now <= 0.0f;
+                if (now <= 0.0f && std::find(gDiedAgents.begin(), gDiedAgents.end(), character.agent) == gDiedAgents.end()) {
+                    gDiedAgents.push_back(character.agent);
+                }
             }
             if (character.health <= 0.0f) {
                 if (now > 0.0f) {
@@ -715,14 +720,8 @@ namespace AvatarMP::Game {
             }
             else if (now <= 0.0f) {
                 // Dead here, alive for its player: brought back, at most every 2 s.
-                auto &at = gRevivedAt[character.agent];
-                if (GetTickCount64() - at >= 2000) {
-                    at = GetTickCount64();
-                    Revive(character.agent, target);
-                    float after = 0.0f;
-                    ReadHealth(character.agent, &after);
-                    Core::Trace("pvp: player %llu's character brought back to life (health now %.1f)", static_cast<unsigned long long>(character.playerId), after);
-                }
+                // (Not brought back to life: its body stays gone on the client. It is replaced by a
+                // new character instead, see HasDied.)
                 // What it has now (the game may give it less than asked): not a loss to report.
                 float current = 0.0f;
                 ReadHealth(character.agent, &current);
@@ -755,6 +754,11 @@ namespace AvatarMP::Game {
             }
         }
         gClientCharacters[gClientNext.fetch_add(1) % kClientSlots].store(replica, std::memory_order_relaxed);
+    }
+
+    bool HasDied(uintptr_t agent) {
+        std::lock_guard lock(gMutex);
+        return std::find(gDiedAgents.begin(), gDiedAgents.end(), agent) != gDiedAgents.end();
     }
 
     bool IsDeadHere(uint64_t playerId) {

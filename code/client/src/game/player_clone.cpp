@@ -61,7 +61,7 @@ namespace AvatarMP::Game {
         // Our agents' GUIDs: this tag, then the character's index. The client tells its replicas
         // apart by them.
         constexpr uint64_t kGuidTag  = 0x415641544152504DULL;
-        constexpr size_t kMaxClones  = 15;
+        constexpr size_t kMaxClones  = 64; // including those retired after dying
         constexpr float kParking[3]  = {0.0f, -2000.0f, 0.0f};
 
         using OperatorNew_t        = void *(__fastcall *)(size_t);
@@ -586,6 +586,7 @@ namespace AvatarMP::Game {
             ULONGLONG shownAt  = 0; // when it was given to its player
             Look_t look;          // as last given
             ULONGLONG lookAt = 0;
+            bool spent       = false; // died: parked for good (its body is gone on the client)
         };
         std::vector<Clone> gClones;
         bool gBroken = false;
@@ -1202,6 +1203,28 @@ namespace AvatarMP::Game {
         }
         const ULONGLONG now = GetTickCount64();
 
+        // Characters that died, once their player lives again: parked for good, and the player
+        // gets a new one (a dead character's body does not come back on the client).
+        for (auto &clone : gClones) {
+            if (!clone.playerId || clone.spent || !HasDied(clone.agent)) {
+                continue;
+            }
+            float health = -1.0f;
+            {
+                std::lock_guard lock(gLookMutex);
+                if (const auto found = gRemoteHealth.find(clone.playerId); found != gRemoteHealth.end()) {
+                    health = found->second;
+                }
+            }
+            if (health > 0.0f) {
+                Core::Trace("native: player %llu lives again: character %llu retired, a new one follows", static_cast<unsigned long long>(clone.playerId), static_cast<unsigned long long>(clone.index));
+                clone.spent    = true;
+                clone.playerId = 0;
+                Teleport(clone.agent, kParking, 0.0f);
+                std::lock_guard lock(gMutex);
+                gPlayerOfIndex.erase(clone.index);
+            }
+        }
         // Characters whose player left are parked, for the next one.
         for (auto &clone : gClones) {
             if (clone.playerId && std::none_of(poses.begin(), poses.end(), [&](const RemotePlayerPose &pose) {
@@ -1221,7 +1244,7 @@ namespace AvatarMP::Game {
             });
             if (it == gClones.end()) {
                 it = std::find_if(gClones.begin(), gClones.end(), [](const Clone &clone) {
-                    return clone.playerId == 0;
+                    return clone.playerId == 0 && !clone.spent;
                 });
                 if (it == gClones.end()) {
                     // A new character: at most one try a second, none once one has gone wrong.

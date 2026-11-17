@@ -31,6 +31,8 @@ namespace AvatarMP::Game {
     // characters, which the game's client then treats as enemies of each other (blood, impacts).
     void SetClientPlayer(uintptr_t agent);
     void SetClientCharacter(uintptr_t replica);
+    // Whether that character died here (game's server thread): it is then replaced, never reused.
+    bool HasDied(uintptr_t agent);
     // Whether that player's character is dead here (its body is then left where it fell).
     bool IsDeadHere(uint64_t playerId);
     // Damage we take from another player, applied on the next server tick.
