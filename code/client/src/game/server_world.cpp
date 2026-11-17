@@ -1150,6 +1150,18 @@ namespace AvatarMP::Game {
             SetVisible_original(agent, visible);
         }
 
+        // The per-frame visibility pass (0x1437CC190) hides an agent whenever this check
+        // (0x144264070(ctx, agent), cinematic/scripted hiding) says so: answered "hidden" for ours.
+        using HiddenCheck_t              = bool(__fastcall *)(uintptr_t, uintptr_t);
+        HiddenCheck_t HiddenCheck_original = nullptr;
+
+        bool __fastcall HiddenCheck(uintptr_t ctx, uintptr_t agent) {
+            if (agent && agent == gHiddenAgent.load(std::memory_order_relaxed)) {
+                return true;
+            }
+            return HiddenCheck_original(ctx, agent);
+        }
+
         bool HookSetVisible() {
             static int state = 0; // 0 not tried, 1 hooked, 2 failed
             if (state == 0) {
@@ -1159,8 +1171,13 @@ namespace AvatarMP::Game {
                 const bool ok = std::memcmp(reinterpret_cast<const void *>(target), "\xC7\x81\x4C\x0C\x00\x00\x00\x00\x80\xBF", 10) == 0
                                 && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&SetVisible), reinterpret_cast<void **>(&SetVisible_original)) == MH_OK
                                 && MH_EnableHook(reinterpret_cast<void *>(target)) == MH_OK;
-                state = ok ? 1 : 2;
-                Core::Trace("human: agent visibility setter %s", ok ? "hooked" : "NOT hooked");
+                const uintptr_t check = base + 0x4264070;
+                // mov [rsp+8],rbx; mov [rsp+10h],rsi; push rdi; sub rsp,20h; lea rdi,[rcx+28h]
+                const bool checkOk = std::memcmp(reinterpret_cast<const void *>(check), "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x57\x48\x83\xEC\x20\x48\x8D\x79\x28", 19) == 0
+                                     && MH_CreateHook(reinterpret_cast<void *>(check), reinterpret_cast<LPVOID>(&HiddenCheck), reinterpret_cast<void **>(&HiddenCheck_original)) == MH_OK
+                                     && MH_EnableHook(reinterpret_cast<void *>(check)) == MH_OK;
+                state = ok && checkOk ? 1 : 2;
+                Core::Trace("human: agent visibility setter %s, hidden check %s", ok ? "hooked" : "NOT hooked", checkOk ? "hooked" : "NOT hooked");
             }
             return state == 1;
         }
@@ -1184,21 +1201,9 @@ namespace AvatarMP::Game {
         }
         HookSetVisible();
         if (!visible) {
+            // Hidden through the game's own hiding check: no fight over the flags.
             gHiddenAgent = clientAgent;
-            // Every frame: the flag can also be written outside the setter.
-            __try {
-                if (*reinterpret_cast<const uint8_t *>(clientAgent + 0xCEC) == 0 && *reinterpret_cast<const uint8_t *>(clientAgent + 0xCEB) == 0) {
-                    return true;
-                }
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-            static int traces = 0;
-            if (traces++ < 10) {
-                Core::Trace("human: our Na'vi %p shown again (flags %u %u): hidden", reinterpret_cast<void *>(clientAgent), *reinterpret_cast<const uint8_t *>(clientAgent + 0xCEB),
-                    *reinterpret_cast<const uint8_t *>(clientAgent + 0xCEC));
-            }
+            return true;
         }
         else if (gHiddenAgent.load() == clientAgent) {
             gHiddenAgent = 0;

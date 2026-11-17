@@ -568,7 +568,9 @@ namespace AvatarMP::Core {
                 player->crouched ? "crouched, " : "", air, player->jumps, player->charged ? " (power)" : "", player->traversal == 2 ? ", climbing" : (player->traversal == 1 ? ", step up" : "")));
         });
         if (_nativePlayers) {
-            Game::PublishAnimationPoses(nullptr, 0);
+            if (!_playHuman) {
+                Game::PublishAnimationPoses(nullptr, 0);
+            }
             // Playing as a human: the puppet system walks a human NPC to our own pose, and our
             // Na'vi is hidden.
             if (_playHuman && hasLocal) {
@@ -578,6 +580,8 @@ namespace AvatarMP::Core {
                 me.heading     = local.heading;
                 me.velocity[0] = _localVelocity.x;
                 me.velocity[1] = _localVelocity.z;
+                // Animated and placed on our pose every frame on this client (puppet_animation).
+                Game::PublishAnimationPoses(&me, 1);
                 Game::SetRemotePlayers({me});
                 Game::SetAgentVisible(local.entity, false);
                 Game::SetPhantomlessConfig(_humanConfig);
