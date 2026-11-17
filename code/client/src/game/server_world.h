@@ -58,6 +58,10 @@ namespace AvatarMP::Game {
     void RequestTestSpawn(const float position[3], float heading);
     void RequestTestDespawn();
 
+    // Client agent shown or hidden (photo mode's "Toggle Agent Visibility", 0x143819850; docs/re/
+    // play_as_human.md). Re-applied every frame by whoever hides.
+    bool SetAgentVisible(uintptr_t clientAgent, bool visible);
+
     // The NPC config name of an agent (a client or server entity), or false.
     bool ReadAgentConfigName(uintptr_t agent, char *name, size_t size);
 } // namespace AvatarMP::Game

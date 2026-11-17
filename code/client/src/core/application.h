@@ -92,6 +92,11 @@ namespace AvatarMP::Core {
         bool _exactPlacement       = true;
         bool _driveAnimation       = true;
         bool _nativePlayers        = true;
+        // Play as a human (docs/re/play_as_human.md): our Na'vi hidden, a human NPC of this config
+        // walked to our pose every server tick.
+        bool _playHuman            = false;
+        bool _humanShown           = false;
+        char _humanConfig[96]      = "human_resistance_sniper_masked";
         // The appearance editor.
         void DrawLookEditor();
         bool _lookEditorVisible = false;

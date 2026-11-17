@@ -1136,4 +1136,22 @@ namespace AvatarMP::Game {
         uintptr_t holder = 0, config = 0;
         return agent && ReadPointer(agent + kAgentConfigHolder, &holder) && holder && ReadPointer(holder + kConfigHolderConfig, &config) && config && ReadEngineString(config + kConfigName, name, size);
     }
+    bool SetAgentVisible(uintptr_t clientAgent, bool visible) {
+        if (!clientAgent) {
+            return false;
+        }
+        __try {
+            // As the game's own setter does: +0xC4C = -1, +0xCEC the flag, +0xCED changed.
+            if (*reinterpret_cast<const uint8_t *>(clientAgent + 0xCEC) == (visible ? 1 : 0)) {
+                return true;
+            }
+            *reinterpret_cast<float *>(clientAgent + 0xC4C)   = -1.0f;
+            *reinterpret_cast<uint8_t *>(clientAgent + 0xCEC) = visible ? 1 : 0;
+            *reinterpret_cast<uint8_t *>(clientAgent + 0xCED) = 1;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
 } // namespace AvatarMP::Game

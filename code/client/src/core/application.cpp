@@ -1,5 +1,6 @@
 #include "application.h"
 
+#include <cstring>
 #include <MinHook.h>
 
 #include "client_player.h"
@@ -566,7 +567,26 @@ namespace AvatarMP::Core {
         });
         if (_nativePlayers) {
             Game::PublishAnimationPoses(nullptr, 0);
-            Game::SetRemotePlayers({});
+            // Playing as a human: the puppet system walks a human NPC to our own pose, and our
+            // Na'vi is hidden.
+            if (_playHuman && hasLocal) {
+                Game::RemotePlayerPose me;
+                me.playerId = 0xFFFFFFFFull;
+                std::memcpy(me.position, local.position, sizeof(me.position));
+                me.heading     = local.heading;
+                me.velocity[0] = _localVelocity.x;
+                me.velocity[1] = _localVelocity.z;
+                Game::SetRemotePlayers({me});
+                Game::SetAgentVisible(local.entity, false);
+                _humanShown = true;
+            }
+            else {
+                Game::SetRemotePlayers({});
+                if (_humanShown && hasLocal) {
+                    Game::SetAgentVisible(local.entity, true);
+                    _humanShown = false;
+                }
+            }
             Game::SetNativePlayers(poses.data(), poses.size());
             Game::SetNativeLooks(std::move(looks));
             Game::SetNativeWeapons(std::move(weapons));
@@ -649,6 +669,15 @@ namespace AvatarMP::Core {
         }
         if (ImGui::Checkbox("Drive animation", &_driveAnimation)) {
             Game::SetPuppetAnimation(_driveAnimation);
+        }
+        // Play as a human: the NPC config used for us (needs reconnecting the puppet to change).
+        if (ImGui::Checkbox("Play as human", &_playHuman)) {
+            Game::SetNpcConfig(_playHuman ? _humanConfig : _npcConfig);
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(260.0f);
+        if (ImGui::InputText("##humanconfig", _humanConfig, sizeof(_humanConfig)) && _playHuman) {
+            Game::SetNpcConfig(_humanConfig);
         }
         // Remote players as the game's own player character (docs/re/remote_player.md), or as
         // NPCs (the "Remote NPC" config).

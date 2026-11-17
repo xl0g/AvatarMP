@@ -1,0 +1,207 @@
+# Playing as a human (static analysis)
+
+Same build and conventions as `remote_player.md` (`afop.exe`, image base `0x140000000`). **[code]** = read
+in disassembly, **[inferred]** = deduced. Patterns marked "unique" were checked to have exactly one hit
+in the executable sections of **both** `afop.exe` and `afop_dump.exe`. Nothing here was run in game.
+
+Chosen approach (user): **(c) a spawned human NPC is "the player"**, the real Na'vi player agent stays
+alive but hidden. (a)/(b) are summarized in §7 only.
+
+## 0. Summary
+
+- There is **no playable human in the game**. The player body is picked from a per-character-type table
+  (§7) whose types are all Na'vi (`Invalid, Adult, Moth, Solek, SolekYoung`, string `0x145C3B560`).
+  `Agent.IsHuman` / `myIsHuman` are NPC-config flags; `myPlayerCharacters` / `myCoopPlayerCharacter`
+  belong to the dialogue settings. No "possess"/"switch character" code exists (string search empty).
+- **Recommended shape of (c): keep the real player as the leader.** The hidden Na'vi keeps the native
+  input, camera, streaming, interactions, weapons and health; the human NPC is placed on the player's
+  pose every tick with the move-order animation code we already have for NPC puppets
+  (`server_world.cpp`). Then nothing has to be done for the camera or world streaming, and remote
+  clients see the same NPC config as a puppet. The "NPC is the leader" variant (WASD → move orders,
+  player pinned to the NPC) is §5, as a fallback if the Na'vi's traversal (big jumps, climbing) looks
+  wrong on a human.
+- New pieces found: client **agent visibility** setter (photo mode's "Toggle Agent Visibility"), server
+  **SetFaction** vfunc, the player **character-type** setter and the character-definition table.
+
+## 1. Hiding the real player
+
+### 1.1 Client render visibility [code]
+
+Photo mode's `RClient_ToggleAgentVisibilityNode` (Execute `0x14357A4A0`) toggles the local player:
+
+```cpp
+ent = GetLocalPlayerEntity();                       // client agent
+a   = *(*(ent + 0xDE0) + 0x08);                     // the agent itself (back-pointer)
+SetAgentVisible(a, !IsAgentVisible(a));
+```
+
+| Function | VA | Pattern (unique) |
+|---|---|---|
+| `IsAgentVisible(clientAgent)` = `byte [a+0xCEB]` | `0x1437A6C90` | `0F B6 81 EB 0C 00 00 C3` |
+| `SetAgentVisible(clientAgent, u8 visible)`: `a+0xC4C = -1.0f; a+0xCEC = visible; a+0xCED = 1` (request + dirty) | `0x143819850` | `C7 81 4C 0C 00 00 00 00 80 BF 88 91 EC 0C 00 00 C6 81 ED 0C 00 00 01 C3` |
+| per-frame apply (inside client agent update `0x1437CC190`) | `0x1437CC206` | `0F B6 93 EE 0C 00 00 84 D2 75 1F 84 C9 75 1B 38 8B ED 0C 00 00` |
+| photo-mode toggle node Execute | `0x14357A4A0` | `48 83 EC 28 48 8B 05 ? ? ? ? 48 85 C0 74 5F 48 8B 88 28 01 00 00` |
+
+The apply step (`0x1437CC206`): if `+0xCED` is set, `+0xCEB = +0xCEC`; then
+`shown = +0xCEB && !+0xCEE && !cond` and it flips the render component `*(*(a+0x9E0)+8)` (flag
+`+0x84` bit 1) through `0x142D23870` **[code]**. It works on any client agent, not only the local one.
+
+- Ten callers of `SetAgentVisible`, several in the local-player controllers (`0x1440F5150`,
+  `0x144091FA0`, `0x1441434B0`, `0x1442323C0`, jumps at `0x1440ED919`, `0x1440F6953`, `0x1440FBAF6`,
+  `0x1440FBB16`) and a photo-mode listener `0x143831E50` that writes the global photo-mode byte
+  `0x148E213D0` into it. Some of them will show the player again → **re-apply `SetAgentVisible(lp, 0)`
+  every frame** (cheap: three stores) on the main thread **[inferred]**.
+- Whether attached weapons/gear/arrows on the body are hidden with it is **not verified**; check in game.
+- Dropped: `Agent:RClient_HideWorldDrawPlayer` / `…Other` (Execute `0x14356EFB0` / `0x14356EF60`) only set
+  per-frame `RClient+0x1C2..0x1C5` flags that the renderer (`0x14395DF37`) uses to stop drawing the
+  *world* (character-preview style), not to hide the player **[code]**.
+- `Script:HideAgentForRemoteClientsNode` (`0x14104DFC0`) is co-op only (per-client replication timer via
+  `0x1409D73D0` on the player link); not useful for us.
+
+### 1.2 Server side (NPCs vs. the hidden Na'vi)
+
+- The hidden player keeps its collision capsule; the puppet is placed inside it (placement does not
+  push). Shots aimed at the puppet then most likely hit the bigger invisible Na'vi capsule → **the
+  player takes the damage**, which is the behaviour we want for health/death **[inferred]**.
+- If RDA NPCs keep shooting at the Na'vi (aiming ~3 m high, over the human's head), use the hooks we
+  already have on server `IsHostile` `0x140D13100` / `IsFriendly` `0x140D130A0` (pvp_projectiles.md §1):
+  while human mode is on, `IsHostile(npc, realPlayer)` → false, so the AI picks the puppet instead.
+  The player-detection system (`Blue:BServer_BTSetPlayerDetectionStateNode`, `BT:DetectPlayerOnMovement`)
+  may still target the player directly **[inferred]**; second step only.
+
+## 2. The human NPC
+
+### 2.1 Config
+
+Spawn with `SpawnNpcAt(config, pos, heading, &record)` (server_world.cpp, as mounts.cpp does). Human
+configs from `npc_configs.txt` (masked ones fit the "human with mask" goal):
+`human_resistance_sniper_masked`, `human_resistance_munition_expert_male1_masked`,
+`human_resistance_pilot_masked`, `human_resistance_mechanic_male1_masked`,
+`human_resistance_researcher_male1_masked`, `human_resistance_male` / `_female`,
+`resistance_soldier_grunt`, `rda_soldier_grunt_no_aggro_male` (RDA look). Avoid vendors/quest NPCs
+(`*_vendor`, `*_questgiver`): they may carry interaction points. `human_ampsuit*` are AMP suits.
+
+### 2.2 Keeping its brain out (existing, locomotion.md §3–4, already in server_world.cpp)
+
+- Perception off: `perc = *(*(agent+0x690)+0x2848); perc+0x58 = 0; 0x140C24A90(perc)` (`CallPerceptionOff`).
+- Locked MoveTo action (`+0x37 = 1`): the behaviour tree can start no action while it runs; retarget
+  it in place (`+0x6C = 1`) (`CallPushMoveTo`).
+- Exact placement each tick that keeps the move request alive (`CallPlace`: `SetPosition`,
+  `SetHeading`, path-follower pose `mc+0x248/+0x254`, anim matrix sync).
+- Also available: `Blue:DisableAgentMovement` / `Blue:DisableAgentShooting` BT nodes (descriptors
+  `0x149847270` / `0x1498472D0`, node vtables `0x1459A7F60` / `0x1459A8280`, latent bodies not read).
+
+### 2.3 Faction: make the world treat it like the player [code]
+
+Server agent vtable `0x145975C38` slot `+0x250` = `SetFaction(agent, faction*)` `0x140D706F0` (unique
+pattern `48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 48 8B CB E8 ? ? ? ? 48 8B CF 48 8B D8 E8`):
+`agent+0x488 = faction` (base `0x141F63AE0`, + notify at `agent+0x160`), then writes the faction GUID
+into the replicated agent state (`*(agent+0x1A0)+0x28`, `0x141F64500`). The `Blue:SetFaction` script node
+(Execute `0x14139EE90`) calls exactly this vfunc. So, once after spawn:
+
+```cpp
+uintptr_t f = *(uintptr_t*)(realPlayerServerAgent + 0x488);
+VCALL(puppet, 0x250)(puppet, f);   // RDA now hostile to it, resistance/Na'vi friendly (faction relation map)
+```
+
+Relation logic (pvp_projectiles.md §1): `IsHostile` = faction relation ≥ 3 and different party. The
+party check (`*(*(a+0x690)+0x27B0)`) is not changed by this; fine for NPC-vs-puppet.
+
+- Damage to the puppet itself: it is an NPC and can die (explosions, its own allies' friendly fire).
+  Make it immune in our damage hook (`0x140A94330`, pvp_projectiles.md §2) when the victim is a
+  human-mode puppet, or respawn it on death **[inferred]**.
+
+### 2.4 Weapons / aiming (open)
+
+The puppet carries the weapon of its config. NPC actions are typed (`0x1458DB130`: `NotSet, AimOn,
+AimOff, Shoot, ShootSequence, AimAndShoot, AimAndShootSequence, MoveTo, RushTo, StopMove, Turn, …`); the
+action controller is `*(npc+0x2890)` and `PushMoveTo` is `0x1409C3710` (locomotion.md §3). A push
+function for `Shoot`/`AimOn` was **not** located (BT:Shoot `0x1409E46D0` dispatches through BT vfuncs
+`+0x2A8/+0x2B0/+0x298`; BT:AimAtPosition body `0x140D7C580`). Note: the locked MoveTo (`+0x37`) blocks
+other actions, aim/shoot included. With the leader variant the **player's own weapon fires** (from
+the Na'vi's hand height), so firing works from day one; matching the puppet's aim pose is phase 2.
+
+## 3. Camera and streaming
+
+With the player as leader (recommended) nothing changes: the camera, streaming, interactions and
+the minimap follow the hidden player, who stands where the puppet stands.
+
+- Camera height: the TP camera is set for a ~3 m Na'vi, so it will sit high above a 1.8 m human.
+  Leads, not read: TP presets `BClient:BClient_LocalPlayerTPCameraPresetType` (Execute `0x14355FA80`),
+  per-character-type data in the character table (§7: SolekYoung is a smaller body, so the table may
+  hold camera/capsule settings). `RClient_CameraLookAtTargetAgent` (`0x143563470`) is a raycast for what
+  the camera looks at, not a follow target.
+- Active camera object: `*(*(clientWorld+0x418)+0x48)` (camera.md). No "follow entity" setter was found;
+  swapping `LocalPlayerInfo+0x10` to the NPC's handle (coop.md §6) would move every "local player"
+  consumer (1,123 call sites of `GetLocalPlayerEntity`) and is not recommended.
+
+## 4. Remote players
+
+Every client runs its own world, so the hidden Na'vi is never seen by others. Add the chosen NPC
+config name (or an index into a fixed list) to the pose/appearance RPC. Receivers:
+1. spawn `SpawnNpcAt(config)` for that player (as mounts.cpp does), perception off, faction = their own
+   local player's faction or a neutral one;
+2. drive it from the received poses exactly like the old NPC puppets (move order for animation +
+   exact placement, `gExactPlacement`), client-side placement every frame as for mounts;
+3. hide that player's native clone: `SetAgentVisible(cloneClientReplica, 0)` every frame (and keep it
+   parked/out of collision as the pool already does).
+Animation fidelity = NPC locomotion (walk/run/stop/turn), no jump/climb/crouch.
+
+## 5. Variant "NPC is the leader" (direct drive)
+
+Only if the mirrored Na'vi movement looks wrong:
+- Input: read the local player's own intent rather than raw keys, so gamepad/rebinds work — player
+  anim variables `MovementVector` `+0x1694/+0x1698` and `LastMovementSpeed` `+0x1814` of the player
+  variable object (remote_player.md §3), or `GetAsyncKeyState` WASD + camera forward (camera matrix row
+  2, camera.md) for direction.
+- Each server tick: target = puppet position + direction × (speed × 0.5 s), project on the nav-mesh,
+  retarget the locked MoveTo (speed 1.5 walk / 4 run / 6 sprint).
+- Each tick, after the puppet moved: teleport the hidden player onto the puppet (movement comp vfunc
+  `+0xC8`, player.md §3) so camera and streaming follow. The player's own locomotion keeps fighting
+  this every frame; a clean input block was not found (candidate: the hub "restricted movement" stance,
+  `BServer_SetPlayerStanceNode` Execute `0x140E99230`, which sets the replicated stance state
+  `*(agent+0x7A8)` type `0x1499A1618` `+0x30` to 2 or 0).
+- No jump/climb: NPC locomotion only.
+
+## 6. First experiment (leader = player)
+
+Server thread (`WorldOwner::Tick` hook), on a debug key:
+1. `npc = SpawnNpcAt("human_resistance_sniper_masked", playerPos + 2 m, heading, &record)`;
+   `CallPerceptionOff(npc)`; `VCALL(npc,0x250)(npc, *(realAgent+0x488))` (SetFaction).
+2. Every server tick: `pos/heading` = real server player agent `+0x94/+0xA0`; drive the puppet with
+   the existing puppet code (`CallPushMoveTo` once, then retarget + `CallPlace`), speed = player speed.
+Main thread, every frame:
+3. `lp = GetLocalPlayerEntity()`; `SetAgentVisible(lp, 0)` (`0x143819850`). Optionally place the
+   puppet's client replica on the local player's pose each frame (as mounts.cpp does) to remove lag.
+4. Log: puppet agent, `*(npc+0x488) == *(realAgent+0x488)`, `byte [lp+0xCEB]` each second.
+Check: the Na'vi disappears (gear too?), the human walks/runs under the camera with walk/run anims,
+RDA soldiers react to the human (and whom they shoot), the human does not wander or flee, weapons
+still fire, the player can still interact/loot. Then turn it off: `SetAgentVisible(lp, 1)`, despawn.
+Use `SlowWalk` (input name at `0x145C41308`) to compare walk-speed sync.
+
+## 7. Other approaches (short)
+
+**(b) Data-driven body: character type table [code + dump].** The player's body is chosen on the
+client by `{gender agent+0x204, character type agent+0x200}`:
+- Server: `SetCharacterType(S, int* type)` `0x140D71CD0` (`S = *(agent+0x1F8)`, unique pattern
+  `48 89 5C 24 10 57 48 83 EC 20 48 8B 41 58 48 8B DA 44 8B 02`) writes `*(S+0x58)+0x30` (same replicated
+  block as gender, remote_appearance.md §2) then agent vfunc `+0x2B8`. Used by
+  `Blue:Customization:CharacterTypeSetter` (Execute `0x1414D0170`, player agents only) and by the
+  offworld-gameplay code (`0x140EE9080`, `0x140EFC1A0`; save fields `myIsInOffworldGameplay`,
+  `myCharacterType`, `myReturnCharacterType`, `myReturnLocation`).
+- Client body rebuild `0x14381B510` (unique pattern `48 89 5C 24 18 48 89 6C 24 20 56 57 41 56 48 83 EC 20
+  8B 15 ? ? ? ? 48 8B F9 65 48 8B 04 25 58 00 00 00 BE EC 0E 00 00`):
+  `def = CharDef(*(realmObj+0xD0), isMale, &type)` (`0x142A6E240`, VMP stub → `0x14F594650`, readable
+  in the dump: male or non-Adult → `table+8+type*0x280`, female Adult → `table+0xC88`); `def+0x260` →
+  `agent+0x980`; new 0x6B0 character display `0x1436A8110(mem, isMale, &type)` → `agent+0xA88`;
+  `0x1436F09D0(display, def+0x30)`. The same lookup is used by the remote/local player creation
+  (`0x143708460`, `0x14372DF40`) and by local-player controllers (`0x144173E54`, `0x1442xxxx`), so the
+  entry probably carries locomotion/camera parameters too. A human body would need a human entry in
+  that 0x280-byte format; none exists. In-game experiment if ever: dump the five entries, try
+  `SetCharacterType` = 3 (Solek) / 4 (SolekYoung) on the player to see how much a type switch changes
+  (body, camera, animation). Getter node `Agent:AgentNodeGetAgentCharacterType` = `0x141C0EA90`.
+- The "player" agent template (coop.md §6) is not where the body comes from on the client.
+
+**(a) Visual swap only** (human mesh on the Na'vi skeleton/graph): would need the character display
+(`agent+0xA88`) to build from a human NPC visual; formats differ (NPC configs vs. the table above) and
+the player animation graph expects the Na'vi skeleton. Not researched further.
