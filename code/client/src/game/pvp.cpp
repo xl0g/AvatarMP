@@ -20,10 +20,34 @@ namespace AvatarMP::Game {
         using SetHealth_t = void(__fastcall *)(uintptr_t, float, uint8_t);
         using Kill_t      = void(__fastcall *)(uintptr_t);
         SetHealth_t gSetHealth = nullptr;
+        // Set around our own health writes (not scaled as damage).
+        thread_local bool tOwnHealthWrite = false;
         using SetDowned_t      = void(__fastcall *)(uintptr_t, float);
         SetDowned_t gSetDowned = nullptr;
         // When we last hit another player's character (any hit by our player: hitscan or projectile).
-        std::atomic<ULONGLONG> gLastOwnHit {0};
+        // Per character agent: when our player last hit it (hitscan target or projectile hit).
+        std::mutex gHitOnMutex;
+        std::unordered_map<uintptr_t, ULONGLONG> gHitOn;
+        void NoteHitOn(uintptr_t agent) {
+            if (agent) {
+                std::lock_guard lock(gHitOnMutex);
+                gHitOn[agent] = GetTickCount64();
+            }
+        }
+        bool HitFlag(uintptr_t shot) {
+            __try {
+                return *reinterpret_cast<const uint8_t *>(shot + 0x189) != 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+        uintptr_t AgentOfHandle(uintptr_t holder);
+        bool HitLatelyBy(uintptr_t agent) {
+            std::lock_guard lock(gHitOnMutex);
+            const auto it = gHitOn.find(agent);
+            return it != gHitOn.end() && GetTickCount64() - it->second < 1500;
+        }
         // Per character: when it was last brought back to life.
         std::unordered_map<uintptr_t, ULONGLONG> gRevivedAt;
         Kill_t gKill           = nullptr;
@@ -116,7 +140,7 @@ namespace AvatarMP::Game {
                     reinterpret_cast<void *>(gLocalAgent.load()), pvp ? "player hit, damage allowed" : "not between players");
             }
             if (pvp && instigator == gLocalAgent.load()) {
-                gLastOwnHit = GetTickCount64();
+                NoteHitOn(hit);
             }
             tPvpProjectile         = pvp;
             const uintptr_t result = ProjectileDamage_original(manager, projectile, hit, a4);
@@ -182,8 +206,16 @@ namespace AvatarMP::Game {
         // as an enemy on the client crashed the game (0x1415A1B85, 2026-11-17).
         thread_local bool tInImpactFx = false;
 
+        std::atomic<int> gImpactTraces {0};
+
         bool __fastcall ClientFriendly(uintptr_t self, uintptr_t other) {
-            return tInImpactFx && IsClientPvpPair(self, other) ? false : ClientFriendly_original(self, other);
+            if (tInImpactFx && IsClientPvpPair(self, other)) {
+                if (gImpactTraces.fetch_add(1) < 10) {
+                    Core::Trace("pvp: shot impact on another player's character: shown as an enemy's");
+                }
+                return false;
+            }
+            return ClientFriendly_original(self, other);
         }
 
         bool __fastcall ClientHostile(uintptr_t self, uintptr_t other) {
@@ -195,6 +227,10 @@ namespace AvatarMP::Game {
         ImpactFx_t ImpactFx_original = nullptr;
 
         uintptr_t __fastcall ImpactFx(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
+            static std::atomic<int> calls {0};
+            if (calls.fetch_add(1) < 5) {
+                Core::Trace("pvp: shot impact effects (%p, %p)", reinterpret_cast<void *>(a1), reinterpret_cast<void *>(a2));
+            }
             const bool outer = !tInImpactFx;
             tInImpactFx      = true;
             const uintptr_t result = ImpactFx_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
@@ -210,8 +246,11 @@ namespace AvatarMP::Game {
         std::atomic<int> gHitTraces {0};
 
         void __fastcall HitDamage(uintptr_t pool, uintptr_t attacker, uintptr_t weapon, uintptr_t shot, uint8_t a, uint8_t b) {
-            if (attacker == gLocalAgent.load()) {
-                gLastOwnHit = GetTickCount64();
+            if (attacker == gLocalAgent.load() && shot) {
+                // The shot's target: handle at shot+0x50 (agent at handle+0x28), hit flag shot+0x189.
+                if (HitFlag(shot)) {
+                    NoteHitOn(AgentOfHandle(shot + 0x50));
+                }
             }
             if (attacker == gLocalAgent.load() && gHitTraces.fetch_add(1) < 20) {
                 Core::Trace("pvp: our hit damage (shot %p)", reinterpret_cast<void *>(shot));
@@ -253,7 +292,9 @@ namespace AvatarMP::Game {
                 if (!hc) {
                     return false;
                 }
+                tOwnHealthWrite = true;
                 gSetHealth(hc, value, force ? 1 : 0);
+                tOwnHealthWrite = false;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -263,7 +304,9 @@ namespace AvatarMP::Game {
 
         bool Kill(uintptr_t agent) {
             __try {
+                tOwnHealthWrite = true;
                 gKill(agent);
+                tOwnHealthWrite = false;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -279,10 +322,12 @@ namespace AvatarMP::Game {
                 if (!hc) {
                     return false;
                 }
+                tOwnHealthWrite = true;
                 if (gSetDowned) {
                     gSetDowned(hc, 1.0f);
                 }
                 gSetHealth(hc, value, 1);
+                tOwnHealthWrite = false;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -290,30 +335,58 @@ namespace AvatarMP::Game {
             }
         }
 
-        // The game's own scaling of damage between two players (0x1408FEB30, docs/re/pvp_projectiles.md
-        // row g): on the damage pool *(world+0x358), +0xA0 on, +0xA4..+0xB0 the factors for damage
-        // types 1, 3, 4, 5. Off in the game (players never fight): a shotgun blast killed at once.
-        constexpr float kPvpDamageScale = 0.3f;
+        // Damage between players scaled where it lands: the health (and downed health) of other
+        // players' characters drops by kPvpScale of what the game takes off. Our own writes
+        // (mirroring, Kill, Revive) pass unscaled.
+        constexpr float kPvpScale = 0.3f;
+        constexpr int kHealthSlots = 32;
+        std::atomic<uintptr_t> gCharacterHealth[kHealthSlots] {};
+        using HealthWrite_t           = void(__fastcall *)(uintptr_t, float, uint8_t);
+        using DownedWrite_t           = void(__fastcall *)(uintptr_t, float);
+        HealthWrite_t HealthWrite_original = nullptr;
+        DownedWrite_t DownedWrite_original = nullptr;
+        std::atomic<int> gScaleTraces {0};
 
-        bool ScalePvpDamage(uintptr_t agent) {
+        uintptr_t HealthOf(uintptr_t agent) {
             __try {
-                using World_t       = uintptr_t(__fastcall *)(uintptr_t);
-                const auto vtable   = *reinterpret_cast<const uintptr_t *>(agent);
-                const auto getWorld = *reinterpret_cast<const World_t *>(vtable + 0x108);
-                const uintptr_t world = getWorld(agent);
-                const uintptr_t pool  = world ? *reinterpret_cast<const uintptr_t *>(world + 0x358) : 0;
-                if (!pool) {
-                    return false;
-                }
-                *reinterpret_cast<uint8_t *>(pool + 0xA0) = 1;
-                for (uintptr_t at = 0xA4; at <= 0xB0; at += 4) {
-                    *reinterpret_cast<float *>(pool + at) = kPvpDamageScale;
-                }
-                return true;
+                return *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
+                return 0;
             }
+        }
+
+        bool IsCharacterHealth(uintptr_t hc) {
+            for (const auto &slot : gCharacterHealth) {
+                if (slot.load(std::memory_order_relaxed) == hc) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        float Scaled(float current, float value) {
+            return value < current ? current - (current - value) * kPvpScale : value;
+        }
+
+        void __fastcall HealthWrite(uintptr_t hc, float value, uint8_t force) {
+            if (!tOwnHealthWrite && hc && IsCharacterHealth(hc)) {
+                const float current = static_cast<float>(*reinterpret_cast<const int *>(hc + 0x78)) + *reinterpret_cast<const float *>(hc + 0x130);
+                const float scaled  = Scaled(current, value);
+                if (gScaleTraces.fetch_add(1) < 20) {
+                    Core::Trace("pvp: character health %.1f -> %.1f, scaled to %.1f", current, value, scaled);
+                }
+                value = scaled;
+            }
+            HealthWrite_original(hc, value, force);
+        }
+
+        void __fastcall DownedWrite(uintptr_t hc, float value) {
+            if (!tOwnHealthWrite && hc && IsCharacterHealth(hc)) {
+                const float current = static_cast<float>(*reinterpret_cast<const int *>(hc + 0x118)) + *reinterpret_cast<const float *>(hc + 0x13C);
+                value               = Scaled(current, value);
+            }
+            DownedWrite_original(hc, value);
         }
 
         // agent+0x4D9: the game's "allow friendly damage" (players are friends to each other).
@@ -334,11 +407,22 @@ namespace AvatarMP::Game {
         const auto kill   = FindPattern("40 53 48 83 EC 20 48 8B D9 45 33 C0 48 8B 89");
         const auto downed = FindPattern("40 53 48 83 EC 30 48 8B D9 0F 29 74 24 20 48 8B 49 08 48 8D");
         gSetDowned        = downed == gBase + 0x9D76C0 ? reinterpret_cast<SetDowned_t>(downed) : nullptr;
+        {
+            const bool healthOk = health == gBase + 0x9D7A80
+                                  && MH_CreateHook(reinterpret_cast<void *>(health), reinterpret_cast<LPVOID>(&HealthWrite), reinterpret_cast<void **>(&HealthWrite_original)) == MH_OK;
+            const bool downedOk = gSetDowned
+                                  && MH_CreateHook(reinterpret_cast<void *>(downed), reinterpret_cast<LPVOID>(&DownedWrite), reinterpret_cast<void **>(&DownedWrite_original)) == MH_OK;
+            Core::Trace("pvp: damage scaling on health writes: %s, downed: %s", healthOk ? "hooked" : "NOT hooked", downedOk ? "hooked" : "NOT hooked");
+        }
         gSetHealth        = health == gBase + 0x9D7A80 ? reinterpret_cast<SetHealth_t>(health) : nullptr;
         gKill             = kill == gBase + 0xD13CB0 ? reinterpret_cast<Kill_t>(kill) : nullptr;
         Core::Trace("pvp: SetHealth %p, Kill %p", reinterpret_cast<void *>(gSetHealth), reinterpret_cast<void *>(gKill));
         const auto friendly = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 84 C0 75 35 48 8B 8B 90 06 00 00");
-        const auto hostile  = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 84 C0 74 35 48 8B 8B 90 06 00 00");
+        // (Its pattern also matches 0x140D13040, found first: the bytes are checked in place.)
+        const uintptr_t hostile = std::memcmp(reinterpret_cast<const void *>(gBase + 0xD13100), "\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x20\x48\x8B\xFA\x48\x8B\xD9\xE8", 17) == 0
+                                          && std::memcmp(reinterpret_cast<const void *>(gBase + 0xD13100 + 21), "\x84\xC0\x74\x35", 4) == 0
+                                      ? gBase + 0xD13100
+                                      : 0;
         const auto hit      = FindPattern("4C 89 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 48 8D AC 24 50 C0 FF FF");
         const bool friendlyOk = friendly == gBase + 0xD130A0
                                 && MH_CreateHook(reinterpret_cast<void *>(friendly), reinterpret_cast<LPVOID>(&IsFriendly), reinterpret_cast<void **>(&IsFriendly_original)) == MH_OK;
@@ -380,18 +464,20 @@ namespace AvatarMP::Game {
             return;
         }
         AllowFriendlyDamage(localAgent);
-        if (gLocalAgent.load() != localAgent) {
-            Core::Trace("pvp: damage between players scaled by %.2f: %s", kPvpDamageScale, ScalePvpDamage(localAgent) ? "yes" : "FAILED");
-        }
-        else {
-            ScalePvpDamage(localAgent);
-        }
         gLocalAgent = localAgent;
         {
             std::lock_guard lock(gAgentsMutex);
             gCharacterAgents.clear();
+            int slot = 0;
             for (const auto &character : characters) {
                 gCharacterAgents.push_back(character.agent);
+                const uintptr_t hc = HealthOf(character.agent);
+                if (slot < kHealthSlots) {
+                    gCharacterHealth[slot++].store(hc, std::memory_order_relaxed);
+                }
+            }
+            while (slot < kHealthSlots) {
+                gCharacterHealth[slot++].store(0, std::memory_order_relaxed);
             }
         }
         float mine = -1.0f, max = 0.0f;
@@ -425,7 +511,7 @@ namespace AvatarMP::Game {
             }
             auto found = gMirrored.find(character.agent);
             // Only what we did: a character just brought back to life can drop on its own.
-            const bool ownHit = GetTickCount64() - gLastOwnHit.load() < 1500;
+            const bool ownHit = HitLatelyBy(character.agent);
             if (ownHit && found != gMirrored.end() && now < found->second - 0.5f && found->second > 0.0f) {
                 const float lost = found->second - now;
                 {
@@ -460,7 +546,10 @@ namespace AvatarMP::Game {
                     ReadHealth(character.agent, &after);
                     Core::Trace("pvp: player %llu's character brought back to life (health now %.1f)", static_cast<unsigned long long>(character.playerId), after);
                 }
-                gMirrored[character.agent] = character.health;
+                // What it has now (the game may give it less than asked): not a loss to report.
+                float current = 0.0f;
+                ReadHealth(character.agent, &current);
+                gMirrored[character.agent] = current;
                 continue;
             }
             else if (std::abs(now - character.health) > 0.5f) {
