@@ -20,6 +20,12 @@ namespace AvatarMP::Game {
         using SetHealth_t = void(__fastcall *)(uintptr_t, float, uint8_t);
         using Kill_t      = void(__fastcall *)(uintptr_t);
         SetHealth_t gSetHealth = nullptr;
+        using SetDowned_t      = void(__fastcall *)(uintptr_t, float);
+        SetDowned_t gSetDowned = nullptr;
+        // When we last hit another player's character (any hit by our player: hitscan or projectile).
+        std::atomic<ULONGLONG> gLastOwnHit {0};
+        // Per character: when it was last brought back to life.
+        std::unordered_map<uintptr_t, ULONGLONG> gRevivedAt;
         Kill_t gKill           = nullptr;
 
         std::mutex gMutex;
@@ -108,6 +114,9 @@ namespace AvatarMP::Game {
             if (pvp && gProjectileTraces.fetch_add(1) < 20) {
                 Core::Trace("pvp: projectile of %p hit %p: damage allowed", reinterpret_cast<void *>(instigator), reinterpret_cast<void *>(hit));
             }
+            if (pvp && instigator == gLocalAgent.load()) {
+                gLastOwnHit = GetTickCount64();
+            }
             tPvpProjectile         = pvp;
             const uintptr_t result = ProjectileDamage_original(manager, projectile, hit, a4);
             tPvpProjectile         = false;
@@ -163,6 +172,9 @@ namespace AvatarMP::Game {
         std::atomic<int> gHitTraces {0};
 
         void __fastcall HitDamage(uintptr_t pool, uintptr_t attacker, uintptr_t weapon, uintptr_t shot, uint8_t a, uint8_t b) {
+            if (attacker == gLocalAgent.load()) {
+                gLastOwnHit = GetTickCount64();
+            }
             if (attacker == gLocalAgent.load() && gHitTraces.fetch_add(1) < 20) {
                 Core::Trace("pvp: our hit damage (shot %p)", reinterpret_cast<void *>(shot));
             }
@@ -221,6 +233,25 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Back to life after Kill (which zeroes health then downed health): downed health first,
+        // then health, so its state goes dead -> downed -> alive.
+        bool Revive(uintptr_t agent, float value) {
+            __try {
+                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                if (!hc) {
+                    return false;
+                }
+                if (gSetDowned) {
+                    gSetDowned(hc, 1.0f);
+                }
+                gSetHealth(hc, value, 1);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // agent+0x4D9: the game's "allow friendly damage" (players are friends to each other).
         bool AllowFriendlyDamage(uintptr_t agent) {
             __try {
@@ -237,6 +268,8 @@ namespace AvatarMP::Game {
         gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const auto health = FindPattern("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 40 4C 8B 51");
         const auto kill   = FindPattern("40 53 48 83 EC 20 48 8B D9 45 33 C0 48 8B 89");
+        const auto downed = FindPattern("40 53 48 83 EC 30 48 8B D9 0F 29 74 24 20 48 8B 49 08 48 8D");
+        gSetDowned        = downed == gBase + 0x9D76C0 ? reinterpret_cast<SetDowned_t>(downed) : nullptr;
         gSetHealth        = health == gBase + 0x9D7A80 ? reinterpret_cast<SetHealth_t>(health) : nullptr;
         gKill             = kill == gBase + 0xD13CB0 ? reinterpret_cast<Kill_t>(kill) : nullptr;
         Core::Trace("pvp: SetHealth %p, Kill %p", reinterpret_cast<void *>(gSetHealth), reinterpret_cast<void *>(gKill));
@@ -313,7 +346,9 @@ namespace AvatarMP::Game {
                 continue;
             }
             auto found = gMirrored.find(character.agent);
-            if (found != gMirrored.end() && now < found->second - 0.5f && found->second > 0.0f) {
+            // Only what we did: a character just brought back to life can drop on its own.
+            const bool ownHit = GetTickCount64() - gLastOwnHit.load() < 1500;
+            if (ownHit && found != gMirrored.end() && now < found->second - 0.5f && found->second > 0.0f) {
                 const float lost = found->second - now;
                 {
                     std::lock_guard lock(gMutex);
@@ -328,13 +363,27 @@ namespace AvatarMP::Game {
             }
             {
                 std::lock_guard lock(gMutex);
-                gDead[character.playerId] = character.health <= 0.0f;
+                // Dead for its player, or still dead here (not brought back yet): left where it fell.
+                gDead[character.playerId] = character.health <= 0.0f || now <= 0.0f;
             }
             if (character.health <= 0.0f) {
                 if (now > 0.0f) {
                     Kill(character.agent);
                     Core::Trace("pvp: player %llu died", static_cast<unsigned long long>(character.playerId));
                 }
+            }
+            else if (now <= 0.0f) {
+                // Dead here, alive for its player: brought back, at most every 2 s.
+                auto &at = gRevivedAt[character.agent];
+                if (GetTickCount64() - at >= 2000) {
+                    at = GetTickCount64();
+                    Revive(character.agent, character.health);
+                    float after = 0.0f;
+                    ReadHealth(character.agent, &after);
+                    Core::Trace("pvp: player %llu's character brought back to life (health now %.1f)", static_cast<unsigned long long>(character.playerId), after);
+                }
+                gMirrored[character.agent] = character.health;
+                continue;
             }
             else if (std::abs(now - character.health) > 0.5f) {
                 SetHealth(character.agent, character.health, true);
