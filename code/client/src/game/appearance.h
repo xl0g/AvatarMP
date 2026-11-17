@@ -45,6 +45,11 @@ namespace AvatarMP::Game {
     // refilled (reserve and clips) as the game's own script node does (docs/re/ammo.md).
     std::string RefillAmmo(uintptr_t agent, const std::vector<std::string> &ammoGuids, int rounds);
 
+    // Client game thread: dresses a remote player's replica with the items of its look (hair,
+    // tattoos, gear) made on this client only, never in any server inventory (docs/re/remote_gear.md
+    // F2). Re-applied when the game re-dresses a slot. Call about four times a second.
+    void DressReplica(uintptr_t replica, uint64_t playerId, const Look &look);
+
     // shared: a remote character still sharing the local player's character data (body and outfit
     // pieces only: items there froze the game). clone: any remote character with data of its own:
     // its items are added with a reason the game does not replicate (loadout) and its gear swapped

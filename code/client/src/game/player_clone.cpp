@@ -251,7 +251,9 @@ namespace AvatarMP::Game {
                 // outfit pieces, weapon and riding only (stable before).
                 // On again with docs/re/remote_gear.md: the crashes on looks were the replicated
                 // "item added" messages, now avoided.
-                constexpr bool kOwnCharacter = true;
+                // Off again: a new character crashed with any look, even body only (2026-11-17).
+                // Hair, tattoos and gear are dressed on its replica client side instead.
+                constexpr bool kOwnCharacter = false;
                 if (kOwnCharacter && gNewCharacter && gSelectCurrent && gField && ownLogin && realChar) {
                     *reinterpret_cast<int *>(connection) = 0xC;
                     const int index    = gNewCharacter(ownLogin);
@@ -502,6 +504,7 @@ namespace AvatarMP::Game {
         Shared::Entities::PlayerWeapon gLocalWeapon;
         std::vector<std::pair<std::string, int>> gToGive; // item GUIDs (16 bytes) and counts
         std::unordered_map<uint64_t, Shared::Entities::PlayerMount> gRemoteMounts;
+        std::unordered_map<uint64_t, uintptr_t> gReplicaOfPlayer; // under gLookMutex
         std::unordered_map<uint64_t, Shared::Entities::PlayerWeapon> gRemoteWeapons;
         ULONGLONG gLocalBodyReadAt = 0;
 
@@ -777,6 +780,10 @@ namespace AvatarMP::Game {
                 return;
             }
             SetRiderReplica(playerId, agent);
+            {
+                std::lock_guard lock(gLookMutex);
+                gReplicaOfPlayer[playerId] = agent;
+            }
             RemotePlayerPose pose;
             // While riding, the game attaches the character to its mount's saddle: not placed here.
             if (!IsRiding(playerId) && PoseOf(playerId, pose)) {
@@ -1185,6 +1192,29 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gLookMutex);
         look = gLocalBody;
         return look.known != 0;
+    }
+
+    void DressRemoteReplicas() {
+        static ULONGLONG last = 0;
+        const ULONGLONG now   = GetTickCount64();
+        if (now - last < 250) {
+            return;
+        }
+        last = now;
+        std::vector<std::pair<uint64_t, uintptr_t>> replicas;
+        std::vector<Shared::Entities::PlayerLook> looks;
+        {
+            std::lock_guard lock(gLookMutex);
+            for (const auto &[playerId, replica] : gReplicaOfPlayer) {
+                if (const auto it = gRemoteLooks.find(playerId); it != gRemoteLooks.end()) {
+                    replicas.emplace_back(playerId, replica);
+                    looks.push_back(it->second);
+                }
+            }
+        }
+        for (size_t i = 0; i < replicas.size(); ++i) {
+            DressReplica(replicas[i].second, replicas[i].first, looks[i]);
+        }
     }
 
     void SetNativeMounts(std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts) {

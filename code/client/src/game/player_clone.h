@@ -42,6 +42,8 @@ namespace AvatarMP::Game {
     // Items (16-byte item type GUIDs, counts) put in our own inventory on the next server tick.
     void GiveToMe(const std::vector<std::pair<std::string, int>> &items);
     // The remote players' mounts (mounts.h), for their characters.
+    // Client main thread, every frame: hair, tattoos and gear dressed on the remote replicas.
+    void DressRemoteReplicas();
     void SetNativeMounts(std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts);
     void SetNativeWeapons(std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons);
     void SetNativeLooks(std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks);

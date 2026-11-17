@@ -588,6 +588,169 @@ namespace AvatarMP::Game {
         return report;
     }
 
+    namespace {
+        // --- Client-only dressing of remote replicas ---
+        using GetRegistry_t   = uintptr_t(__fastcall *)(uintptr_t);
+        using GetClientRoot_t = uintptr_t(__fastcall *)();
+        using FindOrCreate2_t = uintptr_t(__fastcall *)(uintptr_t, const void *);
+        using ClearSlot_t     = void(__fastcall *)(uintptr_t, const uint32_t *);
+        using Dress_t         = void(__fastcall *)(uintptr_t, uintptr_t, uint8_t);
+        FindOrCreate2_t gFindOrCreateItem = nullptr;
+        ClearSlot_t gClearSlot            = nullptr;
+        Dress_t gDress                    = nullptr;
+        bool gDressResolved               = false;
+
+        void ResolveDress() {
+            if (gDressResolved) {
+                return;
+            }
+            gDressResolved = true;
+            const auto find  = FindPattern("40 57 48 83 EC 50 48 8B 41 50");
+            const auto clear = FindPattern("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 02 48 8D 79 10 33 DB 48");
+            const auto dress = FindPattern("48 85 D2 0F 84 9E 01 00 00 53 57 41");
+            gFindOrCreateItem = find == gBase + 0x44270E0 ? reinterpret_cast<FindOrCreate2_t>(find) : nullptr;
+            gClearSlot        = clear == gBase + 0x3823300 ? reinterpret_cast<ClearSlot_t>(clear) : nullptr;
+            gDress            = dress == gBase + 0x3737D40 ? reinterpret_cast<Dress_t>(dress) : nullptr;
+            Core::Trace("look: client dressing: find-or-create %p, clear slot %p, dress %p", reinterpret_cast<void *>(gFindOrCreateItem), reinterpret_cast<void *>(gClearSlot), reinterpret_cast<void *>(gDress));
+        }
+
+        void FillItemDesc(uint8_t *desc, const uint8_t *type, const uint8_t *instance, uint8_t *parts, uint32_t partCount) {
+            std::memset(desc, 0, 0xF0);
+            *reinterpret_cast<uintptr_t *>(desc + 0x00) = gBase + 0x58DCEC0;
+            *reinterpret_cast<uintptr_t *>(desc + 0x68) = gBase + 0x58DCEA8;
+            *reinterpret_cast<uintptr_t *>(desc + 0xD0) = gBase + 0x58DCE90;
+            if (parts && partCount) {
+                *reinterpret_cast<uint8_t **>(desc + 0x38)  = parts;
+                *reinterpret_cast<uint32_t *>(desc + 0x40) = partCount;
+                *reinterpret_cast<uint32_t *>(desc + 0x44) = partCount | 0x80000000u;
+            }
+            std::memcpy(desc + 0x80, instance, 16);
+            std::memcpy(desc + 0x90, type, 16);
+            desc[0xEA] = 1;
+        }
+
+        uintptr_t ClientItem(const uint8_t *desc) {
+            __try {
+                const uintptr_t root     = reinterpret_cast<GetClientRoot_t>(gBase + 0x1D76250)();
+                const uintptr_t registry = root ? reinterpret_cast<GetRegistry_t>(gBase + 0x38DC890)(root) : 0;
+                return registry ? gFindOrCreateItem(registry, desc) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        int DressSlot(uintptr_t replica, uintptr_t item) {
+            __try {
+                const uintptr_t dresser = *reinterpret_cast<const uintptr_t *>(replica + 0xA88);
+                const uintptr_t type    = *reinterpret_cast<const uintptr_t *>(item + 0x08);
+                if (!dresser || !type) {
+                    return -1;
+                }
+                const uint32_t slot = *reinterpret_cast<const uint32_t *>(type + 0x130);
+                if (slot >= 0x20) {
+                    return -1;
+                }
+                if (*reinterpret_cast<const uintptr_t *>(dresser + slot * 0x28 + 0xC0 + 0x10) == type) {
+                    return 1;
+                }
+                gClearSlot(dresser, &slot);
+                gDress(dresser, item, 0);
+                return 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -3;
+            }
+        }
+
+        bool AssembledTypeGuid(const uint8_t *baseGuid, uint8_t *out) {
+            __try {
+                const uintptr_t database  = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
+                const uintptr_t base      = gFn.findType(database, baseGuid);
+                const uintptr_t assembled = base ? gFn.assembledOf(base) : 0;
+                if (assembled) {
+                    std::memcpy(out, reinterpret_cast<const void *>(assembled + 0xC8), 16);
+                }
+                return assembled != 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        std::unordered_map<uint64_t, std::vector<std::vector<uint8_t>>> gReplicaDescs; // kept alive
+    } // namespace
+
+    void DressReplica(uintptr_t replica, uint64_t playerId, const Look &look) {
+        Resolve();
+        ResolveDress();
+        if (!gFindOrCreateItem || !gClearSlot || !gDress || !look.known) {
+            return;
+        }
+        const auto catalog = GetCatalog();
+        int dressed = 0, shown = 0, failed = 0;
+        auto &kept  = gReplicaDescs[playerId];
+        for (uint8_t i = 0; i < look.itemCount && i < Look::kMaxItems; ++i) {
+            const CatalogItem *entry = nullptr;
+            for (const auto &item : catalog) {
+                if (std::memcmp(item.guid, look.items[i], 16) == 0) {
+                    entry = &item;
+                    break;
+                }
+            }
+            if (!entry || entry->overrideKey >= 0) {
+                continue; // outfit pieces: through the customization component, server side
+            }
+            if ((entry->gearBase && !gToggleGear.load()) || (!entry->gearBase && !gToggleFeatures.load())) {
+                continue;
+            }
+            uint8_t instance[16];
+            std::memcpy(instance, look.items[i], 16);
+            for (int b = 0; b < 8; ++b) {
+                instance[b] ^= static_cast<uint8_t>(playerId >> (b * 8)) ^ 0x5A;
+            }
+            instance[15] ^= 0xC1;
+            std::vector<uint8_t> desc(0xF0 * 2);
+            if (entry->gearBase) {
+                uint8_t assembled[16] {};
+                if (!AssembledTypeGuid(look.items[i], assembled)) {
+                    ++failed;
+                    continue;
+                }
+                uint8_t partInstance[16];
+                std::memcpy(partInstance, instance, 16);
+                partInstance[14] ^= 0x77;
+                FillItemDesc(desc.data() + 0xF0, look.items[i], partInstance, nullptr, 0);
+                FillItemDesc(desc.data(), assembled, instance, desc.data() + 0xF0, 1);
+            }
+            else {
+                FillItemDesc(desc.data(), look.items[i], instance, nullptr, 0);
+            }
+            const uintptr_t item = ClientItem(desc.data());
+            if (!item) {
+                ++failed;
+                continue;
+            }
+            kept.push_back(std::move(desc));
+            if (kept.size() > 256) {
+                kept.erase(kept.begin(), kept.begin() + 128);
+            }
+            const int result = DressSlot(replica, item);
+            if (result == 0) {
+                ++dressed;
+            }
+            else if (result == 1) {
+                ++shown;
+            }
+            else {
+                ++failed;
+            }
+        }
+        if (dressed || failed) {
+            Core::Trace("look: replica %p of player %llu dressed on this client: %d slots dressed, %d shown already, %d failed", reinterpret_cast<void *>(replica), static_cast<unsigned long long>(playerId), dressed, shown, failed);
+        }
+    }
+
     std::vector<CatalogItem> GetArmory() {
         std::lock_guard lock(gCatalogMutex);
         return gArmory;
