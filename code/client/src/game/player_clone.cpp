@@ -1196,7 +1196,8 @@ namespace AvatarMP::Game {
                     it->lookAt = now;
                     Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
                         ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true).c_str());
-                    RefreshWeapon(pose.playerId);
+                    // (RefreshWeapon: off. Putting its weapon away and giving it again around a change
+                    // of clothes was followed by a crash, 2026-11-17.)
                 }
             }
             // The server's copy follows too (5 times a second), so the game knows where it is (not
