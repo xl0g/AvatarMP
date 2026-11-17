@@ -23,6 +23,8 @@ namespace AvatarMP::Game {
         SetHealth_t gSetHealth = nullptr;
         // Set around our own health writes (not scaled as damage).
         thread_local bool tOwnHealthWrite = false;
+        // Inside a client projectile cast/sweep/hit: other players' characters are enemies there.
+        thread_local bool tInSweep = false;
         using SetDowned_t      = void(__fastcall *)(uintptr_t, float);
         SetDowned_t gSetDowned = nullptr;
         // When we last hit another player's character (any hit by our player: hitscan or projectile).
@@ -160,7 +162,13 @@ namespace AvatarMP::Game {
             if (gSetHitTraces.fetch_add(1) < 30) {
                 Core::Trace("pvp: projectile SetHit(%p, %p, %p, %p)", reinterpret_cast<void *>(a1), reinterpret_cast<void *>(a2), reinterpret_cast<void *>(a3), reinterpret_cast<void *>(a4));
             }
-            return SetHit_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+            const bool outer       = !tInSweep;
+            tInSweep               = true;
+            const uintptr_t result = SetHit_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+            if (outer) {
+                tInSweep = false;
+            }
+            return result;
         }
 
         uintptr_t __fastcall OnHit(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
@@ -230,7 +238,12 @@ namespace AvatarMP::Game {
         }
 
         uintptr_t __fastcall Filter(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
+            const bool outer       = !tInSweep;
+            tInSweep               = true;
             const uintptr_t result = Filter_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+            if (outer) {
+                tInSweep = false;
+            }
             const uintptr_t first  = a2 ? AgentOfHandle(a2 + 0x28) : 0;
             const uintptr_t second = a2 ? AgentOfHandle(a2 + 0x20) : 0;
             const uintptr_t local  = gLocalAgent.load();
@@ -296,7 +309,6 @@ namespace AvatarMP::Game {
 
         // Also inside the client projectile sweeps (0x143E1AD30, 0x14295FAE0): our arrows are
         // simulated on our client, which skipped a friendly replica (the arrow went through).
-        thread_local bool tInSweep = false;
         std::atomic<int> gSweepTraces {0};
 
         bool __fastcall ClientFriendly(uintptr_t self, uintptr_t other) {
