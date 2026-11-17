@@ -1139,8 +1139,8 @@ namespace AvatarMP::Game {
                     if (agent != givenTo && GetTickCount64() - seenAt > 5000) {
                         const auto armory = GetArmory();
                         if (!armory.empty()) {
-                            static const char *kLoadout[] = {"weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1", "weapon_item_precisionrifle_v1", "weapon_item_longbow_v1",
-                                "weapon_item_heavybow_base", "weapon_item_shortbow_base"};
+                            static const char *kLoadout[] = {"weapon_item_longbow_v1", "weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1", "weapon_item_precisionrifle_v1",
+                                "weapon_item_heavybow_base", "weapon_item_shortbow_base"}; // the first three go to the three weapon slots
                             std::vector<std::pair<std::string, int>> starter;
                             for (const auto *name : kLoadout) {
                                 for (const auto &item : armory) {
