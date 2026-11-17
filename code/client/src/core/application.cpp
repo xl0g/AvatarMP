@@ -14,6 +14,7 @@
 #include "shared/rpc/arrows.h"
 #include "game/weapons.h"
 #include "game/mounts.h"
+#include "game/toggles.h"
 #include "game/appearance.h"
 #include "game/camera.h"
 #include "game/local_player.h"
@@ -628,6 +629,19 @@ namespace AvatarMP::Core {
         // Remote players as the game's own player character (docs/re/remote_player.md), or as
         // NPCs (the "Remote NPC" config).
         ImGui::Checkbox("Players as player characters", &_nativePlayers);
+        // Test switches: what remote characters get.
+        bool weapons = Game::gRemoteWeapons.load(), riding = Game::gRemoteRiding.load(), looks = Game::gRemoteLooks.load();
+        if (ImGui::Checkbox("Their weapons", &weapons)) {
+            Game::gRemoteWeapons = weapons;
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Their riding", &riding)) {
+            Game::gRemoteRiding = riding;
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Their looks", &looks)) {
+            Game::gRemoteLooks = looks;
+        }
         // Our mount, spawned beside us and mounted at once.
         if (ImGui::Button("Ikran")) {
             Game::RequestSummon(0);

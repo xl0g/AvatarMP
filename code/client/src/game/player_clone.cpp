@@ -6,6 +6,7 @@
 #include "appearance.h"
 #include "weapons.h"
 #include "mounts.h"
+#include "toggles.h"
 #include "server_world.h"
 #include "session_guard.h"
 
@@ -785,7 +786,9 @@ namespace AvatarMP::Game {
                         weapon = it->second;
                     }
                 }
-                ShowWeapon(agent, playerId, weapon);
+                if (gRemoteWeapons.load()) {
+                    ShowWeapon(agent, playerId, weapon);
+                }
                 PlayShots(agent, playerId);
                 SetReplicaOf(playerId, agent);
             }
@@ -1114,7 +1117,7 @@ namespace AvatarMP::Game {
                         wanted = found->second;
                     }
                 }
-                if (wanted.known && !(wanted == it->look)) {
+                if (wanted.known && !(wanted == it->look) && gRemoteLooks.load()) {
                     it->look   = wanted;
                     it->lookAt = now;
                     Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",

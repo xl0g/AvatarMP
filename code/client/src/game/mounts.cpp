@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 #include "server_world.h"
+#include "toggles.h"
 
 #include "core/trace.h"
 
@@ -475,7 +476,7 @@ namespace AvatarMP::Game {
 
         uintptr_t __fastcall RemotePoseUpdate(uintptr_t self, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8) {
             const uintptr_t result = RemotePoseUpdate_original(self, a2, a3, a4, a5, a6, a7, a8);
-            if (!gAnyShown.load(std::memory_order_relaxed) && gLinkedType.empty()) {
+            if (!gRemoteRiding.load() || (!gAnyShown.load(std::memory_order_relaxed) && gLinkedType.empty())) {
                 return result;
             }
             const uintptr_t rider = AgentOfPose(self);
