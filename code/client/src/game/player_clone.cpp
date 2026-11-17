@@ -247,14 +247,6 @@ namespace AvatarMP::Game {
             return storage ? storage[0] : 0;
         }
 
-        void Rekey(uintptr_t id, uint64_t k0, uint64_t k1) {
-            auto q = reinterpret_cast<uint64_t *>(id);
-            if (q[0] | q[1]) {
-                q[0] ^= k0;
-                q[1] ^= k1;
-            }
-        }
-
         bool CopyCharacter(uintptr_t connection, uintptr_t realLogin, uintptr_t ownLogin, uintptr_t realChar, uintptr_t client) {
             __try {
                 *reinterpret_cast<int *>(connection) = 0xC;
@@ -269,41 +261,29 @@ namespace AvatarMP::Game {
                 }
                 gAccountCopy(FieldOf(ownLogin + 0x3D0), FieldOf(realLogin + 0x3D0), 0, 1);
                 const uintptr_t inventory = FieldOf(copy + 0x3D8), realInventory = FieldOf(realChar + 0x3D8);
-                uint32_t records = 0, realRecords = 0, entries = 0, parts = 0;
+                uint32_t records = 0, realRecords = 0, entries = 0;
                 const uintptr_t record = ListOf(inventory + 0x70, &records), realRecord = ListOf(realInventory + 0x70, &realRecords);
                 if (records && record == realRecord) {
                     Core::Trace("native: character copy shares the real item records: NOT used");
                     return false;
                 }
-                // One key per character: its client's address.
-                const uint64_t k0 = 0x415641544152504DULL, k1 = static_cast<uint64_t>(client) | 1;
-                uint8_t before[16] {}, realBefore[16] {}, after[16] {}, realAfter[16] {};
-                if (records) {
-                    std::memcpy(before, reinterpret_cast<const void *>(FieldOf(record + 0x38) + 8), 16);
-                    std::memcpy(realBefore, reinterpret_cast<const void *>(FieldOf(realRecord + 0x38) + 8), 16);
+                // Its inventory left empty: re-keying the ids of the saved items was not enough (some
+                // other fields still named the real player's items, whose look then stopped showing
+                // while the copy existed, 2026-11-17). Its items are the ones of its look, made
+                // later (ApplyLook); body, face and the customization block stay copied.
+                const auto storage = reinterpret_cast<uintptr_t *>(FieldOf(inventory + 0x70));
+                const auto pouches = reinterpret_cast<uintptr_t *>(FieldOf(inventory + 0x3C));
+                ListOf(inventory + 0x3C, &entries);
+                if (storage) {
+                    *reinterpret_cast<uint32_t *>(storage + 1) = 0;
                 }
-                for (uint32_t i = 0; i < records; ++i) {
-                    const uintptr_t r = record + i * 0x80;
-                    Rekey(FieldOf(r + 0x38) + 8, k0, k1);
-                    uint32_t count = 0;
-                    const uintptr_t list = ListOf(r + 0x44, &count);
-                    for (uint32_t j = 0; j < count; ++j) {
-                        Rekey(list + j * 0x18 + 8, k0, k1);
-                    }
-                    parts += count;
+                if (pouches) {
+                    *reinterpret_cast<uint32_t *>(pouches + 1) = 0;
                 }
-                const uintptr_t entry = ListOf(inventory + 0x3C, &entries);
-                for (uint32_t i = 0; i < entries; ++i) {
-                    Rekey(FieldOf(entry + i * 0x40 + 0x38) + 8, k0, k1);
-                }
-                if (records) {
-                    std::memcpy(after, reinterpret_cast<const void *>(FieldOf(record + 0x38) + 8), 16);
-                    std::memcpy(realAfter, reinterpret_cast<const void *>(FieldOf(realRecord + 0x38) + 8), 16);
-                }
-                Core::Trace("native: character copied (copy %p of %p): %u records, %u parts, %u pouch entries re-keyed; first id %016llx -> %016llx, real's %016llx -> %016llx (%s)",
-                    reinterpret_cast<void *>(copy), reinterpret_cast<void *>(realChar), records, parts, entries, *reinterpret_cast<unsigned long long *>(before + 8),
-                    *reinterpret_cast<unsigned long long *>(after + 8), *reinterpret_cast<unsigned long long *>(realBefore + 8), *reinterpret_cast<unsigned long long *>(realAfter + 8),
-                    std::memcmp(realBefore, realAfter, 16) == 0 ? "unchanged" : "CHANGED");
+                uint32_t realLeft = 0;
+                ListOf(realInventory + 0x70, &realLeft);
+                Core::Trace("native: character copied (copy %p of %p): inventory emptied (%u records, %u pouch entries), real's still has %u records",
+                    reinterpret_cast<void *>(copy), reinterpret_cast<void *>(realChar), records, entries, realLeft);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
