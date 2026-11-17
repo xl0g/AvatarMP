@@ -128,7 +128,7 @@ namespace AvatarMP::Game {
         }
 
         // The replica's weapon component, and whether its loadout still holds our weapon.
-        uintptr_t RemoteWeapon(uintptr_t replica, const uint8_t *instance, bool *holds) {
+        uintptr_t RemoteWeapon(uintptr_t replica, const uint8_t *instance, bool *holds, bool *inHandsNow) {
             __try {
                 const uintptr_t rw = *reinterpret_cast<const uintptr_t *>(replica + 0x250);
                 if (!rw || *reinterpret_cast<const uintptr_t *>(rw) != gBase + kRemoteWeaponVtableRva) {
@@ -137,6 +137,9 @@ namespace AvatarMP::Game {
                 const uintptr_t loadout = *reinterpret_cast<const uintptr_t *>(rw + 0x3E88);
                 const uintptr_t handle  = loadout ? *reinterpret_cast<const uintptr_t *>(loadout + 0x10) : 0;
                 *holds                  = handle && std::memcmp(reinterpret_cast<const void *>(handle + 0x18), instance, 16) == 0;
+                // In hand too: the server's own (empty) weapon state, sent again when the
+                // character changes clothes, empties the hands.
+                *inHandsNow = *reinterpret_cast<const uintptr_t *>(rw + 0x3E40 + 0x18) != 0;
                 return rw;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -167,8 +170,9 @@ namespace AvatarMP::Game {
         for (int i = 0; i < 8; ++i) {
             instance[i] ^= static_cast<uint8_t>(playerId >> (i * 8)) ^ 0xA5;
         }
-        bool holds          = false;
-        const uintptr_t rw  = RemoteWeapon(replica, instance, &holds);
+        bool holds = false, inHandsNow = false;
+        const uintptr_t rw  = RemoteWeapon(replica, instance, &holds, &inHandsNow);
+        holds               = holds && (!weapon.inHand || inHandsNow);
         const ULONGLONG now = GetTickCount64();
         if (!rw || (shown->weapon == weapon && holds) || now - shown->at < 500) {
             return;

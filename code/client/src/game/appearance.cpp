@@ -273,13 +273,16 @@ namespace AvatarMP::Game {
                 const uintptr_t baseType = gFn.findType(database, guid);
                 const uintptr_t asmType  = baseType ? gFn.assembledOf(baseType) : 0;
                 const uintptr_t inv      = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
-                if (!asmType || !inv) {
+                if (!baseType) {
                     return -1;
+                }
+                if (!asmType || !inv) {
+                    return -11; // no assembled type for this base
                 }
                 gFn.setNotifications(inv, 0);
                 const uint32_t slot = *reinterpret_cast<const uint32_t *>(asmType + 0x130);
                 if (slot >= 0x10) {
-                    return -1;
+                    return -12;
                 }
                 const int reason = 0x17, source = 6, gearPouch = 13;
                 // 1. the slot freed
@@ -303,7 +306,7 @@ namespace AvatarMP::Game {
                 gFn.makeItemInfo(partInfo, baseType, &source);
                 const uintptr_t part = gFn.plainItem(factory, partInfo);
                 if (!part) {
-                    return -2;
+                    return -21;
                 }
                 void *ids[1] {*reinterpret_cast<void *const *>(part + 0x10)};
                 struct {
@@ -314,12 +317,12 @@ namespace AvatarMP::Game {
                 gFn.makeItemInfo(info, asmType, &source);
                 const uintptr_t item = gFn.buildAssembled(factory, info, &list);
                 if (!item) {
-                    return -2;
+                    return -22;
                 }
                 alignas(16) uint8_t ctx[0x80] {};
                 gFn.addCtxInit(ctx, &reason);
                 if (!gFn.addItem(inv, item, ctx)) {
-                    return -2;
+                    return -23; // refused by the gear pouch
                 }
                 *made            = item;
                 const auto equip = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x58 / sizeof(void *)]);
@@ -784,7 +787,7 @@ namespace AvatarMP::Game {
                 ++failed;
                 uint64_t g[2];
                 std::memcpy(g, look.items[i], 16);
-                Core::Trace("look: item %016llX%016llX not worn (%d)", static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]), result);
+                Core::Trace("look: item %s %016llX%016llX not worn (%d)", name, static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]), result);
             }
         }
         // What we made earlier and is no longer worn goes: the inventory does not grow with every look.

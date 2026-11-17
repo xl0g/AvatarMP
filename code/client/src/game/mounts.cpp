@@ -33,6 +33,8 @@ namespace AvatarMP::Game {
         using SetRotation_t    = void(__fastcall *)(uintptr_t, const float *);
         using SetMountState_t  = void(__fastcall *)(uintptr_t, const uint64_t *, const int *, const int *);
         SetMountState_t gSetMountState = nullptr;
+        using BansheeCall_t            = void(__fastcall *)(uintptr_t, const float *, const float *);
+        BansheeCall_t gBansheeCall     = nullptr;
         SpawnMount_t gSpawnMount   = nullptr;
         MountUp_t gMountUp         = nullptr;
         Dismount_t gDismount       = nullptr;
@@ -317,6 +319,16 @@ namespace AvatarMP::Game {
             }
         }
 
+        bool CallBanshee(uintptr_t rider, const float *position) {
+            __try {
+                gBansheeCall(*reinterpret_cast<const uintptr_t *>(rider + 0x278), position, nullptr);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         bool Unlink(uintptr_t rider) {
             __try {
                 gDismount(*reinterpret_cast<const uintptr_t *>(rider + 0x278));
@@ -366,6 +378,13 @@ namespace AvatarMP::Game {
         state.euler[0] = euler[0];
         state.position[0] += 3.0f * std::sin(euler[0]);
         state.position[2] += 3.0f * std::cos(euler[0]);
+        // The ikran: called as the game calls it, flying in to be caught (an instant mount-up left
+        // the player beside it).
+        if (type == 0 && gBansheeCall) {
+            const bool called = CallBanshee(localAgent, state.position);
+            Core::Trace("mount: our ikran called: %s", called ? "yes" : "CRASHED (caught)");
+            return;
+        }
         const uintptr_t mount = SpawnFor(localAgent, state);
         const bool linked     = mount && Link(localAgent, mount, type);
         Core::Trace("mount: summoned our %s: mount %p, mounted %s", type == 0 ? "ikran" : "direhorse", reinterpret_cast<void *>(mount), linked ? "yes" : "NO");
@@ -386,6 +405,7 @@ namespace AvatarMP::Game {
         gDismount    = reinterpret_cast<Dismount_t>(check("Dismount", "48 89 5C 24 18 48 89 74 24 20 41 56 48 83 EC 30 48 8B", 0xAD50B0));
         gCancelOrder = reinterpret_cast<CancelOrder_t>(check("CancelOrder", "85 D2 74 28 4C 8B 41 20 4D 85", 0x11CE3C0));
         gSetRotation = reinterpret_cast<SetRotation_t>(check("Entity::SetRotation", "E9 ? ? ? ? 7D 4D A7 FD 46", 0x2E023D0));
+        gBansheeCall = reinterpret_cast<BansheeCall_t>(check("TriggerBansheeCall", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 50 48 8B EA 49", 0xC11830));
         gSetMountState = reinterpret_cast<SetMountState_t>(check("SetMountState", "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8B 02 48 8B", 0xC06DC0));
         gUsable      = gSpawnMount && gMountUp && gDismount && gCancelOrder;
         Core::Trace("mount: %s", gUsable ? "usable" : "NOT usable");
