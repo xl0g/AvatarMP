@@ -578,10 +578,12 @@ namespace AvatarMP::Core {
                 me.velocity[1] = _localVelocity.z;
                 Game::SetRemotePlayers({me});
                 Game::SetAgentVisible(local.entity, false);
+                Game::SetPhantomlessConfig(_humanConfig);
                 _humanShown = true;
             }
             else {
                 Game::SetRemotePlayers({});
+                Game::SetPhantomlessConfig({});
                 if (_humanShown && hasLocal) {
                     Game::SetAgentVisible(local.entity, true);
                     _humanShown = false;

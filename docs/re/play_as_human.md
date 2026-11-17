@@ -205,3 +205,125 @@ client by `{gender agent+0x204, character type agent+0x200}`:
 **(a) Visual swap only** (human mesh on the Na'vi skeleton/graph): would need the character display
 (`agent+0xA88`) to build from a human NPC visual; formats differ (NPC configs vs. the table above) and
 the player animation graph expects the Na'vi skeleton. Not researched further.
+
+## 8. Collision between the puppet and the hidden player
+
+In-game (2026-11-17): with the human puppet walked onto our pose, the local player is pushed back
+in a loop and cannot move forward. Static only, nothing below was run. Addresses read in
+`afop_dump.exe` (protected stubs in `afop.exe` jump into `0x15xxxxxxx`, readable in the dump).
+
+### 8.1 What is solid: the NPC replica's character phantoms (client) [code]
+
+- An agent's character-physics component (`PhysComp`, base ctor `0x142854840`, same base as the
+  player component of remote_collision.md §2.1) holds:
+  `+0x08` owner, `+0x80` / `+0x90` two hash maps *key → array of physics-body wrappers*
+  (entry stride 0x60, `entry+8` = `{wrapper** data; u32 count}`, lookup `0x143E04AE0(map, const int* key)`
+  → index or -1), `+0xA0` active key (int, -1 = none), `+0xA8` the `PhysChar`/`hknpCharacterProxy`
+  wrapper (local player only).
+- On the client the component of **any** agent is `comp = *(ctl + 0x588)` where
+  `ctl = *(clientAgent + 0x388)` is the agent's client controller (for NPCs the
+  `ClientNPCController` we already hook, `ctl+0x5A0` = the agent). Also reachable as
+  `*(*(clientAgent+0x1A8)+0x40)` (path used by the EnablePhantom node).
+- The bodies in those maps are the **character phantoms**, created by the prefab-graph node
+  `Blue:CharacterPhantom:Setup` (runtime vtable `0x146488660`, slot 12 `0x1441C9EF0`): for each shape of
+  the node (box/capsule/cylinder/sphere, `0x14370A700`) a body is made and registered under a key
+  with `0x1436F3AC0` (map `+0x80`) / `0x1436F2B20` (map `+0x90`), then key 0 is activated
+  (`0x1436EE6B0` → `SetKey 0x143D82320`). It skips agents that own a character proxy
+  (`0x14379CA20`: `comp+0xA8 != 0`) and NPCs whose config byte `cfg+0x29B` is 0
+  (`0x141B664A0(*(agent+0x690))`). So NPCs get phantoms, the local player does not need them.
+- `PhysComp::EnablePhantoms(comp, bool)` **`0x143DC1430`**: looks up the active key `+0xA0` in both maps
+  and calls, for every wrapper, `PhysBody::AddToWorld 0x143430820` (enable) or
+  `PhysBody::RemoveFromWorld 0x143430790` (disable). RemoveFromWorld (`→ 0x150AD2FA0`): `inner = *(w+0x40)`;
+  if `inner+0x44 & 1` (in world), posts command `0xA0020` with the body to the physics world
+  `*(inner+0x28)` (`0x1433C5400(*(world+0xF0), cmd)`) and clears the bit; under its own lock
+  (`0x1433D4470` / `0x1431C4890`) **[code]**.
+- `SetKey(comp, const int*)` `0x143D82320` (`→ 0x15213E190` → worker `0x143D0B390`): for keys 0..5 in both
+  maps, adds the bodies of the new key to the world and removes all others, then `+0xA0 = key`. So a
+  key change (stance, death: key 5 at `0x1437C3564`, ragdoll: `0x1436EE75B`) **re-adds** bodies.
+- The game itself switches them off this way:
+  - the local-player controllers when they create the proxy (`0x143C9E22D`: `EnablePhantoms(*(ctl+0x28), 0)`;
+    dtor `0x143BF1664` re-enables) — the player's own phantoms would block its proxy;
+  - dead agents (`0x1437AF209`, `0x1437C3541`), unless "keep collision capsule after death";
+  - script node `Blue:CharacterPhantom:EnablePhantom` (Execute `0x1441D2380`:
+    `EnablePhantoms(*(*(agent+0x1A8)+0x40), input)`);
+  - a client NPC timer re-enables them (`0x143AEB3E1`, vtable slot of `0x146295E80`, when
+    `*(0x143788670(agent)+0x2F8)` is set and a time `+0x300` has passed).
+
+**Working conclusion [inferred, strong]:** the human NPC's **client replica** carries enabled
+phantoms; `puppet_animation.cpp` places that replica on our own pose every frame (`PlaceEntity`), so
+the local player's `hknpCharacterProxy` is depenetrated from them every frame; with move orders the
+replica also walks ~0.4 s *ahead* along our way (goal lead in `DrivePuppet`), hence "pushed back,
+cannot move forward". The layer of the phantom bodies was not read (set in protected code); layer
+names (collision-layer debug table `0x148E147F0`, index = bit): 0 dynamic debris, 1 cover invisible,
+2 agent, 3 aim transparent, 4 dynamic (simulate player), 5 dynamic, 6 ignore collision, 7 local
+player, 8 player proxy, 9 collide with projectiles (`0x1433D4670` maps 9 → `0x240` = 9 + 6), 10 player
+collision, 11 projectile detection, 12 transparent for projectiles, 13 LOS transparent, 14 cloth,
+15 NPC suppression hit detection, 16 ragdoll, 17 transparent for camera, **18 agent phantom**,
+19 agent triggers, 20 player/no dynamic objects, 21 dynamic objects only, 22 ignore IK, 23 flight,
+24 flight envelope extender, 25 blocks sound, 26 local player trigger, 27 overhang, 28 phantom
+dynamic collider, 29 player/ignore riding collision, 30 water landscape, 31 landscape.
+Hitbox bodies (layer 2 "agent", +15 / +11) are a second, weaker suspect (§8.4).
+
+### 8.2 Server side [inferred]
+
+- The phantom/proxy code above is client code (controllers at `*(clientAgent+0x388)`); the in-process
+  server has its own physics world (`*(serverWorld+0xD0)+0x18`, pvp_projectiles.md §7.2) and the
+  server player agent has **no capsule** and is moved only by the client's movement messages
+  (remote_collision.md §3). A server NPC therefore cannot push the server player, and no server
+  "position correction from collision" was found. The only related server option is the
+  `usespeedhackcheck` config flag (`0x140980FCC` → global `0x14971DC1A`), not followed; a speed check
+  would not explain a push *against* our input.
+- NPC-side options like `myAllowAgentCollision` (MoveTo order field `+0x54`, `0x141F83818`) and
+  `myEnableCollisionAvoidanceTowardsPlayer` are path avoidance of the NPC itself, not physics.
+- Nothing to change on the server for collision.
+
+### 8.3 Fix (client, main thread) [code for the calls, effect inferred]
+
+In the existing `ClientNPCController::Update` hook (`0x143AEA670`, puppet_animation.cpp), **after the
+original**, for the human puppet's controller only (the same match that finds `mine`):
+
+```cpp
+using EnablePhantoms_t = void(__fastcall *)(uintptr_t comp, bool enable);
+static auto EnablePhantoms = reinterpret_cast<EnablePhantoms_t>(gBase + 0x3DC1430);   // pattern below
+uintptr_t comp = *(uintptr_t*)(controller + 0x588);            // PhysComp
+if (comp && *(int*)(comp + 0xA0) != -1 && *(uintptr_t*)(comp + 0xA8) == 0)   // has phantoms, no proxy
+    EnablePhantoms(comp, false);                               // every frame: SetKey / the re-enable timer add them back
+```
+
+- Re-applying every frame is cheap (one hash lookup per map, a lock and a bit test per body) and
+  covers `SetKey` and the re-enable timer. Only the puppet is touched; other NPCs keep theirs.
+- When human mode is switched off or the puppet is reused for something else: `EnablePhantoms(comp, true)`.
+- Optional diagnostic (once a second): for key `*(int*)(comp+0xA0)` and both maps, index =
+  `0x143E04AE0(comp+0x80 or +0x90, &key)`; entry = `*(uintptr_t*)map + 8 + index*0x60`; for each wrapper
+  `w`: log `*(uintptr_t*)w - base` (vtable), `*(u8*)(*(w+0x40)+0x44) & 1` (in world) and the layer mask
+  `w->vf+0x40(&mask)` (pvp_projectiles.md §7.1; expect bit 18). Expect bodies before, "not in world" after.
+- Our hidden Na'vi: nothing to do (its controller already removed its own phantoms).
+
+Patterns (unique in the executable sections of both `afop.exe` and `afop_dump.exe`):
+
+| Function | VA | Pattern |
+|---|---|---|
+| `PhysComp::EnablePhantoms(comp, bool)` | `0x143DC1430` | `48 89 5C 24 18 48 89 6C 24 20 41 56 48 83 EC 20 83 B9 A0 00 00 00 FF` |
+| `PhysBody::AddToWorld(w)` (`RemoveFromWorld` = `0x143430790`, protected stub) | `0x143430820` | `48 8B 49 40 B2 01 E9 ? ? ? ? CC` |
+| key-switch worker `(comp, const int** key)` (not needed) | `0x143D0B390` | `48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 54 41 56 41 57 48 83 EC 20 4C 8B F2 4C 8B F9 33 F6 49 BC 19 7C 4A 7F B9 79 37 9E` |
+| `Blue:CharacterPhantom:EnablePhantom` Execute (reference) | `0x1441D2380` | `48 83 EC 28 48 8B 8A 30 08 00 00 4C 8B D2` |
+
+Data: node descriptors `0x149B869E0` (Collector), `0x149B86A40` (Setup), `0x149B86AA0` (EnablePhantom);
+Setup runtime vtable `0x146488660`, EnablePhantom runtime vtable `0x146488948`; layer table `0x148E147F0`.
+
+### 8.4 If it still pushes
+
+1. Check with the diagnostic that the puppet's bodies left the world. If the player is still pushed,
+   the next suspect is the replica's **hitbox** bodies (client hitbox controller, base ctor
+   `0x141AB8770` called at `0x1437A71E6`, layer mask `agent+0xC38` = `1<<2`): find the controller
+   pointer on the client agent (as `agent+0x380` on the server) and call `RemoveFromWorld 0x143430790`
+   on each body of its body set (`*(ctrl+0x70)+0x68`, count `+0x70`). Then arrows/shots no longer hit
+   the puppet either; the hidden Na'vi still takes them, which is what §1.2 wants.
+2. Do not use "server NPC far away, only the replica moved": the solid bodies are the replica's own,
+   and a far server NPC also takes the replica out of replication range.
+3. Workaround that needs no RE: drop the per-frame client placement of the puppet onto our exact pose
+   and keep it ~0.8 m behind (outside the proxy) — visibly wrong, test only.
+
+Side note for remote_collision.md: remote player replicas register the same PhysComp but run no
+local controller, so if the player prefab has a CharacterPhantom Setup their phantoms stay enabled
+and native clones would already be solid **[inferred, check in game]**.

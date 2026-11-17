@@ -213,9 +213,54 @@ namespace AvatarMP::Game {
                 v.speedMode, v.speedModeOther, v.motionType, v.ideal, v.entry, v.exit, v.movement, v.rateOfTurn, v.angular, v.direction[0], v.direction[1], v.direction[2], v.toAnimDriven, v.grounded);
         }
 
+        std::mutex gPhantomMutex;
+        std::string gPhantomless;
+        std::atomic<int> gPhantomlessVersion {0};
+
+        // 0x143DC1430(comp, false): the active key's phantom bodies out of the physics world.
+        bool PhantomsOff(uintptr_t controller) {
+            __try {
+                const uintptr_t comp = *reinterpret_cast<const uintptr_t *>(controller + 0x588);
+                if (!comp || *reinterpret_cast<const int *>(comp + 0xA0) == -1 || *reinterpret_cast<const uintptr_t *>(comp + 0xA8) != 0) {
+                    return false;
+                }
+                using Enable_t = void(__fastcall *)(uintptr_t, bool);
+                reinterpret_cast<Enable_t>(gBase + 0x3DC1430)(comp, false);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         void __fastcall ControllerUpdate(uintptr_t controller) {
             ControllerUpdate_original(controller);
             Core::ProfileScope scope(Core::ProfileSlot::NpcHook);
+
+            // Play as human: our puppet's phantoms off, every frame (the game puts them back).
+            if (const int version = gPhantomlessVersion.load(std::memory_order_relaxed); version > 0) {
+                static const bool enableOk = *reinterpret_cast<const uint64_t *>(gBase + 0x3DC1430) == 0x6C894818245C8948ULL;
+                uintptr_t npc = 0;
+                if (enableOk && ReadPointer(controller + kControllerAgent, &npc) && npc) {
+                    thread_local std::unordered_map<uintptr_t, std::pair<int, bool>> phantomless;
+                    auto &entry = phantomless[npc];
+                    if (entry.first != version) {
+                        char name[96] {};
+                        std::string wanted;
+                        {
+                            std::lock_guard lock(gPhantomMutex);
+                            wanted = gPhantomless;
+                        }
+                        entry = {version, ReadAgentConfigName(npc, name, sizeof(name)) && wanted == name};
+                        if (entry.second) {
+                            Core::Trace("human: puppet %p (%s): phantoms off every frame", reinterpret_cast<void *>(npc), name);
+                        }
+                    }
+                    if (entry.second) {
+                        PhantomsOff(controller);
+                    }
+                }
+            }
 
             uintptr_t agent = 0;
             float where[3] {};
@@ -352,6 +397,18 @@ namespace AvatarMP::Game {
         }
         Core::Trace("anim: ClientNPCController::Update at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
         return status == MH_OK;
+    }
+
+    void SetPhantomlessConfig(const std::string &config) {
+        {
+            std::lock_guard lock(gPhantomMutex);
+            if (gPhantomless == config) {
+                return;
+            }
+            gPhantomless = config;
+        }
+        static int version = 0;
+        gPhantomlessVersion = config.empty() ? 0 : ++version;
     }
 
     void PublishAnimationPoses(const RemotePlayerPose *poses, size_t count) {
