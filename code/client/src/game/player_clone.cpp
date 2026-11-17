@@ -587,6 +587,8 @@ namespace AvatarMP::Game {
             Look_t look;          // as last given
             ULONGLONG lookAt = 0;
             bool spent       = false; // died: parked for good (its body is gone on the client)
+            bool playerDied  = false; // its player was reported dead since it died
+            ULONGLONG diedAt = 0;
         };
         std::vector<Clone> gClones;
         bool gBroken = false;
@@ -1216,7 +1218,15 @@ namespace AvatarMP::Game {
                     health = found->second;
                 }
             }
-            if (health > 0.0f) {
+            if (!clone.diedAt) {
+                clone.diedAt = now;
+            }
+            if (health <= 0.0f && health > -0.5f) {
+                clone.playerDied = true;
+            }
+            // Its player died and lives again, or it died here alone and its player is still alive
+            // 8 s on: its body has had time to fall.
+            if (health > 0.0f && (clone.playerDied || now - clone.diedAt > 8000)) {
                 Core::Trace("native: player %llu lives again: character %llu retired, a new one follows", static_cast<unsigned long long>(clone.playerId), static_cast<unsigned long long>(clone.index));
                 clone.spent    = true;
                 clone.playerId = 0;
