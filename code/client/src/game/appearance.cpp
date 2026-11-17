@@ -697,15 +697,108 @@ namespace AvatarMP::Game {
         std::unordered_map<uint64_t, std::vector<std::vector<uint8_t>>> gReplicaDescs; // kept alive
     } // namespace
 
+    namespace {
+        // Visual override (docs/re/remote_gear.md 5.1): the replica's worn item in a slot drawn with
+        // another type's gear graphs (+0x200 male, +0x1F0 female). Nothing in any inventory.
+        using SetVisual_t        = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        SetVisual_t gSetVisual   = nullptr;
+        bool gVisualResolved     = false;
+
+        bool EmptySso(uintptr_t sso) {
+            const uint8_t flag = *reinterpret_cast<const uint8_t *>(sso + 0xF);
+            return flag ? !*reinterpret_cast<const char *const *>(sso) || !**reinterpret_cast<const char *const *>(sso) : !*reinterpret_cast<const char *>(sso);
+        }
+
+        // -1 nothing to do, 0 applied, 1 already, -3 crashed.
+        int OverrideSlot(uintptr_t replica, const uint8_t *guid, bool gear) {
+            __try {
+                const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
+                uintptr_t type           = gFn.findType(database, guid);
+                if (type && gear) {
+                    // The worn piece is the assembled type; the look is the base's graphs.
+                    const uintptr_t assembled = gFn.assembledOf(type);
+                    const uint32_t slot       = assembled ? *reinterpret_cast<const uint32_t *>(assembled + 0x130) : 0xFFFFFFFF;
+                    if (slot >= 0x20) {
+                        return -1;
+                    }
+                    const uintptr_t inv     = *reinterpret_cast<const uintptr_t *>(replica + 0x210);
+                    const uintptr_t handle  = inv ? *reinterpret_cast<const uintptr_t *>(inv + 0xA8 + slot * 8) : 0;
+                    const uintptr_t worn    = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
+                    if (!worn || *reinterpret_cast<const uint8_t *>(worn + 0x18)) {
+                        return -1;
+                    }
+                    uintptr_t male = type + 0x200, female = type + 0x1F0;
+                    if (EmptySso(male) && EmptySso(female)) {
+                        return -1;
+                    }
+                    if (EmptySso(male)) {
+                        male = female;
+                    }
+                    if (EmptySso(female)) {
+                        female = male;
+                    }
+                    if (!EmptySso(worn + 0x190) && std::memcmp(reinterpret_cast<const void *>(worn + 0x190), reinterpret_cast<const void *>(male), 16) == 0) {
+                        return 1;
+                    }
+                    const uintptr_t dresser = *reinterpret_cast<const uintptr_t *>(replica + 0xA88);
+                    gClearSlot(dresser, &slot);
+                    gSetVisual(worn, male, female, gBase + 0x9A8CC78);
+                    gDress(dresser, worn, 0);
+                    return 0;
+                }
+                if (!type) {
+                    return -1;
+                }
+                uint32_t slot = *reinterpret_cast<const uint32_t *>(type + 0x130);
+                if (slot >= 0x20) {
+                    return -1;
+                }
+                const uintptr_t inv    = *reinterpret_cast<const uintptr_t *>(replica + 0x210);
+                const uintptr_t handle = inv ? *reinterpret_cast<const uintptr_t *>(inv + 0xA8 + slot * 8) : 0;
+                const uintptr_t worn   = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
+                if (!worn || *reinterpret_cast<const uint8_t *>(worn + 0x18)) {
+                    return -1;
+                }
+                uintptr_t male = type + 0x200, female = type + 0x1F0;
+                if (EmptySso(male) && EmptySso(female)) {
+                    return -1;
+                }
+                if (EmptySso(male)) {
+                    male = female;
+                }
+                if (EmptySso(female)) {
+                    female = male;
+                }
+                if (!EmptySso(worn + 0x190) && std::memcmp(reinterpret_cast<const void *>(worn + 0x190), reinterpret_cast<const void *>(male), 16) == 0) {
+                    return 1;
+                }
+                const uintptr_t dresser = *reinterpret_cast<const uintptr_t *>(replica + 0xA88);
+                gClearSlot(dresser, &slot);
+                gSetVisual(worn, male, female, gBase + 0x9A8CC78);
+                gDress(dresser, worn, 0);
+                return 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -3;
+            }
+        }
+    } // namespace
+
     void DressReplica(uintptr_t replica, uint64_t playerId, const Look &look) {
         Resolve();
         ResolveDress();
-        if (!gFindOrCreateItem || !gClearSlot || !gDress || !look.known) {
+        if (!gVisualResolved) {
+            gVisualResolved = true;
+            const auto found = FindPattern("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B F1 49 8B D9 48 81 C1");
+            gSetVisual       = found == gBase + 0x445B510 ? reinterpret_cast<SetVisual_t>(found) : nullptr;
+            Core::Trace("look: visual override at %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0x445B510));
+        }
+        if (!gSetVisual || !gClearSlot || !gDress || !look.known) {
             return;
         }
+        (void)playerId;
         const auto catalog = GetCatalog();
-        int dressed = 0, shown = 0, failed = 0;
-        auto &kept  = gReplicaDescs[playerId];
+        int applied = 0, shown = 0, skipped = 0, failed = 0;
         for (uint8_t i = 0; i < look.itemCount && i < Look::kMaxItems; ++i) {
             const CatalogItem *entry = nullptr;
             for (const auto &item : catalog) {
@@ -715,55 +808,27 @@ namespace AvatarMP::Game {
                 }
             }
             if (!entry || entry->overrideKey >= 0) {
-                continue; // outfit pieces: through the customization component, server side
+                continue;
             }
             if ((entry->gearBase && !gToggleGear.load()) || (!entry->gearBase && !gToggleFeatures.load())) {
                 continue;
             }
-            uint8_t instance[16];
-            std::memcpy(instance, look.items[i], 16);
-            for (int b = 0; b < 8; ++b) {
-                instance[b] ^= static_cast<uint8_t>(playerId >> (b * 8)) ^ 0x5A;
-            }
-            instance[15] ^= 0xC1;
-            std::vector<uint8_t> desc(0xF0 * 2);
-            if (entry->gearBase) {
-                uint8_t assembled[16] {};
-                if (!AssembledTypeGuid(look.items[i], assembled)) {
-                    ++failed;
-                    continue;
-                }
-                uint8_t partInstance[16];
-                std::memcpy(partInstance, instance, 16);
-                partInstance[14] ^= 0x77;
-                FillItemDesc(desc.data() + 0xF0, look.items[i], partInstance, nullptr, 0);
-                FillItemDesc(desc.data(), assembled, instance, desc.data() + 0xF0, 1);
-            }
-            else {
-                FillItemDesc(desc.data(), look.items[i], instance, nullptr, 0);
-            }
-            const uintptr_t item = ClientItem(replica, desc.data());
-            if (!item) {
-                ++failed;
-                break; // no registry: no use trying the others
-            }
-            kept.push_back(std::move(desc));
-            if (kept.size() > 256) {
-                kept.erase(kept.begin(), kept.begin() + 128);
-            }
-            const int result = DressSlot(replica, item);
+            const int result = OverrideSlot(replica, look.items[i], entry->gearBase);
             if (result == 0) {
-                ++dressed;
+                ++applied;
             }
             else if (result == 1) {
                 ++shown;
+            }
+            else if (result == -1) {
+                ++skipped;
             }
             else {
                 ++failed;
             }
         }
-        if (dressed || failed) {
-            Core::Trace("look: replica %p of player %llu dressed on this client: %d slots dressed, %d shown already, %d failed", reinterpret_cast<void *>(replica), static_cast<unsigned long long>(playerId), dressed, shown, failed);
+        if (applied || failed) {
+            Core::Trace("look: replica %p of player %llu: %d slots drawn with the player's items, %d already, %d not drawable, %d failed", reinterpret_cast<void *>(replica), static_cast<unsigned long long>(playerId), applied, shown, skipped, failed);
         }
     }
 
