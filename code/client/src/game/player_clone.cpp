@@ -1138,8 +1138,8 @@ namespace AvatarMP::Game {
                     if (agent != givenTo && GetTickCount64() - seenAt > 5000) {
                         const auto armory = GetArmory();
                         if (!armory.empty()) {
-                            static const char *kLoadout[] = {"item_max_weapon_assaultrifle_001_a", "item_max_weapon_shotgun_001_a", "item_max_weapon_longbow_001_a", "item_max_weapon_heavybow_001_a",
-                                "item_max_weapon_shortbow_001_a"};
+                            static const char *kLoadout[] = {"weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1", "weapon_item_precisionrifle_v1", "weapon_item_longbow_v1",
+                                "weapon_item_heavybow_base", "weapon_item_shortbow_base"};
                             std::vector<std::pair<std::string, int>> starter;
                             for (const auto *name : kLoadout) {
                                 for (const auto &item : armory) {
@@ -1155,7 +1155,8 @@ namespace AvatarMP::Game {
                                 }
                             }
                             givenTo = agent;
-                            Core::Trace("native: starting loadout: %zu entries", starter.size());
+                            Core::Trace("native: starting loadout: %zu entries (%zu weapons)", starter.size(),
+                                static_cast<size_t>(std::count_if(starter.begin(), starter.end(), [](const auto &entry) { return entry.second > 0; })));
                             std::lock_guard lock(gLookMutex);
                             gToGive.insert(gToGive.end(), starter.begin(), starter.end());
                         }
