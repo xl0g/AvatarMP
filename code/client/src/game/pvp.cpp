@@ -124,6 +124,26 @@ namespace AvatarMP::Game {
             return result;
         }
 
+        // Diagnostics: where an arrow's hit stops (SetHit 0x14291B4F0, OnHit 0x140B95150).
+        using Pass12_t = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        Pass12_t SetHit_original = nullptr;
+        Pass12_t OnHit_original  = nullptr;
+        std::atomic<int> gSetHitTraces {0}, gOnHitTraces {0};
+
+        uintptr_t __fastcall SetHit(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
+            if (gSetHitTraces.fetch_add(1) < 30) {
+                Core::Trace("pvp: projectile SetHit(%p, %p, %p, %p)", reinterpret_cast<void *>(a1), reinterpret_cast<void *>(a2), reinterpret_cast<void *>(a3), reinterpret_cast<void *>(a4));
+            }
+            return SetHit_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+        }
+
+        uintptr_t __fastcall OnHit(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
+            if (gOnHitTraces.fetch_add(1) < 30) {
+                Core::Trace("pvp: projectile OnHit(%p, %p, %p, %p)", reinterpret_cast<void *>(a1), reinterpret_cast<void *>(a2), reinterpret_cast<void *>(a3), reinterpret_cast<void *>(a4));
+            }
+            return OnHit_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+        }
+
         uintptr_t gRelationCallSite = 0;
 
         int *__fastcall FactionRelation(int *out, uintptr_t a, uintptr_t b) {
@@ -310,6 +330,12 @@ namespace AvatarMP::Game {
             const bool projectileOk = projectile == gBase + 0xA94330 && relation == gBase + 0x1D2D670 && gRelationCallSite
                                       && MH_CreateHook(reinterpret_cast<void *>(projectile), reinterpret_cast<LPVOID>(&ProjectileDamage), reinterpret_cast<void **>(&ProjectileDamage_original)) == MH_OK
                                       && MH_CreateHook(reinterpret_cast<void *>(relation), reinterpret_cast<LPVOID>(&FactionRelation), reinterpret_cast<void **>(&FactionRelation_original)) == MH_OK;
+            const auto setHit = FindPattern("48 89 4C 24 08 55 53 56 57 41 56 48 8D AC 24 70");
+            const auto onHit  = FindPattern("48 8B C4 48 83 EC 68 48 89 58 18 48 89 68 20");
+            const bool diagOk = setHit == gBase + 0x291B4F0 && onHit == gBase + 0xB95150
+                                && MH_CreateHook(reinterpret_cast<void *>(setHit), reinterpret_cast<LPVOID>(&SetHit), reinterpret_cast<void **>(&SetHit_original)) == MH_OK
+                                && MH_CreateHook(reinterpret_cast<void *>(onHit), reinterpret_cast<LPVOID>(&OnHit), reinterpret_cast<void **>(&OnHit_original)) == MH_OK;
+            Core::Trace("pvp: projectile hit diagnostics %s", diagOk ? "hooked" : "NOT hooked");
             const auto impact   = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 28");
             const bool clientOk = cFriendly == gBase + 0x1DABA10 && cHostile == gBase + 0x1DABA90 && impact == gBase + 0x4006860
                                   && MH_CreateHook(reinterpret_cast<void *>(impact), reinterpret_cast<LPVOID>(&ImpactFx), reinterpret_cast<void **>(&ImpactFx_original)) == MH_OK
