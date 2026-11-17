@@ -828,7 +828,7 @@ namespace AvatarMP::Game {
             }
             RemotePlayerPose pose;
             // While riding, the game attaches the character to its mount's saddle: not placed here.
-            if (!IsRiding(playerId) && PoseOf(playerId, pose)) {
+            if (!IsRiding(playerId) && !IsDeadHere(playerId) && PoseOf(playerId, pose)) {
                 // A remote player's pose comes from its owner's game; ours have none, so their
                 // replicas are put on the player's pose here, every frame.
                 PlaceEntity(agent, pose.position, pose.heading);
@@ -1199,7 +1199,8 @@ namespace AvatarMP::Game {
             }
             // The server's copy follows too (5 times a second), so the game knows where it is (not
             // while it rides: its mount is moved instead).
-            if (now - it->placedAt >= 200) {
+            // Nor while dead here: moving its body restarted its ragdoll again and again.
+            if (now - it->placedAt >= 200 && !IsDeadHere(pose.playerId)) {
                 it->placedAt = now;
                 Teleport(it->agent, pose.position, pose.heading);
             }

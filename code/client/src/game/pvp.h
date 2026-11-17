@@ -27,6 +27,8 @@ namespace AvatarMP::Game {
     // Whether that player's character plays the game's own animations here: just hit by us (hit
     // reaction) or dead (death).
     bool RecentlyHit(uint64_t playerId);
+    // Whether that player's character is dead here (its body is then left where it fell).
+    bool IsDeadHere(uint64_t playerId);
     // Damage we take from another player, applied on the next server tick.
     void QueueDamageTaken(float amount);
 } // namespace AvatarMP::Game

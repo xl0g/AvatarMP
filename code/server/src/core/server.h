@@ -34,6 +34,7 @@ namespace AvatarMP {
         enum class BotMode {
             Follow,
             Play,
+            Stand, // /bot stand: stays where the player stood, still
             Off,
         };
         void UpdateBot();
@@ -77,6 +78,8 @@ namespace AvatarMP {
         std::map<std::string, Shared::Entities::PlayerLook> _looks;
         float _botFace[18] {};
         std::deque<TrailPose> _botTrail;
+        bool _standRequested = false;
+        TrailPose _standPose {};
         std::vector<TrailPose> _recording; // times from 0
         bool _recordingNow         = false;
         double _recordingStartedAt = 0.0;

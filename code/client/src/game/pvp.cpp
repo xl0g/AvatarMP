@@ -247,6 +247,12 @@ namespace AvatarMP::Game {
         }
     }
 
+    bool IsDeadHere(uint64_t playerId) {
+        std::lock_guard lock(gMutex);
+        const auto dead = gDead.find(playerId);
+        return dead != gDead.end() && dead->second;
+    }
+
     bool RecentlyHit(uint64_t playerId) {
         std::lock_guard lock(gMutex);
         if (const auto dead = gDead.find(playerId); dead != gDead.end() && dead->second) {

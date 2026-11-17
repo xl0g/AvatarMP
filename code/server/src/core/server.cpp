@@ -175,6 +175,13 @@ namespace AvatarMP {
             return last.position != current.position || last.rotation != current.rotation || last.crouched != current.crouched || last.airType != current.airType || last.traversal != current.traversal
                 || last.jumps != current.jumps || last.animation != current.animation || !(last.mount == current.mount) || last.mountAnimation != current.mountAnimation;
         };
+        if (_standRequested) {
+            _standRequested = false;
+            _standPose      = current;
+            _standPose.mount    = {};
+            _standPose.velocity = glm::vec3(0.0f);
+            _standPose.mountAnimation.reset();
+        }
         const bool moved = _botTrail.empty() || changed(_botTrail.back());
         if (moved) {
             _botTrail.push_back(current);
@@ -216,6 +223,9 @@ namespace AvatarMP {
                 pose.rotation = glm::angleAxis(3.14159265f, glm::vec3(0.0f, 1.0f, 0.0f)) * pose.rotation;
                 pose.velocity = -pose.velocity;
             }
+        }
+        else if (_botMode == BotMode::Stand) {
+            pose = _standPose;
         }
         else {
             const double replayAt = now - kBotDelaySeconds;
@@ -384,6 +394,11 @@ namespace AvatarMP {
             _botTrail.clear();
             Say("The bot follows your path 3 s late.");
         }
+        else if (what == "stand") {
+            _botMode        = BotMode::Stand;
+            _standRequested = true;
+            Say("The bot stands still where you are now (step away to see it).");
+        }
         else if (what == "off") {
             _botMode = BotMode::Off;
             Say("Bot removed.");
@@ -398,7 +413,7 @@ namespace AvatarMP {
             Say(_botLook < 0 ? "The bot looks like you." : fmt::format("The bot is {} with a random face.", how));
         }
         else {
-            Say("/bot follow | record | stop | play | off | look [male|female]");
+            Say("/bot follow | stand | record | stop | play | off | look [male|female]");
         }
     }
 
