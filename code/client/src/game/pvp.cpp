@@ -8,6 +8,7 @@
 
 #include <MinHook.h>
 
+#include <algorithm>
 #include <atomic>
 #include <intrin.h>
 #include <cmath>
@@ -245,6 +246,43 @@ namespace AvatarMP::Game {
         HitDamage_t HitDamage_original = nullptr;
         std::atomic<int> gHitTraces {0};
 
+        // The amount of a hitscan hit (0x140909700, or 0x140909650 for another kind of weapon),
+        // stored at event+0x64: scaled while HitDamage runs for our shot on another player's character.
+        constexpr float kShotScale = 0.3f;
+        thread_local bool tScaleShot = false;
+        using Amount_t      = float(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, float);
+        using AmountB_t     = float(__fastcall *)(uintptr_t, uintptr_t, uintptr_t);
+        Amount_t Amount_original   = nullptr;
+        AmountB_t AmountB_original = nullptr;
+        std::atomic<int> gAmountTraces {0};
+
+        float __fastcall Amount(uintptr_t a, uintptr_t b, uintptr_t c, float d) {
+            float value = Amount_original(a, b, c, d);
+            if (tScaleShot) {
+                if (gAmountTraces.fetch_add(1) < 10) {
+                    Core::Trace("pvp: shot damage %.1f scaled to %.1f", value, value * kShotScale);
+                }
+                value *= kShotScale;
+            }
+            return value;
+        }
+
+        float __fastcall AmountB(uintptr_t a, uintptr_t b, uintptr_t c) {
+            float value = AmountB_original(a, b, c);
+            if (tScaleShot) {
+                if (gAmountTraces.fetch_add(1) < 10) {
+                    Core::Trace("pvp: shot damage (b) %.1f scaled to %.1f", value, value * kShotScale);
+                }
+                value *= kShotScale;
+            }
+            return value;
+        }
+
+        bool IsCharacterAgent(uintptr_t agent) {
+            std::lock_guard lock(gAgentsMutex);
+            return std::find(gCharacterAgents.begin(), gCharacterAgents.end(), agent) != gCharacterAgents.end();
+        }
+
         void __fastcall HitDamage(uintptr_t pool, uintptr_t attacker, uintptr_t weapon, uintptr_t shot, uint8_t a, uint8_t b) {
             if (attacker == gLocalAgent.load() && shot) {
                 // The shot's target: handle at shot+0x50 (agent at handle+0x28), hit flag shot+0x189.
@@ -255,7 +293,9 @@ namespace AvatarMP::Game {
             if (attacker == gLocalAgent.load() && gHitTraces.fetch_add(1) < 20) {
                 Core::Trace("pvp: our hit damage (shot %p, hit %d, target %p)", reinterpret_cast<void *>(shot), HitFlag(shot) ? 1 : 0, reinterpret_cast<void *>(AgentOfHandle(shot + 0x50)));
             }
+            tScaleShot = attacker == gLocalAgent.load() && shot && HitFlag(shot) && IsCharacterAgent(AgentOfHandle(shot + 0x50));
             HitDamage_original(pool, attacker, weapon, shot, a, b);
+            tScaleShot = false;
         }
 
         bool ReadHealth(uintptr_t agent, float *health) {
@@ -391,7 +431,8 @@ namespace AvatarMP::Game {
 
         // Damage between players: our characters of others have kHealthFactor times their player's
         // health (and maximum), so a hit takes a kHealthFactor-th of it off the player.
-        constexpr float kHealthFactor = 3.0f;
+        // (Off: 3 made them take no damage at all, the game keeps health at its own maximum.)
+        constexpr float kHealthFactor = 1.0f;
 
         bool SetMaxHealth(uintptr_t agent, int max) {
             __try {
@@ -448,6 +489,14 @@ namespace AvatarMP::Game {
                                 && MH_CreateHook(reinterpret_cast<void *>(friendly), reinterpret_cast<LPVOID>(&IsFriendly), reinterpret_cast<void **>(&IsFriendly_original)) == MH_OK;
         const bool hostileOk = hostile == gBase + 0xD13100
                                && MH_CreateHook(reinterpret_cast<void *>(hostile), reinterpret_cast<LPVOID>(&IsHostile), reinterpret_cast<void **>(&IsHostile_original)) == MH_OK;
+        {
+            // Prologues checked in place: sub rsp,48h / push rbx; sub rsp,30h.
+            const bool amountOk = *reinterpret_cast<const uint32_t *>(gBase + 0x909700) == 0x48EC8348
+                                  && *reinterpret_cast<const uint32_t *>(gBase + 0x909650) == 0x83485340
+                                  && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909700), reinterpret_cast<LPVOID>(&Amount), reinterpret_cast<void **>(&Amount_original)) == MH_OK
+                                  && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909650), reinterpret_cast<LPVOID>(&AmountB), reinterpret_cast<void **>(&AmountB_original)) == MH_OK;
+            Core::Trace("pvp: shot damage scaling %s", amountOk ? "hooked" : "NOT hooked");
+        }
         const bool hitOk = hit == gBase + 0x9A5E60
                            && MH_CreateHook(reinterpret_cast<void *>(hit), reinterpret_cast<LPVOID>(&HitDamage), reinterpret_cast<void **>(&HitDamage_original)) == MH_OK;
         {
@@ -525,9 +574,6 @@ namespace AvatarMP::Game {
         // Characters of others: what they lost here was done by us; they then show their
         // player's own health.
         for (const auto &character : characters) {
-            if (max > 0.0f) {
-                SetMaxHealth(character.agent, static_cast<int>(max * kHealthFactor + 0.5f));
-            }
             float now = 0.0f;
             if (!ReadHealth(character.agent, &now)) {
                 continue;
