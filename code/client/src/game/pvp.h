@@ -1,0 +1,28 @@
+#pragma once
+
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+namespace AvatarMP::Game {
+    // Player versus player (docs/re/weapons.md section 6.2, player_state.md section 2): the
+    // shooter's game lets its player hurt other players' characters, reads what they lost and sends
+    // it; the victim's game takes it off its own player. Characters mirror their player's health.
+    bool InitPvp();
+
+    // Game's server thread, every tick. localAgent: our server agent. characters: (player id,
+    // their character's server agent, the health they report; negative when unknown).
+    struct PvpCharacter {
+        uint64_t playerId;
+        uintptr_t agent;
+        float health;
+    };
+    void ProcessPvp(uintptr_t localAgent, const std::vector<PvpCharacter> &characters);
+
+    // Our player's health now (negative until known), for PlayerEntity.
+    float GetLocalHealth();
+    // Damage our characters of others took (player id, amount), to send.
+    std::vector<std::pair<uint64_t, float>> TakeDealtDamage();
+    // Damage we take from another player, applied on the next server tick.
+    void QueueDamageTaken(float amount);
+} // namespace AvatarMP::Game

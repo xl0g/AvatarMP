@@ -7,6 +7,7 @@
 #include "weapons.h"
 #include "mounts.h"
 #include "toggles.h"
+#include "pvp.h"
 #include "server_world.h"
 #include "session_guard.h"
 
@@ -505,6 +506,7 @@ namespace AvatarMP::Game {
         std::vector<std::pair<std::string, int>> gToGive; // item GUIDs (16 bytes) and counts
         std::unordered_map<uint64_t, Shared::Entities::PlayerMount> gRemoteMounts;
         std::unordered_map<uint64_t, uintptr_t> gReplicaOfPlayer; // under gLookMutex
+        std::unordered_map<uint64_t, float> gRemoteHealth;        // under gLookMutex
         std::unordered_map<uint64_t, Shared::Entities::PlayerWeapon> gRemoteWeapons;
         ULONGLONG gLocalBodyReadAt = 0;
 
@@ -1009,6 +1011,19 @@ namespace AvatarMP::Game {
             const ULONGLONG at = GetTickCount64();
             if (agent && state == 11) {
                 SetShooter(agent);
+                {
+                    std::vector<PvpCharacter> characters;
+                    {
+                        std::lock_guard lock(gLookMutex);
+                        for (const auto &clone : gClones) {
+                            if (clone.playerId) {
+                                const auto health = gRemoteHealth.find(clone.playerId);
+                                characters.push_back({clone.playerId, clone.agent, health != gRemoteHealth.end() ? health->second : -1.0f});
+                            }
+                        }
+                    }
+                    ProcessPvp(agent, characters);
+                }
                 SummonPending(agent);
                 Shared::Entities::PlayerWeapon weapon;
                 if (ReadWeapon(agent, weapon)) {
@@ -1192,6 +1207,14 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gLookMutex);
         look = gLocalBody;
         return look.known != 0;
+    }
+
+    void SetNativeHealths(std::vector<std::pair<uint64_t, float>> healths) {
+        std::lock_guard lock(gLookMutex);
+        gRemoteHealth.clear();
+        for (auto &[id, health] : healths) {
+            gRemoteHealth[id] = health;
+        }
     }
 
     void DressRemoteReplicas() {

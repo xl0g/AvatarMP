@@ -5,6 +5,7 @@
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
+#include "shared/rpc/damage.h"
 
 #include <core_modules.h>
 #include <logging/logger.h>
@@ -53,6 +54,32 @@ namespace AvatarMP {
                 if (relayed.playerId == _anchorId && _botMode == BotMode::Follow) {
                     _botShots.emplace_back(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), payload.entries);
                 }
+            });
+            // PvP: damage the shooter's game saw on its character of the victim goes to the victim's
+            // game. The bot keeps a health of its own (test).
+            net->RegisterRPC<Shared::RPC::Damage>([this, net](const Shared::RPC::Damage &payload, MafiaNet::Packet *packet) {
+                auto *repl   = net->GetReplicationManager();
+                auto *sender = repl ? repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid)) : nullptr;
+                auto *target = repl ? dynamic_cast<Shared::Entities::PlayerEntity *>(repl->GetEntityByNetworkID(payload.targetId)) : nullptr;
+                if (!sender || !target || payload.amount <= 0.0f || payload.amount > 10000.0f) {
+                    return;
+                }
+                if (target->GetNetworkID() == _botId) {
+                    if (_botHealth > 0.0f) {
+                        _botHealth = std::max(0.0f, _botHealth - payload.amount);
+                        if (_botHealth <= 0.0f) {
+                            _botDiedAt = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                            Say("The bot is down (back in 5 s).");
+                        }
+                    }
+                    return;
+                }
+                Shared::RPC::Damage forwarded;
+                forwarded.targetId = target->GetNetworkID();
+                forwarded.sourceId = sender->GetNetworkID();
+                forwarded.amount   = payload.amount;
+                net->SendRPC(forwarded, MafiaNet::ToGuid(target->ownerGUID));
+                Framework::Logging::GetLogger("AvatarMP")->info("{} hit {} for {:.0f}", static_cast<Shared::Entities::PlayerEntity *>(sender)->nickname, target->nickname, payload.amount);
             });
             // Arrows likewise.
             net->RegisterRPC<Shared::RPC::Arrows>([this, net](const Shared::RPC::Arrows &payload, MafiaNet::Packet *packet) {
@@ -219,6 +246,15 @@ namespace AvatarMP {
         bot->charged   = pose.charged;
         bot->jumps     = pose.jumps;
         bot->look      = anchor->look;
+        // Its own health (PvP test): the player's maximum at first, down when shot, back 5 s after.
+        if (_botHealth < 0.0f && anchor->health > 0.0f) {
+            _botHealth = anchor->health;
+        }
+        if (_botHealth <= 0.0f && _botDiedAt > 0.0 && now - _botDiedAt > 5.0) {
+            _botHealth = anchor->health > 0.0f ? anchor->health : 100.0f;
+            _botDiedAt = 0.0;
+        }
+        bot->health = _botHealth;
         bot->weapon    = anchor->weapon;
         if (_botLook >= 0 && _botLook <= 1) {
             bot->look.known  = 1;

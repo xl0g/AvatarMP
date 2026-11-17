@@ -12,6 +12,8 @@
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
+#include "shared/rpc/damage.h"
+#include "game/pvp.h"
 #include "game/weapons.h"
 #include "game/mounts.h"
 #include "game/toggles.h"
@@ -26,6 +28,7 @@
 #include "shared/entities/register_entities.h"
 #include "shared/version.h"
 
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <random>
@@ -82,7 +85,13 @@ namespace AvatarMP::Core {
         Game::InitSessionStart();
         Game::InitShots(0);
         Game::InitMounts();
+        Game::InitPvp();
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
+            net->RegisterRPC<Shared::RPC::Damage>([](const Shared::RPC::Damage &payload, MafiaNet::Packet *) {
+                if (payload.amount > 0.0f) {
+                    Game::QueueDamageTaken(payload.amount);
+                }
+            });
             net->RegisterRPC<Shared::RPC::Arrows>([](const Shared::RPC::Arrows &payload, MafiaNet::Packet *) {
                 if (payload.playerId && !payload.entries.empty()) {
                     Game::QueueRemoteArrows(payload.playerId, payload.entries);
@@ -383,6 +392,13 @@ namespace AvatarMP::Core {
         if (!net || net->GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
             return;
         }
+        // Damage we did to other players' characters (PvP), to their owners through the server.
+        for (const auto &[target, amount] : Game::TakeDealtDamage()) {
+            Shared::RPC::Damage message;
+            message.targetId = target;
+            message.amount   = amount;
+            net->BroadcastRPC(message);
+        }
         // Our arrows, as soon as they are launched.
         if (std::string arrows = Game::TakeLocalArrows(); !arrows.empty()) {
             Shared::RPC::Arrows message;
@@ -441,6 +457,7 @@ namespace AvatarMP::Core {
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts;
+        std::vector<std::pair<uint64_t, float>> healths;
         static ULONGLONG lastReport = 0;
         const bool report           = GetTickCount64() - lastReport >= 5000;
         if (report) {
@@ -483,6 +500,9 @@ namespace AvatarMP::Core {
                     }
                     if (const auto mount = Game::GetLocalMount(); !(player->mount == mount)) {
                         player->mount = mount;
+                    }
+                    if (const float health = Game::GetLocalHealth(); std::abs(health - player->health) > 0.5f) {
+                        player->health = health;
                     }
                     // The look the server keeps for us (from last time, or set by it): worn once.
                     if (player->look.known && !(player->look == _wornLook)) {
@@ -527,6 +547,7 @@ namespace AvatarMP::Core {
             looks.emplace_back(pose.playerId, player->look);
             weapons.emplace_back(pose.playerId, player->weapon);
             mounts.emplace_back(pose.playerId, player->mount);
+            healths.emplace_back(pose.playerId, player->health);
             _nametags.push_back({player->nickname, shown.position});
             std::string sync = "no character";
             Game::PuppetStats stats;
@@ -544,6 +565,7 @@ namespace AvatarMP::Core {
             Game::SetNativeLooks(std::move(looks));
             Game::SetNativeWeapons(std::move(weapons));
             Game::SetNativeMounts(std::move(mounts));
+            Game::SetNativeHealths(std::move(healths));
         }
         else {
             Game::SetNativePlayers(nullptr, 0);
