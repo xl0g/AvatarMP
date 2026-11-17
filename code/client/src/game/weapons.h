@@ -28,4 +28,14 @@ namespace AvatarMP::Game {
     void QueueRemoteShots(uint64_t playerId, const std::string &entries);
     // Client (animation) thread: plays a remote player's queued shots on its replica.
     void PlayShots(uintptr_t replica, uint64_t playerId);
+
+    // Arrows (docs/re/arrows.md, recipe V): every client draws the arrows it is told of. Ours are
+    // read from that handler, sent, and others' replayed there with their character as shooter.
+    // Client (animation) thread: our own character, and which replica shows which player.
+    void SetLocalCharacter(uintptr_t agent);
+    void SetReplicaOf(uint64_t playerId, uintptr_t replica);
+    std::string TakeLocalArrows();
+    void QueueRemoteArrows(uint64_t playerId, const std::string &records);
+    // Main thread, once a frame: plays the queued arrows.
+    void PlayArrows();
 } // namespace AvatarMP::Game

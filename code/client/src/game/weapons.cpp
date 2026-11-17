@@ -216,7 +216,7 @@ namespace AvatarMP::Game {
                     // Hit entity: none. +0x60 is the reference object's vtable, kept: the game copies
                     // the entry through it (zeroed, the copy crashed at 0x1431C4F56).
                     std::memset(entry + 0x68, 0, 0x11);
-                    std::memset(entry + 0xF0, 0, 0x10); // string: empty
+                    // +0xF0 is an object too (vtable first, copied through it at 0x143C92D0B): kept.
                 }
                 return true;
             }
@@ -290,6 +290,167 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    namespace {
+        constexpr size_t kArrowRecord = 0xD0;
+        // Client OnProjectilesLaunched(ctx, msg): msg+0x28 records, msg+0x30 count.
+        using OnLaunched_t                = void(__fastcall *)(uintptr_t, void *);
+        OnLaunched_t OnLaunched_original  = nullptr;
+        using SetWeaponSlot_t             = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t);
+        SetWeaponSlot_t gSetWeaponSlot    = nullptr;
+        std::atomic<uintptr_t> gLaunchContext {0};
+        std::atomic<uintptr_t> gLocalCharacter {0};
+        std::string gLocalArrows; // under gShotsMutex
+        std::unordered_map<uint64_t, std::deque<std::string>> gRemoteArrows;
+        std::unordered_map<uint64_t, uintptr_t> gReplicaOf;
+
+        bool GuidOf(uintptr_t agent, uint64_t *guid) {
+            __try {
+                const uintptr_t id = *reinterpret_cast<const uintptr_t *>(agent + 0x28);
+                if (!id) {
+                    return false;
+                }
+                guid[0] = *reinterpret_cast<const uint64_t *>(id + 0x18);
+                guid[1] = *reinterpret_cast<const uint64_t *>(id + 0x20);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool CopyOurArrows(void *msg, const uint64_t *ours, std::string *out) {
+            __try {
+                const auto *records = *reinterpret_cast<const uint8_t *const *>(reinterpret_cast<uint8_t *>(msg) + 0x28);
+                const uint32_t count = *reinterpret_cast<const uint32_t *>(reinterpret_cast<uint8_t *>(msg) + 0x30);
+                for (uint32_t i = 0; records && i < count && i < 16; ++i) {
+                    const uint8_t *record = records + i * kArrowRecord;
+                    if (std::memcmp(record + 0x10, ours, 16) == 0) {
+                        out->append(reinterpret_cast<const char *>(record), kArrowRecord);
+                    }
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void __fastcall OnLaunched(uintptr_t context, void *msg) {
+            gLaunchContext = context;
+            uint64_t ours[2] {};
+            if (const uintptr_t me = gLocalCharacter.load(); me && GuidOf(me, ours)) {
+                std::lock_guard lock(gShotsMutex);
+                if (gLocalArrows.size() < 16 * kArrowRecord) {
+                    CopyOurArrows(msg, ours, &gLocalArrows);
+                }
+            }
+            OnLaunched_original(context, msg);
+        }
+
+        // The replica's weapon slot (RW+0x3E40, 0x38 bytes): valid when it has a fire profile
+        // (+0x18); filled from its loadout otherwise.
+        bool ReadySlot(uintptr_t replica) {
+            __try {
+                const uintptr_t rw = *reinterpret_cast<const uintptr_t *>(replica + 0x250);
+                if (!rw || *reinterpret_cast<const uintptr_t *>(rw) != gBase + kRemoteWeaponVtableRva) {
+                    return false;
+                }
+                const uintptr_t slot = rw + 0x3E40;
+                if (*reinterpret_cast<const uintptr_t *>(slot + 0x18)) {
+                    return true;
+                }
+                const uintptr_t loadout = *reinterpret_cast<const uintptr_t *>(rw + 0x3E88);
+                if (!loadout || !gSetWeaponSlot) {
+                    return false;
+                }
+                gSetWeaponSlot(slot, loadout + 0x10, loadout + 0x18);
+                return *reinterpret_cast<const uintptr_t *>(slot + 0x18) != 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool CallLaunched(uintptr_t context, void *msg) {
+            __try {
+                OnLaunched_original(context, msg);
+                return true;
+            }
+            __except (Fault(GetExceptionInformation())) {
+                return false;
+            }
+        }
+    } // namespace
+
+    void SetLocalCharacter(uintptr_t agent) {
+        gLocalCharacter = agent;
+    }
+
+    void SetReplicaOf(uint64_t playerId, uintptr_t replica) {
+        std::lock_guard lock(gShotsMutex);
+        gReplicaOf[playerId] = replica;
+    }
+
+    std::string TakeLocalArrows() {
+        std::lock_guard lock(gShotsMutex);
+        std::string out;
+        out.swap(gLocalArrows);
+        return out;
+    }
+
+    void QueueRemoteArrows(uint64_t playerId, const std::string &records) {
+        std::lock_guard lock(gShotsMutex);
+        auto &queue = gRemoteArrows[playerId];
+        if (queue.size() < 32) {
+            queue.push_back(records);
+        }
+    }
+
+    void PlayArrows() {
+        const uintptr_t context = gLaunchContext.load();
+        if (!OnLaunched_original || !context) {
+            return;
+        }
+        std::vector<std::pair<uintptr_t, std::string>> toPlay;
+        {
+            std::lock_guard lock(gShotsMutex);
+            for (auto &[playerId, queue] : gRemoteArrows) {
+                const auto replica = gReplicaOf.find(playerId);
+                while (!queue.empty()) {
+                    if (replica != gReplicaOf.end()) {
+                        toPlay.emplace_back(replica->second, std::move(queue.front()));
+                    }
+                    queue.pop_front();
+                }
+            }
+        }
+        for (auto &[replica, records] : toPlay) {
+            uint64_t shooter[2] {};
+            if (!GuidOf(replica, shooter)) {
+                continue;
+            }
+            const bool ready = ReadySlot(replica);
+            const size_t count = records.size() / kArrowRecord;
+            for (size_t i = 0; i < count; ++i) {
+                uint8_t *record = reinterpret_cast<uint8_t *>(records.data()) + i * kArrowRecord;
+                *reinterpret_cast<uintptr_t *>(record + 0x00) = gBase + 0x5F6C800;
+                *reinterpret_cast<uintptr_t *>(record + 0x08) = gBase + 0x5F6C7E8;
+                std::memcpy(record + 0x10, shooter, 16);
+                record[0x20] = 0;
+                std::memset(record + 0x28, 0, 16); // no target
+                record[0xB8] = 0;
+            }
+            alignas(16) uint8_t msg[0x100] {};
+            *reinterpret_cast<uint8_t **>(msg + 0x28) = reinterpret_cast<uint8_t *>(records.data());
+            *reinterpret_cast<uint32_t *>(msg + 0x30) = static_cast<uint32_t>(count);
+            const bool ok = CallLaunched(context, msg);
+            static std::atomic<int> traces {0};
+            if (traces.fetch_add(1) < 30 || !ok) {
+                Core::Trace("weapon: %zu arrow(s) replayed for replica %p (weapon slot %s): %s (fault %p)", count, reinterpret_cast<void *>(replica), ready ? "ready" : "EMPTY", ok ? "done" : "CRASHED (caught)", ok ? nullptr : gShotFault);
+            }
+        }
+    }
+
     bool InitShots(uintptr_t) {
         Resolve();
         const auto shots  = FindPattern("4C 89 44 24 18 48 89 4C 24 08 55 53 56 57 41 56 48");
@@ -306,6 +467,13 @@ namespace AvatarMP::Game {
         if (launch == gBase + 0xEC09F0 && MH_CreateHook(reinterpret_cast<void *>(launch), reinterpret_cast<LPVOID>(&LaunchRequest), reinterpret_cast<void **>(&LaunchRequest_original)) == MH_OK) {
             MH_EnableHook(reinterpret_cast<void *>(launch));
         }
+        const auto launched = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 56 48 8D A8 98");
+        if (launched == gBase + 0x35B83F0 && MH_CreateHook(reinterpret_cast<void *>(launched), reinterpret_cast<LPVOID>(&OnLaunched), reinterpret_cast<void **>(&OnLaunched_original)) == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(launched));
+        }
+        const auto slotSetter = FindPattern("E9 ? ? ? ? 08 07 CC");
+        gSetWeaponSlot        = slotSetter == gBase + 0x28283B0 ? reinterpret_cast<SetWeaponSlot_t>(slotSetter) : nullptr;
+        Core::Trace("weapon: arrows handler %p (hooked %s), weapon slot setter %p", reinterpret_cast<void *>(launched), OnLaunched_original ? "yes" : "no", reinterpret_cast<void *>(gSetWeaponSlot));
         Core::Trace("weapon: shots handler %p, launch handler %p, remote OnShots %p: %s", reinterpret_cast<void *>(shots), reinterpret_cast<void *>(launch), reinterpret_cast<void *>(play), ok ? "ready" : "NOT ready");
         return ok;
     }

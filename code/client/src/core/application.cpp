@@ -11,6 +11,7 @@
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/shots.h"
+#include "shared/rpc/arrows.h"
 #include "game/weapons.h"
 #include "game/mounts.h"
 #include "game/appearance.h"
@@ -81,6 +82,11 @@ namespace AvatarMP::Core {
         Game::InitShots(0);
         Game::InitMounts();
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
+            net->RegisterRPC<Shared::RPC::Arrows>([](const Shared::RPC::Arrows &payload, MafiaNet::Packet *) {
+                if (payload.playerId && !payload.entries.empty()) {
+                    Game::QueueRemoteArrows(payload.playerId, payload.entries);
+                }
+            });
             net->RegisterRPC<Shared::RPC::Shots>([](const Shared::RPC::Shots &payload, MafiaNet::Packet *) {
                 if (payload.playerId && !payload.entries.empty()) {
                     Game::QueueRemoteShots(payload.playerId, payload.entries);
@@ -375,6 +381,12 @@ namespace AvatarMP::Core {
         auto *net = GetNetworkingEngine()->GetNetworkClient();
         if (!net || net->GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
             return;
+        }
+        // Our arrows, as soon as they are launched.
+        if (std::string arrows = Game::TakeLocalArrows(); !arrows.empty()) {
+            Shared::RPC::Arrows message;
+            message.entries = std::move(arrows);
+            net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
         }
         // Our gun shots, as soon as they are fired.
         if (std::string shots = Game::TakeLocalShots(); !shots.empty()) {

@@ -3,6 +3,7 @@
 #include "session_start.h"
 
 #include "patterns.h"
+#include "weapons.h"
 
 #include "core/profile.h"
 #include "core/trace.h"
@@ -142,6 +143,7 @@ namespace AvatarMP::Game {
         void __fastcall ModuleUpdate(uintptr_t self) {
             ModuleUpdate_original(self);
             Core::ProfileScope scope(Core::ProfileSlot::ModuleTick);
+            PlayArrows(); // other players' arrows, on the main thread
             if (gWanted.load(std::memory_order_relaxed)) {
                 Tick();
             }

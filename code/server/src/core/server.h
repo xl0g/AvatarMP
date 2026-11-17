@@ -70,6 +70,7 @@ namespace AvatarMP {
         int _botLook = -1;
         // The followed player's shots, replayed by the bot 3 s later.
         std::deque<std::pair<double, std::string>> _botShots;
+        std::deque<std::pair<double, std::string>> _botArrows;
         // Players' looks, by nickname, kept while the server runs.
         std::map<std::string, Shared::Entities::PlayerLook> _looks;
         float _botFace[18] {};

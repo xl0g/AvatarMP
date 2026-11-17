@@ -783,6 +783,7 @@ namespace AvatarMP::Game {
                 }
                 ShowWeapon(agent, playerId, weapon);
                 PlayShots(agent, playerId);
+                SetReplicaOf(playerId, agent);
             }
             const uintptr_t vars = PlayerVars(self);
             if (!vars || !gRecordsKnown.load(std::memory_order_acquire)) {
@@ -938,6 +939,7 @@ namespace AvatarMP::Game {
                 Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 ReadLocal(self, agent);
                 ReadLocalRider(agent);
+                SetLocalCharacter(agent);
             }
             else if (kind == 0 && IsLocalMount(agent)) {
                 ReadLocalMount(self, agent);

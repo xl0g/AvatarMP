@@ -552,7 +552,7 @@ namespace AvatarMP::Game {
                 return r.playerId == rider.playerId;
             });
             if (it != gRidden.end() && (!rider.mount.mounted || it->type != rider.mount.type)) {
-                if (gSetMountState) {
+                if (it->linked) {
                     BareLink(it->rider, it->mount, it->type, false);
                 }
                 DespawnNpc(it->record);
@@ -577,7 +577,9 @@ namespace AvatarMP::Game {
                     continue;
                 }
                 // Its rider linked to it, so the character rides it (riding animations).
-                const bool linked = gSetMountState && BareLink(rider.agent, mount, rider.mount.type, true);
+                // Off: with it the mount was no longer seen at all (2026-11-17).
+                constexpr bool kLink = false;
+                const bool linked    = kLink && gSetMountState && BareLink(rider.agent, mount, rider.mount.type, true);
                 Core::Trace("mount: player %llu's character linked to its mount: %s", static_cast<unsigned long long>(rider.playerId), linked ? "yes" : "NO");
                 Ridden ridden {};
                 ridden.linked   = linked;

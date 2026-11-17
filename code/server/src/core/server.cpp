@@ -4,6 +4,7 @@
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/shots.h"
+#include "shared/rpc/arrows.h"
 
 #include <core_modules.h>
 #include <logging/logger.h>
@@ -51,6 +52,21 @@ namespace AvatarMP {
                 net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, packet->guid, Framework::Networking::Channel::Presentation);
                 if (relayed.playerId == _anchorId && _botMode == BotMode::Follow) {
                     _botShots.emplace_back(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), payload.entries);
+                }
+            });
+            // Arrows likewise.
+            net->RegisterRPC<Shared::RPC::Arrows>([this, net](const Shared::RPC::Arrows &payload, MafiaNet::Packet *packet) {
+                auto *repl   = net->GetReplicationManager();
+                auto *sender = repl ? repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid)) : nullptr;
+                if (!sender || payload.entries.empty()) {
+                    return;
+                }
+                Shared::RPC::Arrows relayed;
+                relayed.playerId = sender->GetNetworkID();
+                relayed.entries  = payload.entries;
+                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, packet->guid, Framework::Networking::Channel::Presentation);
+                if (relayed.playerId == _anchorId && _botMode == BotMode::Follow) {
+                    _botArrows.emplace_back(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), payload.entries);
                 }
             });
             // A player's look from the appearance editor: kept, and sent to everyone.
@@ -221,6 +237,15 @@ namespace AvatarMP {
                     net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
                 }
                 _botShots.pop_front();
+            }
+            while (!_botArrows.empty() && _botArrows.front().first <= shotsAt) {
+                if (net) {
+                    Shared::RPC::Arrows message;
+                    message.playerId = _botId;
+                    message.entries  = _botArrows.front().second;
+                    net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
+                }
+                _botArrows.pop_front();
             }
         }
         // Its animation as the player's was then, to everyone (the player sees their own copy).
