@@ -1,0 +1,114 @@
+#include <utils/safe_win32.h>
+
+#include "human_camera.h"
+
+#include "patterns.h"
+
+#include "core/trace.h"
+
+#include <MinHook.h>
+
+#include <atomic>
+#include <cstring>
+
+namespace AvatarMP::Game {
+    namespace {
+        uintptr_t gBase = 0;
+        std::atomic_bool gOn {false};
+
+        // Third-person camera (vtable 0x1463EB548): +0x170 distance, +0x174 anchor offset (x shoulder,
+        // y height, z forward), +0x180 collision safe point, +0x346 "refresh from preset".
+        constexpr uintptr_t kVtableRva = 0x63EB548;
+        constexpr float kHeight        = 0.60f;
+        constexpr float kDistance      = 0.70f;
+        constexpr float kShoulder      = 0.75f;
+
+        struct Fields {
+            float distance;
+            float anchor[3];
+            float safe[3];
+        };
+
+        // Per camera: the game's own values and what we wrote (the game rewrites them from its
+        // presets when the state changes: then they differ from ours, and are the new originals).
+        uintptr_t gCamera = 0;
+        bool gWritten     = false;
+        Fields gOriginal {};
+        Fields gOurs {};
+
+        using Update_t           = void(__fastcall *)(uintptr_t, uintptr_t);
+        Update_t Update_original = nullptr;
+
+        void Read(uintptr_t cam, Fields &f) {
+            std::memcpy(&f.distance, reinterpret_cast<const void *>(cam + 0x170), 4);
+            std::memcpy(f.anchor, reinterpret_cast<const void *>(cam + 0x174), 12);
+            std::memcpy(f.safe, reinterpret_cast<const void *>(cam + 0x180), 12);
+        }
+
+        void Write(uintptr_t cam, const Fields &f) {
+            std::memcpy(reinterpret_cast<void *>(cam + 0x170), &f.distance, 4);
+            std::memcpy(reinterpret_cast<void *>(cam + 0x174), f.anchor, 12);
+            std::memcpy(reinterpret_cast<void *>(cam + 0x180), f.safe, 12);
+        }
+
+        void Adjust(uintptr_t cam) {
+            __try {
+                if (*reinterpret_cast<const uintptr_t *>(cam) != gBase + kVtableRva) {
+                    return;
+                }
+                if (cam != gCamera) {
+                    gCamera  = cam;
+                    gWritten = false;
+                }
+                const bool on = gOn.load(std::memory_order_relaxed);
+                if (!on) {
+                    if (gWritten) {
+                        Write(cam, gOriginal);
+                        *reinterpret_cast<uint8_t *>(cam + 0x346) = 1;
+                        gWritten = false;
+                        Core::Trace("human camera: back to the game's values");
+                    }
+                    return;
+                }
+                Fields now {};
+                Read(cam, now);
+                if (!gWritten || std::memcmp(&now, &gOurs, sizeof(now)) != 0) {
+                    gOriginal = now;
+                    static int traces = 0;
+                    if (traces++ < 12) {
+                        Core::Trace("human camera: game values distance %.2f, anchor %.2f %.2f %.2f, safe %.2f %.2f %.2f", now.distance, now.anchor[0], now.anchor[1], now.anchor[2], now.safe[0], now.safe[1], now.safe[2]);
+                    }
+                }
+                gOurs           = gOriginal;
+                gOurs.distance  = gOriginal.distance * kDistance;
+                gOurs.anchor[0] = gOriginal.anchor[0] * kShoulder;
+                gOurs.anchor[1] = gOriginal.anchor[1] * kHeight;
+                gOurs.safe[0]   = gOriginal.safe[0] * kShoulder;
+                gOurs.safe[1]   = gOriginal.safe[1] * kHeight;
+                Write(cam, gOurs);
+                gWritten = true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                gCamera  = 0;
+                gWritten = false;
+            }
+        }
+
+        void __fastcall Update(uintptr_t cam, uintptr_t entity) {
+            Adjust(cam);
+            Update_original(cam, entity);
+        }
+    } // namespace
+
+    bool InitHumanCamera() {
+        gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const auto target = FindPattern("48 8B C4 48 89 58 10 48 89 78 20 55 48 8D 68 88");
+        const bool ok     = target == gBase + 0x401C530 && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&Update), reinterpret_cast<void **>(&Update_original)) == MH_OK;
+        Core::Trace("human camera: update %p %s", reinterpret_cast<void *>(target), ok ? "hooked" : "NOT hooked");
+        return ok;
+    }
+
+    void SetHumanCamera(bool on) {
+        gOn = on;
+    }
+} // namespace AvatarMP::Game

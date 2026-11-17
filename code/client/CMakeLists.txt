@@ -19,6 +19,7 @@ set(AVATARMP_CLIENT_FILES
     src/game/weapons.cpp
     src/game/mounts.cpp
     src/game/pvp.cpp
+    src/game/human_camera.cpp
     src/game/server_world.cpp
     src/game/state_probe.cpp
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp

@@ -24,6 +24,7 @@
 #include "game/appearance.h"
 #include "game/camera.h"
 #include "game/local_player.h"
+#include "game/human_camera.h"
 #include "game/puppet_animation.h"
 #include "game/state_probe.h"
 #include "game/server_world.h"
@@ -90,6 +91,7 @@ namespace AvatarMP::Core {
         Game::InitShots(0);
         Game::InitMounts();
         Game::InitPvp();
+        Game::InitHumanCamera();
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
             net->RegisterRPC<Shared::RPC::Damage>([](const Shared::RPC::Damage &payload, MafiaNet::Packet *) {
                 if (payload.amount > 0.0f) {
@@ -579,11 +581,13 @@ namespace AvatarMP::Core {
                 Game::SetRemotePlayers({me});
                 Game::SetAgentVisible(local.entity, false);
                 Game::SetPhantomlessConfig(_humanConfig);
+                Game::SetHumanCamera(true);
                 _humanShown = true;
             }
             else {
                 Game::SetRemotePlayers({});
                 Game::SetPhantomlessConfig({});
+                Game::SetHumanCamera(false);
                 if (_humanShown && hasLocal) {
                     Game::SetAgentVisible(local.entity, true);
                     _humanShown = false;
