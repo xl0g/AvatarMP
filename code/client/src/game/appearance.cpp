@@ -630,6 +630,10 @@ namespace AvatarMP::Game {
                     raw.hidden, name, uiName);
             }
             // Wearable: customization features (hair, tattoos...) and gear, in a real slot.
+            // DLC items are refused unless the DLC is owned: left out.
+            if (std::strstr(name, "dlc") || std::strstr(name, "DLC")) {
+                continue;
+            }
             const bool feature = raw.kind == 11 && raw.slot >= 0x10 && raw.slot < 0x20;
             // Outfit pieces: vanity overrides for the gear's visual slots (head 1, torso 2, arms 3,
             // waist 4, legs 5). Worn gear itself is assembled from bases and parts: not yet.

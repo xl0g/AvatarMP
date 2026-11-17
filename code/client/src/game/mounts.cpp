@@ -321,7 +321,7 @@ namespace AvatarMP::Game {
 
         bool CallBanshee(uintptr_t rider, const float *position) {
             __try {
-                gBansheeCall(*reinterpret_cast<const uintptr_t *>(rider + 0x278), position, nullptr);
+                gBansheeCall(*reinterpret_cast<const uintptr_t *>(rider + 0x278), position, position); // the second one is read (crashed when null)
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {

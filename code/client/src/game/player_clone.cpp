@@ -255,6 +255,21 @@ namespace AvatarMP::Game {
                         const uintptr_t gpid    = profile ? gField(profile + 0x38 - *reinterpret_cast<const uint16_t *>(profile + 0x38), *reinterpret_cast<const uint16_t *>(profile + 0x3A)) : 0;
                         if (gpid) {
                             std::memcpy(reinterpret_cast<void *>(gpid), reinterpret_cast<const void *>(realLogin + 0x3F8), 16);
+                            // A customized character (a new one is drawn grey, as before the
+                            // character creator), with the real player's gender to start from.
+                            const auto field = [&](uintptr_t object, uintptr_t offset) {
+                                return gField(object + offset - *reinterpret_cast<const uint16_t *>(object + offset), *reinterpret_cast<const uint16_t *>(object + offset + 2));
+                            };
+                            const uintptr_t realProfile = field(realChar, 0x430);
+                            const uintptr_t customized  = field(profile, 0x58);
+                            const uintptr_t isMale      = field(profile, 0x5C);
+                            const uintptr_t realMale    = realProfile ? field(realProfile, 0x5C) : 0;
+                            if (customized) {
+                                *reinterpret_cast<uint8_t *>(customized) = 1;
+                            }
+                            if (isMale && realMale) {
+                                *reinterpret_cast<uint8_t *>(isMale) = *reinterpret_cast<const uint8_t *>(realMale);
+                            }
                             std::memcpy(reinterpret_cast<void *>(ownLogin + 0x3F8), reinterpret_cast<const void *>(realLogin + 0x3F8), 16);
                             *reinterpret_cast<uintptr_t *>(ownLogin + 0x408) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x408);
                             *reinterpret_cast<uintptr_t *>(ownLogin + 0x410) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x410);
