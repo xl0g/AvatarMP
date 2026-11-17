@@ -7,6 +7,8 @@
 
 #include "core/trace.h"
 
+#include <MinHook.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -364,7 +366,28 @@ namespace AvatarMP::Game {
         gSummon = type;
     }
 
+    namespace {
+        // A summoned mount waits for its entity GUID before the mount-up: linked the same tick, it
+        // was linked to GUID 0 and the ikran flew off (docs/re/riding.md).
+        uintptr_t gPendingMount = 0;
+        int gPendingType        = -1;
+        ULONGLONG gPendingSince = 0;
+    } // namespace
+
     void SummonPending(uintptr_t localAgent) {
+        if (gPendingMount && localAgent) {
+            uint64_t guid[2] {};
+            const bool ready = ReadGuid(gPendingMount, guid) && (guid[0] || guid[1]);
+            if (ready) {
+                const bool linked = Link(localAgent, gPendingMount, 1); // instant mount-up (up 0) for both kinds
+                Core::Trace("mount: our %s ready (GUID %016llX %016llX), mounted %s", gPendingType == 0 ? "ikran" : "direhorse", static_cast<unsigned long long>(guid[0]), static_cast<unsigned long long>(guid[1]), linked ? "yes" : "NO");
+                gPendingMount = 0;
+            }
+            else if (GetTickCount64() - gPendingSince > 10000) {
+                Core::Trace("mount: our mount never got a GUID");
+                gPendingMount = 0;
+            }
+        }
         const int type = gSummon.exchange(-1);
         if (type < 0 || !gSpawnMount || !gMountUp || !localAgent) {
             return;
@@ -378,16 +401,136 @@ namespace AvatarMP::Game {
         state.euler[0] = euler[0];
         state.position[0] += 3.0f * std::sin(euler[0]);
         state.position[2] += 3.0f * std::cos(euler[0]);
-        // The ikran: called as the game calls it, flying in to be caught (an instant mount-up left
-        // the player beside it).
-        if (type == 0 && gBansheeCall) {
-            const bool called = CallBanshee(localAgent, state.position);
-            Core::Trace("mount: our ikran called: %s", called ? "yes" : "CRASHED (caught)");
-            return;
-        }
         const uintptr_t mount = SpawnFor(localAgent, state);
-        const bool linked     = mount && Link(localAgent, mount, type);
-        Core::Trace("mount: summoned our %s: mount %p, mounted %s", type == 0 ? "ikran" : "direhorse", reinterpret_cast<void *>(mount), linked ? "yes" : "NO");
+        Core::Trace("mount: summoned our %s: mount %p, mounting once it has a GUID", type == 0 ? "ikran" : "direhorse", reinterpret_cast<void *>(mount));
+        if (mount) {
+            gPendingMount = mount;
+            gPendingType  = type;
+            gPendingSince = GetTickCount64();
+        }
+    }
+
+    // --- Remote riding (docs/re/riding.md) ---
+    // A remote rider rides on a client when its controller enters the remote riding context:
+    // its client mounting component names the mount and its type, and the riding sub-state (cs+0x50
+    // ground, +0x48 flying) is flagged (+4) with the mount's matrix (+0x90). The game puts that
+    // state back to "on foot" every frame (RemotePose::Update), the clone being on foot on its
+    // server: it is written again right after.
+    namespace {
+        using RemotePoseUpdate_t                     = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        RemotePoseUpdate_t RemotePoseUpdate_original = nullptr;
+        using SetMountType_t                         = void(__fastcall *)(uintptr_t, const int *);
+        SetMountType_t gSetMountType                 = nullptr;
+        std::mutex gRidingMutex;
+        std::unordered_map<uintptr_t, uint64_t> gRiderPlayer;  // rider replica -> player
+        std::unordered_map<uint64_t, uintptr_t> gMountReplica; // player -> mount replica
+        std::unordered_map<uintptr_t, int> gLinkedType;        // rider replica -> type linked (-1 none)
+        std::unordered_map<uint64_t, bool> gRiding;
+
+        bool LinkClient(uintptr_t rider, uintptr_t mount, int type) {
+            __try {
+                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(rider + 0x278);
+                if (!mc) {
+                    return false;
+                }
+                uint64_t guid[2] {};
+                if (mount && !ReadGuid(mount, guid)) {
+                    return false;
+                }
+                *reinterpret_cast<uint64_t *>(mc + 0x18) = guid[0];
+                *reinterpret_cast<uint64_t *>(mc + 0x20) = guid[1];
+                const int value = mount ? type : -1;
+                gSetMountType(mc, &value);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool FlagRiding(uintptr_t rider, uintptr_t mount, int type) {
+            __try {
+                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(rider + 0x1A8);
+                const uintptr_t rs = cs ? *reinterpret_cast<const uintptr_t *>(cs + (type == 1 ? 0x50 : 0x48)) : 0;
+                if (!rs) {
+                    return false;
+                }
+                *reinterpret_cast<uint8_t *>(rs + 4) = 1;
+                std::memcpy(reinterpret_cast<void *>(rs + 0x90), reinterpret_cast<const void *>(mount + 0x40), 0x40);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        uintptr_t AgentOfPose(uintptr_t pose) {
+            __try {
+                return *reinterpret_cast<const uintptr_t *>(pose);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        uintptr_t __fastcall RemotePoseUpdate(uintptr_t self, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8) {
+            const uintptr_t result = RemotePoseUpdate_original(self, a2, a3, a4, a5, a6, a7, a8);
+            if (!gAnyShown.load(std::memory_order_relaxed) && gLinkedType.empty()) {
+                return result;
+            }
+            const uintptr_t rider = AgentOfPose(self);
+            if (!rider) {
+                return result;
+            }
+            std::lock_guard lock(gRidingMutex);
+            const auto who = gRiderPlayer.find(rider);
+            if (who == gRiderPlayer.end()) {
+                return result;
+            }
+            const uint64_t playerId = who->second;
+            // The player's mount now, if they ride.
+            int type        = -1;
+            uintptr_t mount = 0;
+            {
+                std::lock_guard remoteLock(gRemoteMutex);
+                for (const auto &shown : gShown) {
+                    if (shown.playerId == playerId && shown.mount.mounted) {
+                        type = shown.mount.type;
+                    }
+                }
+            }
+            if (const auto it = gMountReplica.find(playerId); type >= 0 && it != gMountReplica.end()) {
+                mount = it->second;
+            }
+            auto &linked = gLinkedType.try_emplace(rider, -1).first->second;
+            if (!mount) {
+                if (linked >= 0) {
+                    LinkClient(rider, 0, -1);
+                    Core::Trace("mount: player %llu's character unlinked from its mount", static_cast<unsigned long long>(playerId));
+                    linked = -1;
+                }
+                gRiding[playerId] = false;
+                return result;
+            }
+            if (linked != type) {
+                const bool ok = LinkClient(rider, mount, type);
+                Core::Trace("mount: player %llu's character linked to mount replica %p (type %d) on this client: %s", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(mount), type, ok ? "yes" : "NO");
+                linked = ok ? type : -2;
+            }
+            gRiding[playerId] = linked == type && FlagRiding(rider, mount, type);
+            return result;
+        }
+    } // namespace
+
+    void SetRiderReplica(uint64_t playerId, uintptr_t replica) {
+        std::lock_guard lock(gRidingMutex);
+        gRiderPlayer[replica] = playerId;
+    }
+
+    bool IsRiding(uint64_t playerId) {
+        std::lock_guard lock(gRidingMutex);
+        const auto it = gRiding.find(playerId);
+        return it != gRiding.end() && it->second;
     }
 
     bool InitMounts() {
@@ -407,6 +550,12 @@ namespace AvatarMP::Game {
         gSetRotation = reinterpret_cast<SetRotation_t>(check("Entity::SetRotation", "E9 ? ? ? ? 7D 4D A7 FD 46", 0x2E023D0));
         gBansheeCall = reinterpret_cast<BansheeCall_t>(check("TriggerBansheeCall", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 50 48 8B EA 49", 0xC11830));
         gSetMountState = reinterpret_cast<SetMountState_t>(check("SetMountState", "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8B 02 48 8B", 0xC06DC0));
+        gSetMountType = reinterpret_cast<SetMountType_t>(check("SetMountType", "40 55 48 83 EC 30 8B 02 48 8B", 0x295DC80));
+        const auto poseUpdate = check("RemotePose::Update", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 48 8B 49 08 E8 ? ? ? ? 45 33", 0x3CB5190);
+        if (poseUpdate && gSetMountType && MH_CreateHook(reinterpret_cast<void *>(poseUpdate), reinterpret_cast<LPVOID>(&RemotePoseUpdate), reinterpret_cast<void **>(&RemotePoseUpdate_original)) == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(poseUpdate));
+        }
+        Core::Trace("mount: remote riding %s", RemotePoseUpdate_original ? "hooked" : "NOT hooked");
         gUsable      = gSpawnMount && gMountUp && gDismount && gCancelOrder;
         Core::Trace("mount: %s", gUsable ? "usable" : "NOT usable");
         return gUsable;
@@ -485,6 +634,10 @@ namespace AvatarMP::Game {
             ReadPose(agent, where, euler);
             Core::Trace("mount: replica %p of player %llu's mount found at %.1f %.1f %.1f, placed at %.1f %.1f %.1f", reinterpret_cast<void *>(agent), static_cast<unsigned long long>(shown.playerId), where[0], where[1], where[2],
                 shown.mount.position[0], shown.mount.position[1], shown.mount.position[2]);
+        }
+        {
+            std::lock_guard lock(gRidingMutex);
+            gMountReplica[shown.playerId] = agent;
         }
         // Placed where the remote player's mount is, turned as it is (pitch and roll for the ikran).
         if (gSetRotation) {

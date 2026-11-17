@@ -782,8 +782,10 @@ namespace AvatarMP::Game {
             if (!playerId) {
                 return;
             }
+            SetRiderReplica(playerId, agent);
             RemotePlayerPose pose;
-            if (PoseOf(playerId, pose)) {
+            // While riding, the game attaches the character to its mount's saddle: not placed here.
+            if (!IsRiding(playerId) && PoseOf(playerId, pose)) {
                 // A remote player's pose comes from its owner's game; ours have none, so their
                 // replicas are put on the player's pose here, every frame.
                 PlaceEntity(agent, pose.position, pose.heading);
