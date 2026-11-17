@@ -636,7 +636,13 @@ namespace AvatarMP::Game {
         {
             std::lock_guard lock(gMutex);
             gLocalHealth = mine;
-            gLocalMax    = max;
+            // The maximum the game reports can be below the health it shows (health 97, maximum
+            // 40): the highest health seen counts as the maximum then, for health bars.
+            static float peak = 0.0f;
+            if (mine > peak) {
+                peak = mine;
+            }
+            gLocalMax = std::max(max, peak);
             taken        = gTaken;
             gTaken       = 0.0f;
         }
