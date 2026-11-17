@@ -537,6 +537,14 @@ namespace AvatarMP::Game {
             auto found = gMirrored.find(character.agent);
             // Only what we did: a character just brought back to life can drop on its own.
             const bool ownHit = HitLatelyBy(character.agent);
+            if (ownHit) {
+                static int traces = 0;
+                float maxNow = 0.0f;
+                ReadMaxHealth(character.agent, &maxNow);
+                if (traces++ < 30) {
+                    Core::Trace("pvp: hit character: health %.1f (was %.1f), max %.0f", now, found != gMirrored.end() ? found->second : -1.0f, maxNow);
+                }
+            }
             if (ownHit && found != gMirrored.end() && now < found->second - 0.5f && found->second > 0.0f) {
                 const float lost = (found->second - now) / kHealthFactor;
                 {
