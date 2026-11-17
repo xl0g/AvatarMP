@@ -389,6 +389,26 @@ namespace AvatarMP::Game {
             DownedWrite_original(hc, value);
         }
 
+        // Damage between players: our characters of others have kHealthFactor times their player's
+        // health (and maximum), so a hit takes a kHealthFactor-th of it off the player.
+        constexpr float kHealthFactor = 3.0f;
+
+        bool SetMaxHealth(uintptr_t agent, int max) {
+            __try {
+                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                if (!hc) {
+                    return false;
+                }
+                if (*reinterpret_cast<const int *>(hc + 0x7C) != max) {
+                    *reinterpret_cast<int *>(hc + 0x7C) = max;
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // agent+0x4D9: the game's "allow friendly damage" (players are friends to each other).
         bool AllowFriendlyDamage(uintptr_t agent) {
             __try {
@@ -505,15 +525,20 @@ namespace AvatarMP::Game {
         // Characters of others: what they lost here was done by us; they then show their
         // player's own health.
         for (const auto &character : characters) {
+            if (max > 0.0f) {
+                SetMaxHealth(character.agent, static_cast<int>(max * kHealthFactor + 0.5f));
+            }
             float now = 0.0f;
             if (!ReadHealth(character.agent, &now)) {
                 continue;
             }
+            // Its player's health as this character has it.
+            const float target = character.health * kHealthFactor;
             auto found = gMirrored.find(character.agent);
             // Only what we did: a character just brought back to life can drop on its own.
             const bool ownHit = HitLatelyBy(character.agent);
             if (ownHit && found != gMirrored.end() && now < found->second - 0.5f && found->second > 0.0f) {
-                const float lost = found->second - now;
+                const float lost = (found->second - now) / kHealthFactor;
                 {
                     std::lock_guard lock(gMutex);
                     gDealt.emplace_back(character.playerId, lost);
@@ -541,7 +566,7 @@ namespace AvatarMP::Game {
                 auto &at = gRevivedAt[character.agent];
                 if (GetTickCount64() - at >= 2000) {
                     at = GetTickCount64();
-                    Revive(character.agent, character.health);
+                    Revive(character.agent, target);
                     float after = 0.0f;
                     ReadHealth(character.agent, &after);
                     Core::Trace("pvp: player %llu's character brought back to life (health now %.1f)", static_cast<unsigned long long>(character.playerId), after);
@@ -552,10 +577,18 @@ namespace AvatarMP::Game {
                 gMirrored[character.agent] = current;
                 continue;
             }
-            else if (std::abs(now - character.health) > 0.5f) {
-                SetHealth(character.agent, character.health, true);
+            else if (std::abs(now - target) > 0.5f) {
+                SetHealth(character.agent, target, true);
+                float after = 0.0f;
+                ReadHealth(character.agent, &after);
+                static int traces = 0;
+                if (traces++ < 10) {
+                    Core::Trace("pvp: player %llu's character health %.1f -> %.1f (asked %.1f)", static_cast<unsigned long long>(character.playerId), now, after, target);
+                }
+                gMirrored[character.agent] = after;
+                continue;
             }
-            gMirrored[character.agent] = character.health;
+            gMirrored[character.agent] = now;
         }
     }
 
