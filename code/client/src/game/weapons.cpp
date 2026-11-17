@@ -213,7 +213,9 @@ namespace AvatarMP::Game {
                 out->append(reinterpret_cast<const char *>(entries), count * kShotEntry);
                 for (uint32_t i = 0; i < count; ++i) {
                     char *entry = out->data() + at + i * kShotEntry;
-                    std::memset(entry + 0x60, 0, 0x19); // hit entity: none
+                    // Hit entity: none. +0x60 is the reference object's vtable, kept: the game copies
+                    // the entry through it (zeroed, the copy crashed at 0x1431C4F56).
+                    std::memset(entry + 0x68, 0, 0x11);
                     std::memset(entry + 0xF0, 0, 0x10); // string: empty
                 }
                 return true;
