@@ -31,6 +31,16 @@ namespace AvatarMP::Shared::Entities {
     // The weapon a player has (docs/re/weapons.md section 3): its item type and the types of its
     // parts, the loadout byte and whether it is in hand. Their character on other clients is given
     // the same weapon, drawn and held by the animation variables.
+    // Per item description (the weapon and each part): its type, the three skin/camo GUIDs
+    // (+0x08..+0x37) and the plain fields +0xA0..+0xCB (level, rarity, flags): without them the
+    // weapon was drawn pink.
+    struct PlayerWeaponItem {
+        uint8_t type[16] {};
+        uint8_t skins[48] {};
+        uint8_t fields[0x2C] {};
+        bool operator==(const PlayerWeaponItem &) const = default;
+    };
+
     struct PlayerWeapon {
         static constexpr size_t kMaxParts = 8;
         uint8_t present   = 0;
@@ -40,6 +50,8 @@ namespace AvatarMP::Shared::Entities {
         uint8_t type[16] {};
         uint8_t instance[16] {};
         uint8_t parts[kMaxParts][16] {};
+        PlayerWeaponItem item;
+        PlayerWeaponItem partItems[kMaxParts];
 
         bool operator==(const PlayerWeapon &) const = default;
     };

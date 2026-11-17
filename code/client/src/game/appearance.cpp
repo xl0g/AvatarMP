@@ -652,7 +652,8 @@ namespace AvatarMP::Game {
             bool base               = false;
             // Off: swapping gear froze the game once a remote character existed (its items share the
             // local player's instance ids, the swap takes out items it still uses).
-            constexpr bool kGearBases = false;
+            // On again: characters now have item objects of their own (player_clone.cpp).
+            constexpr bool kGearBases = true;
             if (kGearBases && raw.kind == 6 && named.find("gear_base_") != std::string::npos && named.find("devtest") == std::string::npos && !shown.empty() && shown != "INVALID ITEM" && shown.find("PLACEHOLDER") == std::string::npos && shown[0] != '!') {
                 static const struct {
                     const char *word;

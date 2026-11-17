@@ -58,6 +58,12 @@ namespace AvatarMP::Game {
                 const uintptr_t desc = block + 0x30;
                 std::memcpy(out->type, reinterpret_cast<const void *>(desc + 0x90), 16);
                 std::memcpy(out->instance, reinterpret_cast<const void *>(desc + 0x80), 16);
+                const auto readItem = [](uintptr_t d, Shared::Entities::PlayerWeaponItem *item) {
+                    std::memcpy(item->type, reinterpret_cast<const void *>(d + 0x90), 16);
+                    std::memcpy(item->skins, reinterpret_cast<const void *>(d + 0x08), 48);
+                    std::memcpy(item->fields, reinterpret_cast<const void *>(d + 0xA0), 0x2C);
+                };
+                readItem(desc, &out->item);
                 const uintptr_t parts = *reinterpret_cast<const uintptr_t *>(desc + 0x38);
                 uint32_t count        = *reinterpret_cast<const uint32_t *>(desc + 0x40) & 0x7FFFFFFF;
                 if (count > Weapon::kMaxParts) {
@@ -66,6 +72,7 @@ namespace AvatarMP::Game {
                 out->partCount = static_cast<uint8_t>(parts ? count : 0);
                 for (uint32_t i = 0; i < out->partCount; ++i) {
                     std::memcpy(out->parts[i], reinterpret_cast<const void *>(parts + i * kDescSize + 0x90), 16);
+                    readItem(parts + i * kDescSize, &out->partItems[i]);
                 }
                 out->loadout = *reinterpret_cast<const uint8_t *>(block + 0x230);
                 out->inHand  = *reinterpret_cast<const uint8_t *>(block + 0x248);
@@ -80,7 +87,7 @@ namespace AvatarMP::Game {
 
         // A weapon description in our own memory (docs/re/weapons.md section 2): vtables, the
         // instance and type GUIDs, and the parts (inline storage, never freed by the game).
-        void FillDesc(uint8_t *desc, const uint8_t *type, const uint8_t *instance, uint8_t *parts, uint32_t partCount) {
+        void FillDesc(uint8_t *desc, const uint8_t *type, const uint8_t *instance, uint8_t *parts, uint32_t partCount, const Shared::Entities::PlayerWeaponItem *item) {
             std::memset(desc, 0, kDescSize);
             *reinterpret_cast<uintptr_t *>(desc + 0x00) = gBase + kDescVtableRva;
             *reinterpret_cast<uintptr_t *>(desc + 0x68) = gBase + kDescSubVtableRva;
@@ -89,6 +96,10 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<uint8_t **>(desc + 0x38)  = parts;
                 *reinterpret_cast<uint32_t *>(desc + 0x40) = partCount;
                 *reinterpret_cast<uint32_t *>(desc + 0x44) = partCount | 0x80000000u;
+            }
+            if (item) {
+                std::memcpy(desc + 0x08, item->skins, 48);
+                std::memcpy(desc + 0xA0, item->fields, 0x2C);
             }
             std::memcpy(desc + 0x80, instance, 16);
             std::memcpy(desc + 0x90, type, 16);
@@ -167,10 +178,10 @@ namespace AvatarMP::Game {
             uint8_t partInstance[16];
             std::memcpy(partInstance, instance, 16);
             partInstance[15] ^= static_cast<uint8_t>(0x40 + i);
-            FillDesc(shown->parts[i], weapon.parts[i], partInstance, nullptr, 0);
+            FillDesc(shown->parts[i], weapon.parts[i], partInstance, nullptr, 0, &weapon.partItems[i]);
         }
         std::memset(shown->block, 0, kBlockSize);
-        FillDesc(shown->block + 0x30, weapon.type, instance, weapon.partCount ? &shown->parts[0][0] : nullptr, weapon.partCount);
+        FillDesc(shown->block + 0x30, weapon.type, instance, weapon.partCount ? &shown->parts[0][0] : nullptr, weapon.partCount, &weapon.item);
         shown->block[0x230] = weapon.loadout;
         shown->block[0x248] = weapon.inHand;
         const bool ok       = CallOnWeaponState(rw, shown->block);
