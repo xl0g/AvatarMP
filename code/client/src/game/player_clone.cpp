@@ -856,7 +856,7 @@ namespace AvatarMP::Game {
                 std::lock_guard lock(gLookMutex);
                 gReplicaOfPlayer[playerId] = agent;
             }
-            SetClientCharacter(agent);
+            SetClientCharacter(playerId, agent);
             RemotePlayerPose pose;
             // While riding, the game attaches the character to its mount's saddle: not placed here.
             if (!IsRiding(playerId) && !IsDeadHere(playerId) && PoseOf(playerId, pose)) {

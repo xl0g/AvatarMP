@@ -237,6 +237,8 @@ namespace AvatarMP::Game {
             }
         }
 
+        void CheckArrowHit(uintptr_t projectile, uintptr_t results, uintptr_t outIndex);
+
         uintptr_t __fastcall Filter(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
             const bool outer       = !tInSweep;
             tInSweep               = true;
@@ -247,6 +249,7 @@ namespace AvatarMP::Game {
             const uintptr_t first  = a2 ? AgentOfHandle(a2 + 0x28) : 0;
             const uintptr_t second = a2 ? AgentOfHandle(a2 + 0x20) : 0;
             const uintptr_t local  = gLocalAgent.load();
+            CheckArrowHit(a2, a5, a7);
             static std::atomic<int> any {0};
             if (any.fetch_add(1) < 3) {
                 Core::Trace("pvp: a projectile cast (projectile %p, +0x28 %p, +0x20 %p, we are %p)", reinterpret_cast<void *>(a2), reinterpret_cast<void *>(first), reinterpret_cast<void *>(second), reinterpret_cast<void *>(local));
@@ -283,6 +286,7 @@ namespace AvatarMP::Game {
         constexpr int kClientSlots = 32;
         std::atomic<uintptr_t> gClientLocal {0};
         std::atomic<uintptr_t> gClientCharacters[kClientSlots] {};
+        std::atomic<uint64_t> gClientPlayerIds[kClientSlots] {};
         std::atomic<int> gClientNext {0};
 
         bool IsClientPvpPair(uintptr_t a, uintptr_t b) {
@@ -299,6 +303,86 @@ namespace AvatarMP::Game {
             return false;
         }
 
+        // Our arrows and other players' characters (the game's own hit there crashed): when a cast of
+        // our client's projectile ends on the world (no character hit), its path from our player to
+        // that point is checked against the characters; one within reach is hit, once per arrow.
+        constexpr float kArrowDamage = 20.0f;
+        constexpr float kArrowReach  = 0.7f;
+        std::atomic<uintptr_t> gArrowsDone[16] {};
+        std::atomic<int> gArrowsNext {0};
+
+        float SegmentDistance(const float *a, const float *b, const float *p) {
+            const float ab[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            const float ap[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
+            const float len2  = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+            float t           = len2 > 1e-6f ? (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2 : 0.0f;
+            t                 = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+            const float d[3]  = {a[0] + ab[0] * t - p[0], a[1] + ab[1] * t - p[1], a[2] + ab[2] * t - p[2]};
+            return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        }
+
+        // Returns the player hit (0: none), reading the game's memory safely.
+        uint64_t FindArrowVictim(uintptr_t projectile, uintptr_t results, uintptr_t outIndex, float *distance) {
+            __try {
+                const uintptr_t local = gClientLocal.load(std::memory_order_relaxed);
+                if (!local || !projectile || !results || !outIndex || *reinterpret_cast<const int *>(outIndex) != -1 || !*reinterpret_cast<const uint8_t *>(results)) {
+                    return 0;
+                }
+                if (AgentOfHandle(projectile + 0x20) != local && AgentOfHandle(projectile + 0x28) != local) {
+                    return 0;
+                }
+                const float *end   = reinterpret_cast<const float *>(results + 0x08);
+                const float *start = reinterpret_cast<const float *>(local + 0x94);
+                const float from[3] = {start[0], start[1] + 1.5f, start[2]};
+                uint64_t best       = 0;
+                float bestDistance  = kArrowReach;
+                for (int i = 0; i < kClientSlots; ++i) {
+                    const uintptr_t replica = gClientCharacters[i].load(std::memory_order_relaxed);
+                    const uint64_t player   = gClientPlayerIds[i].load(std::memory_order_relaxed);
+                    if (!replica || !player) {
+                        continue;
+                    }
+                    const float *pos = reinterpret_cast<const float *>(replica + 0x94);
+                    for (float up = 0.3f; up <= 1.8f; up += 0.5f) {
+                        const float p[3] = {pos[0], pos[1] + up, pos[2]};
+                        const float d    = SegmentDistance(from, end, p);
+                        if (d < bestDistance) {
+                            bestDistance = d;
+                            best         = player;
+                        }
+                    }
+                }
+                static int traces = 0;
+                if (traces < 8) {
+                    ++traces;
+                    Core::Trace("pvp: our arrow ended at %.1f %.1f %.1f (we are at %.1f %.1f %.1f): nearest character %.2f m", end[0], end[1], end[2], start[0], start[1], start[2], bestDistance);
+                }
+                *distance = bestDistance;
+                return best;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        void CheckArrowHit(uintptr_t projectile, uintptr_t results, uintptr_t outIndex) {
+            float distance        = 0.0f;
+            const uint64_t victim = FindArrowVictim(projectile, results, outIndex, &distance);
+            if (!victim) {
+                return;
+            }
+            for (const auto &done : gArrowsDone) {
+                if (done.load() == projectile) {
+                    return;
+                }
+            }
+            gArrowsDone[gArrowsNext.fetch_add(1) % 16].store(projectile);
+            Core::Trace("pvp: our arrow passed %.2f m from player %llu's character: hit for %.0f", distance, static_cast<unsigned long long>(victim), kArrowDamage);
+            std::lock_guard lock(gMutex);
+            gDealt.emplace_back(victim, kArrowDamage);
+            gHitAt[victim] = GetTickCount64();
+        }
+
         Relation_t ClientFriendly_original = nullptr;
         Relation_t ClientHostile_original  = nullptr;
         // Only inside the shot impact effects (blood, impacts): an arrow of ours meeting a replica
@@ -312,7 +396,10 @@ namespace AvatarMP::Game {
         std::atomic<int> gSweepTraces {0};
 
         bool __fastcall ClientFriendly(uintptr_t self, uintptr_t other) {
-            if (tInSweep && IsClientPvpPair(self, other)) {
+            // (Off: our arrow then hit the replica on our client, and handling that hit crashed the
+            // game at 0x1415A1B85. Arrow hits on characters are found by CheckArrowHit instead.)
+            constexpr bool kSweepEnemies = false;
+            if (kSweepEnemies && tInSweep && IsClientPvpPair(self, other)) {
                 if (gSweepTraces.fetch_add(1) < 10) {
                     Core::Trace("pvp: our projectile meets another player's character on the client: an enemy");
                 }
@@ -802,13 +889,17 @@ namespace AvatarMP::Game {
         gClientLocal.store(agent, std::memory_order_relaxed);
     }
 
-    void SetClientCharacter(uintptr_t replica) {
-        for (const auto &slot : gClientCharacters) {
-            if (slot.load(std::memory_order_relaxed) == replica) {
+    void SetClientCharacter(uint64_t playerId, uintptr_t replica) {
+        for (int i = 0; i < kClientSlots; ++i) {
+            if (gClientCharacters[i].load(std::memory_order_relaxed) == replica) {
+                gClientPlayerIds[i].store(playerId, std::memory_order_relaxed);
                 return;
             }
         }
-        gClientCharacters[gClientNext.fetch_add(1) % kClientSlots].store(replica, std::memory_order_relaxed);
+        const int slot = gClientNext.fetch_add(1) % kClientSlots;
+        gClientPlayerIds[slot].store(0, std::memory_order_relaxed);
+        gClientCharacters[slot].store(replica, std::memory_order_relaxed);
+        gClientPlayerIds[slot].store(playerId, std::memory_order_relaxed);
     }
 
     bool HasDied(uintptr_t agent) {
