@@ -372,6 +372,32 @@ namespace AvatarMP::Game {
         }
 
         // Its movement component's teleport, as for the NPC puppets (server_world.cpp).
+        // Its hitboxes (controller agent+0x380, vf+0x20 places its bodies on the agent's matrix,
+        // docs/re/pvp_projectiles.md section 7): the game moves them for players it moves itself;
+        // ours are teleported, and arrows on the server went through them.
+        void UpdateHitboxes(uintptr_t agent) {
+            static int traces = 0;
+            __try {
+                const uintptr_t ctrl = *reinterpret_cast<const uintptr_t *>(agent + 0x380);
+                if (!ctrl) {
+                    return;
+                }
+                using Update_t    = void(__fastcall *)(uintptr_t);
+                const auto update = reinterpret_cast<Update_t>((*reinterpret_cast<void ***>(ctrl))[0x20 / sizeof(void *)]);
+                if (traces < 3) {
+                    ++traces;
+                    Core::Trace("native: hitboxes of %p: controller %p, update %p", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(ctrl), reinterpret_cast<void *>(update));
+                }
+                update(ctrl);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                if (traces < 6) {
+                    ++traces;
+                    Core::Trace("native: hitbox update of %p CRASHED (caught)", reinterpret_cast<void *>(agent));
+                }
+            }
+        }
+
         bool Teleport(uintptr_t agent, const float *position, float heading) {
             __try {
                 const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
@@ -381,6 +407,7 @@ namespace AvatarMP::Game {
                 using Teleport_t    = void(__fastcall *)(uintptr_t, const float *, float);
                 const auto teleport = reinterpret_cast<Teleport_t>((*reinterpret_cast<void ***>(movement))[0xC8 / sizeof(void *)]);
                 teleport(movement, position, heading);
+                UpdateHitboxes(agent);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {

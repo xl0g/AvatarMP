@@ -233,3 +233,164 @@ projectile damage curve `0x14288DD60`.
 - `0x141DABA10` is also called by the server `IsFriendly`; keep the client pair check pointer-exact.
 - `0x143E54670` (client shot processing of another weapon-like object, `+0x788` shot list) drops
   agent hits unless (friendly && `+0x13AD`) — not understood; not on the player-shot path.
+
+## 7. Arrows vs clones, in game
+
+In-game evidence (2026-11-17): arrow → animal: `SetHit(…, a3 = 0)` → OnHit → ApplyProjectileDamage.
+Arrow → clone: `SetHit(…, a3 = -1)` → OnHit, **no** ApplyProjectileDamage, and our server
+`IsFriendly` hook (`0x140D130A0`) is **never called**. So no candidate reached `0x1428BE6EB`.
+Static only; nothing below was run.
+
+### 7.1 What the candidate loop in `0x1428BE480` works on [code]
+
+Call: `Sweep 0x1429600A0` → `0x1428BE480(a1, proj, from, to, results /*5th*/, …, int* outIdx /*7th*/, …, u8* flags /*10th*/)`.
+
+- Filter: query definition = static 0x60-byte record `0x148E07C10` (or `0x148E071F0` if
+  `*(proj+0x230)+0x4DF`), copied and expanded by `0x141D56870`, instigator ignores added by
+  `0x141D85450`. These two records are **not** in the named debug list `0x142CC6FC0` (BALLISTIC,
+  BALLISTIC_NOLOCALPLAYER, … are their neighbours); their content (layer mask) is written at run time
+  by protected code — read it in game (`*(u32*)(base+0x8E07C10) …+0x1C`).
+- Cast: `0x141E4A310(*(*(a1+8)+0xD0)+0x18, from, to, filter, results)` = `this->[+8]->vf+0x10` (Havok
+  cast) then `0x141C78D80` resolves an **entity per hit** through `this->vf+0x08(this, &tmp, body->vf+0x28())`.
+- `results` layout: `+0x00` u8 "has closest hit", `+0x08` closest-hit record (0x38 B,
+  `0x143407FE0` = `lea rax,[rcx+8]`), `+0x40` hit records (stride 0x38: `+0x00` pos, `+0x0C` normal,
+  `+0x18` body ref), `+0x48` count, `+0x138` closest entity, `+0x140` entity array (one per hit).
+- `rbx+0x18` = **physics body wrapper** (refcounted). Classes (vtables): `0x145FBDDF8` and derived
+  `0x1460DCEA0` (layer mask dword at `+0x50`), `0x145FBDEB8` and derived `0x1460DCF60` (mask at
+  `+0x2C`). Slots: `+0x18` copy world matrix (`0x14340EB90`/`0x14340EBB0`), `+0x28` user data
+  (`lea rax,[rcx+0x70]`), **`+0x40` = `GetLayerMask(&out)`** (`0x1434074A0` / `0x1434074B0`).
+- **Bits 11 and 15 are collision-layer bits** of that mask (1 << layer). Mask helpers: `0x1433D4670`
+  (`1 << layer`, layer 9 → `0x240`), `0x1433D46A0` (`base | 1<<layer`), `0x1433D4660` (raw mask).
+  - Bit 15: set by the server agent hitbox body builder `0x140C9EAE0` for every hitbox shape of
+    **type 1** (shape entry `+0x24 == 1`): `mask = ctrl+0x50; if (type == 1) 0x143430E80(&mask, 0xF)`
+    [code for the call; the stub's "set bit" meaning inferred from its neighbours `0x143430BA0` (`or`)
+    and `0x14342B300` (`and ~`)].
+  - Bit 11: the client sweep `0x143E1AD30` sends bit-11 hits on **NPC** agents (`+0x514 == 1`) to
+    `0x143E150C0` (posts a "projectile passed my detection volume" event, needs `spec+0x198`) and drops
+    bit-15 hits [code] → bit 11 = detection-hitbox layer, bit 15 = a second non-damage hitbox layer
+    (suppression/near-miss) [inferred; debug types "Detection Hitbox", "Suppression Hitbox (Server)"
+    exist]. Damage hitboxes carry neither.
+- Per candidate: `0x142C60090(rec,1)` is a **water-surface** test (user data type `0x148DF6740`,
+  `+9/+0xA` flags, `|dy| < eps`); when true the candidate is **selected** (`0x1428BE7B0`), so it can
+  never produce `-1`. Not the rejecter [code].
+- `-1` path: SetHit `0x14291B4F0` with `a3 == -1` uses `results+0x138` (closest entity) and the
+  closest record → for a world hit the entity is null → OnHit sees no agent [code].
+
+So for the clone one of these holds: (a) none of its bodies is in the hit list, (b) its bodies are
+there but resolve to another/no entity, (c) they are there with layer 15/11.
+
+### 7.2 Player hitboxes on the server [code unless marked]
+
+| Step | Where | What |
+|---|---|---|
+| create controller | agent vf `+0xC0` = `0x140D14CC0` (server player agent vtable `0x145975C38`; called by `CreatePlayerAgent`) | `res = 0x141D15840(mgr, {agent+0x5B8, agent+0x5C0})` (hitbox model asset); `ctrl = new 0x108`, base ctor `0x141AB8770(ctrl, agent, *(world+0xD0)+0x18, &mask, res)` with **mask = `1<<2`** (`0x140D14D72 mov edx,2`); vtable `0x14597B6E8`; `ctrl+0x88 = res+0xA8` ("no bodies" flag); stored at **`agent+0x380`** |
+| create bodies | agent vf `+0xA0` = `0x140D25920` (added to world) → `ctrl->vf+0x18` = `0x140CA11F0(ctrl, functor{agent})` | builds `sub = *(ctrl+0x70)` (vtable `0x14597BE50`, base ctor `0x141AB8FC0`); unless `ctrl+0x88`, one body per shape of `*(sub+0x20)+0x48` (stride 0x48; skipped if any size < eps) via `0x140C9EAE0`; bodies in `*(sub+0x68)`, count `*(u32*)(sub+0x70)`; `sub+0xA0 = 1` |
+| body | `0x140C9EAE0` → `0x142C267A0` (body factory) | layer mask `sub+0x50` (= `1<<2`) `+ bit 15` for type-1 shapes; user data = the `{agent}` functor + entity id `agent+0xF4` |
+| move bodies | `ctrl->vf+0x20` = `0x140D83E00` | once per frame (time stamp `ctrl+0x90`): for each body `0x140D83760` → world = shape local (`entry+0x0C` pos, `+0x18` euler) × **agent matrix `agent+0x40..+0x7F`** (`0x140C920E0`), `body->vf+0x20(m)`. **No caller found statically** (not a plain `[agent+0x380]` load; likely in protected code) |
+| collect (ignore lists) | `ctrl->vf+0x28` = `0x140CF0ED0`, reached from the entity-resolver slot `0x141D1A090` (`agent+0x380` for type-1 entities) | copies the body list |
+| destroy | `ctrl->vf+0x10` = `0x140D27420`, from `0x141E0D960` (agent removed) | |
+
+Client side for comparison: the replica's hitboxes use `agent+0xC38` = `1<<2` for a remote player
+(`0x143709668`) and `1<<7` for the local player (`0x14372E585`); same controller base `0x141AB8770`
+(`0x1437A71E6`).
+
+**Fake-client path:** nothing on it reads the client/connection to build hitboxes. `0x140D14CC0`,
+`0x140CA11F0`, `0x140C9EAE0`, `0x140D83760` read only the agent (`+0x5B8/+0x5C0` asset GUID,
+`+0x514`, `+0xF4`, `+0x40..+0x7F`, `+0x690`) and the physics world. `CreateClientAgent` →
+`CreatePlayerAgent` → vf `+0xC0`, and `AddClientAgentToWorld` → world vf `+0x08` → agent vf `+0xA0`
+are the same calls the real player gets. So the clone has **the same hitbox controller as the real
+player's server agent**, layer 2 (+15 on type-1 shapes), resolving to the clone. No "local player
+only" or input-driven flag was found on this path [code, for the functions listed].
+
+### 7.3 Answer to "which check rejects the clone"
+
+- Not `0x142C60090` (it selects, never rejects) [code].
+- Not bit 11 (detection layer; player hitboxes are never given layer 11 by `0x140C9EAE0`) [code + inferred].
+- Bit 15 only rejects the **type-1** shapes; the others are layer 2 only, which the loop accepts and
+  which would have reached `IsFriendly` [code]. Unless every shape of the player hitbox asset is
+  type 1 (asset data, not readable statically), bit 15 is not it.
+- Remaining and most likely: **the clone's hitbox bodies are not on the arrow's path** — either
+  they were never built (`ctrl+0x88`, `sub+0xA0 == 0`, count 0) or **their transforms do not follow
+  the clone** (they are moved only by `ctrl->vf+0x20`, from the agent matrix `+0x40..+0x7F`, by an
+  unknown caller; we move the clone with `MoveComp::SetTransform`). The arrow then flies through and
+  hits the ground/world behind it (`-1`, OnHit with no agent) [inferred]. Whether layer 2 is in the
+  projectile query mask at all is unknown statically; the instigator-ignore code (`0x141D1A090`
+  collects `agent+0x380` bodies) suggests player hitboxes are expected in projectile casts [inferred].
+
+### 7.4 Shotgun vs bow
+
+Hitscan never casts on the server: the shooter's **client** casts against the **replica** (client
+hitboxes, layer 2, `agent+0xC38`), and sends the hit target handle in the shot message; the server's
+`0x1409A5E60` takes the target from `shot+0x50` and only checks relation/state (weapons.md §6.1)
+[code]. Arrows are cast on the server against the **server** clone's hitbox bodies (`agent+0x380`).
+So hitscan working says nothing about the server clone's bodies — which is consistent with them
+being missing or stale.
+
+### 7.5 One-run diagnostic (do this first)
+
+MinHook `0x1428BE480` (`48 8B C4 4C 89 40 18 48 89 48 08 55 57 48 8D A8 C8 FC FF FF`) with 10
+pointer args; after the original, when `proj` belongs to the local player (instigator as in §2.4):
+
+```cpp
+auto R = a5;                                      // results
+int n = *(int*)(R + 0x48); auto hits = *(uintptr_t*)(R + 0x40), ents = *(uintptr_t*)(R + 0x140);
+for (int i = 0; i < n; ++i) {
+    uintptr_t rec = hits + i * 0x38, body = *(uintptr_t*)(rec + 0x18), ent = ((uintptr_t*)ents)[i];
+    uint32_t mask = 0; if (body) (*(void(**)(uintptr_t, uint32_t*))(*(uintptr_t*)body + 0x40))(body, &mask);
+    log(i, ent, ent == clone, ent ? *(int*)(ent + 0x514) : -1, body ? *(uintptr_t*)body - base : 0, mask, (float*)rec);
+}
+log(*(uint8_t*)R, *(uintptr_t*)(R + 0x138), *(int*)a7 /*outIdx*/, from, to);
+// clone hitboxes
+uintptr_t ctrl = *(uintptr_t*)(clone + 0x380), sub = ctrl ? *(uintptr_t*)(ctrl + 0x70) : 0;
+log(ctrl, ctrl ? *(uintptr_t*)ctrl - base : 0 /*0x597B6E8*/, ctrl ? *(uint8_t*)(ctrl + 0x88) : 0,
+    sub, sub ? *(uint32_t*)(sub + 0x70) : 0, sub ? *(uint8_t*)(sub + 0xA0) : 0);
+for each body b in *(uintptr_t**)(sub + 0x68): float m[16]; vf+0x18(b, m) → log(m[12..14], mask)
+log(clone + 0x94 /*pos*/, (float*)(clone + 0x70) /*matrix row 3*/);
+// the same for the real player's server agent, for comparison
+```
+
+Also dump `0x148E07C10` (first 0x20 bytes: query layer mask) once.
+
+### 7.6 Fixes (pick by the diagnostic)
+
+1. **Bodies exist but are stale** (body translations ≠ clone position): after our per-tick
+   `SetTransform` of the clone (server thread), refresh them natively:
+   ```cpp
+   uintptr_t ctrl = *(uintptr_t*)(clone + 0x380);
+   if (ctrl) (*(void(**)(uintptr_t))(*(uintptr_t*)ctrl + 0x20))(ctrl);   // 0x140D83E00, 1x per frame
+   ```
+   If `agent+0x40..+0x7F` itself is not updated by our SetTransform, the bodies still go to the old
+   place: then also write the matrix translation (`+0x70..+0x78`) from `+0x94..+0x9C`.
+   Only the clone is touched; NPCs and the real player keep the engine's path.
+2. **Bodies present with mask bit 15** (all shapes type 1): clear it on the clone only, once after
+   `AddClientAgentToWorld`: for each body `b` in `*(sub+0x68)`: vtable `0x145FBDEB8`/`0x1460DCF60` →
+   `*(u32*)(b+0x2C) &= ~0x8000`, vtable `0x145FBDDF8`/`0x1460DCEA0` → `*(u32*)(b+0x50) &= ~0x8000`.
+   This dword is only the wrapper's cached mask read by `vf+0x40` (the Havok body's own filter was
+   set at creation) [inferred], so it changes the projectile/sweep filters' view, not collisions.
+3. **No bodies / not in the query at all** (count 0, or bodies present at the right place but never
+   in the hit list): root-cause-independent injection in the same hook: if `*outIdx == -1`, the
+   instigator is the local player, and the segment `from → closest-hit pos (rec at R+8)` (or
+   `from → to`) passes within ~0.45 m of the clone's capsule (`clone+0x94`, 0..1.9 m up), set
+   `*(uintptr_t*)(R + 0x138) = clone` before returning. SetHit (`a3 == -1`) then takes the clone as the
+   hit entity (it reads `R+0x138` and the closest record) and OnHit calls ApplyProjectileDamage for
+   it (still needs the §2.4 faction hook). Requires `*(u8*)R != 0` (a world hit exists); if the arrow
+   hit nothing, the projectile keeps flying and a later sweep catches the ground. NPC behaviour is
+   unchanged (pair-only condition).
+
+### 7.7 Addresses (patterns unique in `afop.exe` code section `.xpdata`)
+
+| Function | VA | Pattern |
+|---|---|---|
+| projectile cast/agent filter | `0x1428BE480` | `48 8B C4 4C 89 40 18 48 89 48 08 55 57 48 8D A8 C8 FC FF FF` |
+| SetHit | `0x14291B4F0` | `48 89 4C 24 08 55 53 56 57 41 56 48 8D AC 24 70 FF FF FF` |
+| resolve hit entities (7 callers, not projectile-only) | `0x141C78D80` | `48 89 5C 24 20 89 54 24 10 57 41 54` |
+| agent vf+0xC0: create hitbox controller | `0x140D14CC0` | `48 89 5C 24 18 48 89 6C 24 20 56 57 41 57 48 83 EC 40 48 8B F9` |
+| agent vf+0xA0: added to world (→ ctrl vf+0x18) | `0x140D25920` | `48 89 5C 24 18 48 89 74 24 20 55 57 41 54 41 56 41 57 48 8D AC 24 10 FF FF FF` |
+| ctrl vf+0x18: build bodies | `0x140CA11F0` | `48 89 74 24 18 57 48 83 EC 30 48 83 79 70 00` |
+| ctrl vf+0x20: move bodies | `0x140D83E00` | `40 56 48 83 EC 20 48 83 79 70 00` |
+| one hitbox body | `0x140C9EAE0` | `48 89 5C 24 10 48 89 74 24 18 55 57 41 56 48 8D 6C 24 F0 48 81 EC 10 01 00 00 8B 41 50` |
+| body world matrix from agent matrix | `0x140C920E0` | `48 8B C4 48 89 58 18 57 48 81 EC C0 00 00 00 0F 28 05 ? ? ? ?` |
+
+Data: player hitbox controller vtable `0x14597B6E8` (base `0x145977058`), its body-set vtable
+`0x14597BE50`; body wrapper vtables `0x145FBDDF8`, `0x145FBDEB8`, `0x1460DCEA0`, `0x1460DCF60`;
+water user-data type `0x148DF6740`; query definitions `0x148E07C10` / `0x148E071F0`.
