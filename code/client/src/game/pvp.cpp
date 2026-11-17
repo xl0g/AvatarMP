@@ -231,15 +231,15 @@ namespace AvatarMP::Game {
 
         uintptr_t __fastcall Filter(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
             const uintptr_t result = Filter_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-            uintptr_t instigator = a2 ? AgentOfHandle(a2 + 0x28) : 0;
-            if (!instigator && a2) {
-                instigator = AgentOfHandle(a2 + 0x20);
-            }
+            const uintptr_t first  = a2 ? AgentOfHandle(a2 + 0x28) : 0;
+            const uintptr_t second = a2 ? AgentOfHandle(a2 + 0x20) : 0;
+            const uintptr_t local  = gLocalAgent.load();
             static std::atomic<int> any {0};
             if (any.fetch_add(1) < 3) {
-                Core::Trace("pvp: a projectile cast (projectile %p, instigator %p, we are %p)", reinterpret_cast<void *>(a2), reinterpret_cast<void *>(instigator), reinterpret_cast<void *>(gLocalAgent.load()));
+                Core::Trace("pvp: a projectile cast (projectile %p, +0x28 %p, +0x20 %p, we are %p)", reinterpret_cast<void *>(a2), reinterpret_cast<void *>(first), reinterpret_cast<void *>(second), reinterpret_cast<void *>(local));
             }
-            if (instigator && instigator == gLocalAgent.load() && gFilterTraces.fetch_add(1) < 6) {
+            const uintptr_t instigator = first == local || second == local ? local : 0;
+            if (instigator && gFilterTraces.fetch_add(1) < 6) {
                 TraceCast(a5, a7);
                 TraceBodies("us", instigator);
                 std::vector<uintptr_t> characters;
@@ -691,7 +691,8 @@ namespace AvatarMP::Game {
                     Core::Trace("pvp: hit character: health %.1f (was %.1f), max %.0f", now, found != gMirrored.end() ? found->second : -1.0f, maxNow);
                 }
             }
-            if (ownHit && found != gMirrored.end() && now < found->second - 1.0f && found->second > 0.0f) {
+            // (Any drop: a rifle bullet is under 1 once scaled. Only real hits count, see ownHit.)
+            if (ownHit && found != gMirrored.end() && now < found->second - 0.05f && found->second > 0.0f) {
                 const float lost = (found->second - now) / kHealthFactor;
                 {
                     std::lock_guard lock(gMutex);
