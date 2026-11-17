@@ -16,6 +16,8 @@ namespace AvatarMP::Game {
     // Client (animation) thread: gives a remote replica this weapon, when it changed or the
     // replica lost it. playerId keeps its item ids apart from everyone else's.
     void ShowWeapon(uintptr_t replica, uint64_t playerId, const Weapon &weapon);
+    // Any thread: a remote player's character changed clothes; its weapon is given again shortly.
+    void RefreshWeapon(uint64_t playerId);
 
     // Shots (docs/re/weapons.md section 4). Hooks the game server's shots and projectile handlers:
     // the local player's gun shots are queued for sending (bow/throw launches are traced only).

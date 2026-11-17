@@ -24,6 +24,9 @@ namespace AvatarMP::Game {
     float GetLocalMaxHealth();
     // Damage our characters of others took (player id, amount), to send.
     std::vector<std::pair<uint64_t, float>> TakeDealtDamage();
+    // Whether that player's character plays the game's own animations here: just hit by us (hit
+    // reaction) or dead (death).
+    bool RecentlyHit(uint64_t playerId);
     // Damage we take from another player, applied on the next server tick.
     void QueueDamageTaken(float amount);
 } // namespace AvatarMP::Game

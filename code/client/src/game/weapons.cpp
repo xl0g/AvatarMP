@@ -113,6 +113,9 @@ namespace AvatarMP::Game {
             Weapon weapon;
             uint8_t instance[16] {};
             ULONGLONG at = 0;
+            // After its character changed clothes: its weapon is put away, then given again (the
+            // rebuilt body left the one in hand floating where it was).
+            ULONGLONG refreshAt = 0;
         };
         std::mutex gMutex;
         std::unordered_map<uint64_t, std::unique_ptr<Shown>> gShown;
@@ -174,7 +177,15 @@ namespace AvatarMP::Game {
         const uintptr_t rw  = RemoteWeapon(replica, instance, &holds, &inHandsNow);
         holds               = holds && (!weapon.inHand || inHandsNow);
         const ULONGLONG now = GetTickCount64();
-        if (!rw || (shown->weapon == weapon && holds) || now - shown->at < 500) {
+        bool putAway        = false;
+        if (rw && shown->refreshAt && now >= shown->refreshAt && now - shown->at >= 500) {
+            shown->refreshAt = 0;
+            putAway          = weapon.inHand != 0;
+            if (!putAway) {
+                shown->weapon = {};
+            }
+        }
+        if (!putAway && (!rw || (shown->weapon == weapon && holds) || now - shown->at < 500)) {
             return;
         }
         shown->at = now;
@@ -187,15 +198,28 @@ namespace AvatarMP::Game {
         std::memset(shown->block, 0, kBlockSize);
         FillDesc(shown->block + 0x30, weapon.type, instance, weapon.partCount ? &shown->parts[0][0] : nullptr, weapon.partCount, &weapon.item);
         shown->block[0x230] = weapon.loadout;
-        shown->block[0x248] = weapon.inHand;
+        shown->block[0x248] = putAway ? 0 : weapon.inHand;
         const bool ok       = CallOnWeaponState(rw, shown->block);
         shown->weapon       = weapon;
+        if (putAway) {
+            // Given again in hand on the next update.
+            shown->weapon.inHand = 0;
+        }
         std::memcpy(shown->instance, instance, 16);
         uint64_t g[2];
         std::memcpy(g, weapon.type, 16);
         Core::Trace("weapon: replica %p of player %llu given weapon %016llX%016llX (%u parts, in hand %u): %s", reinterpret_cast<void *>(replica), static_cast<unsigned long long>(playerId), static_cast<unsigned long long>(g[0]),
             static_cast<unsigned long long>(g[1]), weapon.partCount, weapon.inHand, ok ? "done" : "CRASHED (caught)");
     }
+    void RefreshWeapon(uint64_t playerId) {
+        std::lock_guard lock(gMutex);
+        auto &shown = gShown[playerId];
+        if (!shown) {
+            shown = std::make_unique<Shown>();
+        }
+        shown->refreshAt = GetTickCount64() + 1500;
+    }
+
     namespace {
         constexpr size_t kShotEntry = 0x120;
 

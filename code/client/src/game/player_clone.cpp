@@ -882,6 +882,10 @@ namespace AvatarMP::Game {
                 Decode(remote, remote.pending.front().second);
                 remote.pending.pop_front();
             }
+            // Just hit by us: the game plays its hit reaction on the character for a moment.
+            if (RecentlyHit(playerId)) {
+                return;
+            }
             CopyBlock(vars, remote.block, remote.known, false);
             CopyStance(agent, &remote.stance, false);
         }
@@ -1210,6 +1214,7 @@ namespace AvatarMP::Game {
                     it->lookAt = now;
                     Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
                         ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true).c_str());
+                    RefreshWeapon(pose.playerId);
                 }
             }
             // The server's copy follows too (5 times a second), so the game knows where it is (not

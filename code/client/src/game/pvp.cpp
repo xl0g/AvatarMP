@@ -28,6 +28,9 @@ namespace AvatarMP::Game {
         std::vector<std::pair<uint64_t, float>> gDealt;
         // Per character: the health we last set it to (what its player reported).
         std::unordered_map<uintptr_t, float> gMirrored;
+        std::unordered_map<uint64_t, ULONGLONG> gHitAt;
+        // Players whose character is dead here (until they report health again).
+        std::unordered_map<uint64_t, bool> gDead;
 
         // Our server agent and our characters of other players, for the relation hooks below.
         std::atomic<uintptr_t> gLocalAgent {0};
@@ -219,12 +222,17 @@ namespace AvatarMP::Game {
                 {
                     std::lock_guard lock(gMutex);
                     gDealt.emplace_back(character.playerId, lost);
+                    gHitAt[character.playerId] = GetTickCount64();
                 }
                 Core::Trace("pvp: player %llu's character lost %.1f here: sent", static_cast<unsigned long long>(character.playerId), lost);
             }
             if (character.health < 0.0f) {
                 gMirrored[character.agent] = now;
                 continue;
+            }
+            {
+                std::lock_guard lock(gMutex);
+                gDead[character.playerId] = character.health <= 0.0f;
             }
             if (character.health <= 0.0f) {
                 if (now > 0.0f) {
@@ -237,6 +245,15 @@ namespace AvatarMP::Game {
             }
             gMirrored[character.agent] = character.health;
         }
+    }
+
+    bool RecentlyHit(uint64_t playerId) {
+        std::lock_guard lock(gMutex);
+        if (const auto dead = gDead.find(playerId); dead != gDead.end() && dead->second) {
+            return true;
+        }
+        const auto it = gHitAt.find(playerId);
+        return it != gHitAt.end() && GetTickCount64() - it->second < 700;
     }
 
     float GetLocalMaxHealth() {
