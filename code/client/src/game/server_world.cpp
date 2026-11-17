@@ -1136,22 +1136,64 @@ namespace AvatarMP::Game {
         uintptr_t holder = 0, config = 0;
         return agent && ReadPointer(agent + kAgentConfigHolder, &holder) && holder && ReadPointer(holder + kConfigHolderConfig, &config) && config && ReadEngineString(config + kConfigName, name, size);
     }
+    namespace {
+        // The game's own setter, hooked: while an agent is hidden by us, every call for it (local
+        // player controllers show the player again every frame) hides it instead.
+        using SetVisible_t             = void(__fastcall *)(uintptr_t, uint8_t);
+        SetVisible_t SetVisible_original = nullptr;
+        std::atomic<uintptr_t> gHiddenAgent {0};
+
+        void __fastcall SetVisible(uintptr_t agent, uint8_t visible) {
+            if (agent && agent == gHiddenAgent.load(std::memory_order_relaxed)) {
+                visible = 0;
+            }
+            SetVisible_original(agent, visible);
+        }
+
+        bool HookSetVisible() {
+            static int state = 0; // 0 not tried, 1 hooked, 2 failed
+            if (state == 0) {
+                const uintptr_t base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+                const uintptr_t target = base + 0x3819850;
+                // mov dword [rcx+0C4Ch], 0BF800000h
+                const bool ok = std::memcmp(reinterpret_cast<const void *>(target), "\xC7\x81\x4C\x0C\x00\x00\x00\x00\x80\xBF", 10) == 0
+                                && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&SetVisible), reinterpret_cast<void **>(&SetVisible_original)) == MH_OK
+                                && MH_EnableHook(reinterpret_cast<void *>(target)) == MH_OK;
+                state = ok ? 1 : 2;
+                Core::Trace("human: agent visibility setter %s", ok ? "hooked" : "NOT hooked");
+            }
+            return state == 1;
+        }
+
+        bool WriteVisible(uintptr_t clientAgent, bool visible) {
+            __try {
+                *reinterpret_cast<float *>(clientAgent + 0xC4C)   = -1.0f;
+                *reinterpret_cast<uint8_t *>(clientAgent + 0xCEC) = visible ? 1 : 0;
+                *reinterpret_cast<uint8_t *>(clientAgent + 0xCED) = 1;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
     bool SetAgentVisible(uintptr_t clientAgent, bool visible) {
         if (!clientAgent) {
             return false;
         }
-        __try {
-            // As the game's own setter does: +0xC4C = -1, +0xCEC the flag, +0xCED changed.
-            if (*reinterpret_cast<const uint8_t *>(clientAgent + 0xCEC) == (visible ? 1 : 0)) {
+        HookSetVisible();
+        if (!visible) {
+            if (gHiddenAgent.exchange(clientAgent) == clientAgent) {
                 return true;
             }
-            *reinterpret_cast<float *>(clientAgent + 0xC4C)   = -1.0f;
-            *reinterpret_cast<uint8_t *>(clientAgent + 0xCEC) = visible ? 1 : 0;
-            *reinterpret_cast<uint8_t *>(clientAgent + 0xCED) = 1;
+        }
+        else if (gHiddenAgent.load() == clientAgent) {
+            gHiddenAgent = 0;
+        }
+        else {
             return true;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
-            return false;
-        }
+        return WriteVisible(clientAgent, visible);
     }
 } // namespace AvatarMP::Game
