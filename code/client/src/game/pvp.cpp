@@ -552,13 +552,8 @@ namespace AvatarMP::Game {
         const auto kill   = FindPattern("40 53 48 83 EC 20 48 8B D9 45 33 C0 48 8B 89");
         const auto downed = FindPattern("40 53 48 83 EC 30 48 8B D9 0F 29 74 24 20 48 8B 49 08 48 8D");
         gSetDowned        = downed == gBase + 0x9D76C0 ? reinterpret_cast<SetDowned_t>(downed) : nullptr;
-        {
-            const bool healthOk = health == gBase + 0x9D7A80
-                                  && MH_CreateHook(reinterpret_cast<void *>(health), reinterpret_cast<LPVOID>(&HealthWrite), reinterpret_cast<void **>(&HealthWrite_original)) == MH_OK;
-            const bool downedOk = gSetDowned
-                                  && MH_CreateHook(reinterpret_cast<void *>(downed), reinterpret_cast<LPVOID>(&DownedWrite), reinterpret_cast<void **>(&DownedWrite_original)) == MH_OK;
-            Core::Trace("pvp: damage scaling on health writes: %s, downed: %s", healthOk ? "hooked" : "NOT hooked", downedOk ? "hooked" : "NOT hooked");
-        }
+        // (Health write hooks: off. Damage never went through them, and characters no longer came
+        // back to life while they were on, 2026-11-17.)
         gSetHealth        = health == gBase + 0x9D7A80 ? reinterpret_cast<SetHealth_t>(health) : nullptr;
         gKill             = kill == gBase + 0xD13CB0 ? reinterpret_cast<Kill_t>(kill) : nullptr;
         Core::Trace("pvp: SetHealth %p, Kill %p", reinterpret_cast<void *>(gSetHealth), reinterpret_cast<void *>(gKill));
@@ -671,8 +666,14 @@ namespace AvatarMP::Game {
             if (!ReadHealth(character.agent, &now)) {
                 continue;
             }
-            // Its player's health as this character has it.
-            const float target = character.health * kHealthFactor;
+            // Its player's health as this character has it: never above its own maximum (the game
+            // brings it back down, which looked like damage).
+            float ownMax = 0.0f;
+            ReadMaxHealth(character.agent, &ownMax);
+            float target = character.health * kHealthFactor;
+            if (ownMax > 0.0f && target > ownMax) {
+                target = ownMax;
+            }
             auto found = gMirrored.find(character.agent);
             // Only what we did: a character just brought back to life can drop on its own.
             const bool ownHit = HitLatelyBy(character.agent);
@@ -684,7 +685,7 @@ namespace AvatarMP::Game {
                     Core::Trace("pvp: hit character: health %.1f (was %.1f), max %.0f", now, found != gMirrored.end() ? found->second : -1.0f, maxNow);
                 }
             }
-            if (ownHit && found != gMirrored.end() && now < found->second - 0.5f && found->second > 0.0f) {
+            if (ownHit && found != gMirrored.end() && now < found->second - 1.0f && found->second > 0.0f) {
                 const float lost = (found->second - now) / kHealthFactor;
                 {
                     std::lock_guard lock(gMutex);
