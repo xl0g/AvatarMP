@@ -229,7 +229,14 @@ namespace AvatarMP::Game {
 
         uintptr_t __fastcall Filter(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
             const uintptr_t result = Filter_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-            const uintptr_t instigator = a2 ? AgentOfHandle(a2 + 0x20) : 0;
+            uintptr_t instigator = a2 ? AgentOfHandle(a2 + 0x28) : 0;
+            if (!instigator && a2) {
+                instigator = AgentOfHandle(a2 + 0x20);
+            }
+            static std::atomic<int> any {0};
+            if (any.fetch_add(1) < 3) {
+                Core::Trace("pvp: a projectile cast (projectile %p, instigator %p, we are %p)", reinterpret_cast<void *>(a2), reinterpret_cast<void *>(instigator), reinterpret_cast<void *>(gLocalAgent.load()));
+            }
             if (instigator && instigator == gLocalAgent.load() && gFilterTraces.fetch_add(1) < 6) {
                 TraceCast(a5, a7);
                 TraceBodies("us", instigator);
