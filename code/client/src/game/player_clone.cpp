@@ -826,6 +826,7 @@ namespace AvatarMP::Game {
                 std::lock_guard lock(gLookMutex);
                 gReplicaOfPlayer[playerId] = agent;
             }
+            SetClientCharacter(agent);
             RemotePlayerPose pose;
             // While riding, the game attaches the character to its mount's saddle: not placed here.
             if (!IsRiding(playerId) && !IsDeadHere(playerId) && PoseOf(playerId, pose)) {
@@ -1006,6 +1007,7 @@ namespace AvatarMP::Game {
                 ReadLocal(self, agent);
                 ReadLocalRider(agent);
                 SetLocalCharacter(agent);
+                SetClientPlayer(agent);
             }
             else if (kind == 0 && IsLocalMount(agent)) {
                 ReadLocalMount(self, agent);

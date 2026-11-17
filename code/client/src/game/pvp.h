@@ -27,6 +27,10 @@ namespace AvatarMP::Game {
     // Whether that player's character plays the game's own animations here: just hit by us (hit
     // reaction) or dead (death).
     bool RecentlyHit(uint64_t playerId);
+    // Client (animation) thread: our player's client agent and the replicas of other players'
+    // characters, which the game's client then treats as enemies of each other (blood, impacts).
+    void SetClientPlayer(uintptr_t agent);
+    void SetClientCharacter(uintptr_t replica);
     // Whether that player's character is dead here (its body is then left where it fell).
     bool IsDeadHere(uint64_t playerId);
     // Damage we take from another player, applied on the next server tick.

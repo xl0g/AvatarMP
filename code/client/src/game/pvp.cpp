@@ -9,6 +9,7 @@
 #include <MinHook.h>
 
 #include <atomic>
+#include <intrin.h>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
@@ -75,6 +76,85 @@ namespace AvatarMP::Game {
                 return true;
             }
             return IsHostile_original(self, other);
+        }
+
+        // Projectile hit -> damage event (0x140A94330, docs/re/pvp_projectiles.md): it asks the raw
+        // faction relation (0x141D2D670, through a stub) and drops the hit between same-faction
+        // agents. While it runs for our projectile on another player's character (or theirs on
+        // ours), that one answer is "hostile".
+        using ProjectileDamage_t                     = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        ProjectileDamage_t ProjectileDamage_original = nullptr;
+        using FactionRelation_t                      = int *(__fastcall *)(int *, uintptr_t, uintptr_t);
+        FactionRelation_t FactionRelation_original   = nullptr;
+        thread_local bool tPvpProjectile             = false;
+        std::atomic<int> gProjectileTraces {0};
+
+        uintptr_t AgentOfHandle(uintptr_t holder) {
+            __try {
+                const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(holder);
+                return handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        uintptr_t __fastcall ProjectileDamage(uintptr_t manager, uintptr_t projectile, uintptr_t hit, uintptr_t a4) {
+            uintptr_t instigator = projectile ? AgentOfHandle(projectile + 0x28) : 0;
+            if (!instigator && projectile) {
+                instigator = AgentOfHandle(projectile + 0x20);
+            }
+            const bool pvp = instigator && hit && IsPvpPair(instigator, hit);
+            if (pvp && gProjectileTraces.fetch_add(1) < 20) {
+                Core::Trace("pvp: projectile of %p hit %p: damage allowed", reinterpret_cast<void *>(instigator), reinterpret_cast<void *>(hit));
+            }
+            tPvpProjectile         = pvp;
+            const uintptr_t result = ProjectileDamage_original(manager, projectile, hit, a4);
+            tPvpProjectile         = false;
+            return result;
+        }
+
+        uintptr_t gRelationCallSite = 0;
+
+        int *__fastcall FactionRelation(int *out, uintptr_t a, uintptr_t b) {
+            if (tPvpProjectile && reinterpret_cast<uintptr_t>(_ReturnAddress()) == gRelationCallSite) {
+                *out = 3; // hostile
+                return out;
+            }
+            return FactionRelation_original(out, a, b);
+        }
+
+        // Client agents (vtable 0x146193A80) use the plain faction checks (0x141DABA10 friendly,
+        // 0x141DABA90 hostile): between our replica and another player's, the shooter's game
+        // skipped blood, impacts and arrow hits. Pointers only, no lock: called very often.
+        constexpr int kClientSlots = 32;
+        std::atomic<uintptr_t> gClientLocal {0};
+        std::atomic<uintptr_t> gClientCharacters[kClientSlots] {};
+        std::atomic<int> gClientNext {0};
+
+        bool IsClientPvpPair(uintptr_t a, uintptr_t b) {
+            const uintptr_t local = gClientLocal.load(std::memory_order_relaxed);
+            if (!local || a == b || (a != local && b != local)) {
+                return false;
+            }
+            const uintptr_t other = a == local ? b : a;
+            for (const auto &slot : gClientCharacters) {
+                if (slot.load(std::memory_order_relaxed) == other) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        Relation_t ClientFriendly_original = nullptr;
+        Relation_t ClientHostile_original  = nullptr;
+
+        bool __fastcall ClientFriendly(uintptr_t self, uintptr_t other) {
+            return IsClientPvpPair(self, other) ? false : ClientFriendly_original(self, other);
+        }
+
+        bool __fastcall ClientHostile(uintptr_t self, uintptr_t other) {
+            return IsClientPvpPair(self, other) ? true : ClientHostile_original(self, other);
         }
 
         // Hitscan hit -> damage event (0x1409A5E60): traced, to see hits on our characters of others.
@@ -169,6 +249,22 @@ namespace AvatarMP::Game {
                                && MH_CreateHook(reinterpret_cast<void *>(hostile), reinterpret_cast<LPVOID>(&IsHostile), reinterpret_cast<void **>(&IsHostile_original)) == MH_OK;
         const bool hitOk = hit == gBase + 0x9A5E60
                            && MH_CreateHook(reinterpret_cast<void *>(hit), reinterpret_cast<LPVOID>(&HitDamage), reinterpret_cast<void **>(&HitDamage_original)) == MH_OK;
+        {
+            const auto projectile = FindPattern("48 8B C4 48 89 48 08 53 48 81 EC D0");
+            const auto relation   = FindPattern("E9 ? ? ? ? 51 34 1D");
+            const auto callSite   = FindPattern("4C 8B C7 48 8D 8C 24 F8 00 00 00 48 8B D0 E8 ? ? ? ? 83 38 00 0F 84");
+            const auto cFriendly  = FindPattern("48 83 EC 28 48 3B CA 75 07 B0");
+            const auto cHostile   = FindPattern("48 83 EC 28 48 3B CA 75 07 32 C0 48 83 C4 28 C3 48 8B 89 88 04 00 00 48 8B 92 88 04 00 00 48 85 C9 74 42");
+            gRelationCallSite     = callSite == gBase + 0xA94403 ? callSite + 0x13 : 0;
+            const bool projectileOk = projectile == gBase + 0xA94330 && relation == gBase + 0x1D2D670 && gRelationCallSite
+                                      && MH_CreateHook(reinterpret_cast<void *>(projectile), reinterpret_cast<LPVOID>(&ProjectileDamage), reinterpret_cast<void **>(&ProjectileDamage_original)) == MH_OK
+                                      && MH_CreateHook(reinterpret_cast<void *>(relation), reinterpret_cast<LPVOID>(&FactionRelation), reinterpret_cast<void **>(&FactionRelation_original)) == MH_OK;
+            const bool clientOk = cFriendly == gBase + 0x1DABA10 && cHostile == gBase + 0x1DABA90
+                                  && MH_CreateHook(reinterpret_cast<void *>(cFriendly), reinterpret_cast<LPVOID>(&ClientFriendly), reinterpret_cast<void **>(&ClientFriendly_original)) == MH_OK
+                                  && MH_CreateHook(reinterpret_cast<void *>(cHostile), reinterpret_cast<LPVOID>(&ClientHostile), reinterpret_cast<void **>(&ClientHostile_original)) == MH_OK;
+            Core::Trace("pvp: projectile damage %p, relation %p, call site %p: %s; client relations %p %p: %s", reinterpret_cast<void *>(projectile), reinterpret_cast<void *>(relation),
+                reinterpret_cast<void *>(callSite), projectileOk ? "hooked" : "NOT hooked", reinterpret_cast<void *>(cFriendly), reinterpret_cast<void *>(cHostile), clientOk ? "hooked" : "NOT hooked");
+        }
         Core::Trace("pvp: friendly check %p (%s), hostile check %p (%s), hit damage %p (%s)", reinterpret_cast<void *>(friendly), friendlyOk ? "hooked" : "NOT hooked",
                     reinterpret_cast<void *>(hostile), hostileOk ? "hooked" : "NOT hooked", reinterpret_cast<void *>(hit), hitOk ? "hooked" : "NOT hooked");
         return gSetHealth && gKill;
@@ -245,6 +341,19 @@ namespace AvatarMP::Game {
             }
             gMirrored[character.agent] = character.health;
         }
+    }
+
+    void SetClientPlayer(uintptr_t agent) {
+        gClientLocal.store(agent, std::memory_order_relaxed);
+    }
+
+    void SetClientCharacter(uintptr_t replica) {
+        for (const auto &slot : gClientCharacters) {
+            if (slot.load(std::memory_order_relaxed) == replica) {
+                return;
+            }
+        }
+        gClientCharacters[gClientNext.fetch_add(1) % kClientSlots].store(replica, std::memory_order_relaxed);
     }
 
     bool IsDeadHere(uint64_t playerId) {
