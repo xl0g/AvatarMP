@@ -674,6 +674,10 @@ namespace AvatarMP::Game {
             if (ownMax > 0.0f && target > ownMax) {
                 target = ownMax;
             }
+            // Below 1 the game kills it outright (and it no longer comes back).
+            if (character.health > 0.0f && target < 1.0f) {
+                target = 1.0f;
+            }
             auto found = gMirrored.find(character.agent);
             // Only what we did: a character just brought back to life can drop on its own.
             const bool ownHit = HitLatelyBy(character.agent);

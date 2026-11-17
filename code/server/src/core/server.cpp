@@ -245,6 +245,9 @@ namespace AvatarMP {
             }
             bot->nickname = "Bot";
             _botId        = bot->GetNetworkID();
+            // A new bot starts with full health.
+            _botHealth = -1.0f;
+            _botDiedAt = 0.0;
             Framework::Logging::GetLogger("AvatarMP")->info("Bot created near {}", anchor->nickname);
         }
         bot->position = pose.position;
@@ -392,11 +395,15 @@ namespace AvatarMP {
         else if (what == "follow") {
             _botMode = BotMode::Follow;
             _botTrail.clear();
+            _botHealth = -1.0f;
+            _botDiedAt = 0.0;
             Say("The bot follows your path 3 s late.");
         }
         else if (what == "stand") {
             _botMode        = BotMode::Stand;
             _standRequested = true;
+            _botHealth      = -1.0f;
+            _botDiedAt      = 0.0;
             Say("The bot stands still where you are now (step away to see it).");
         }
         else if (what == "off") {
