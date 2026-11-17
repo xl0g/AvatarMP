@@ -586,12 +586,16 @@ namespace AvatarMP::Core {
                 Game::SetAgentVisible(local.entity, false);
                 Game::SetPhantomlessConfig(_humanConfig);
                 Game::SetHumanCamera(true);
+                // Its own locomotion animation (the variables driven for Na'vi puppets made the human
+                // crouch and aim).
+                Game::SetPuppetAnimation(false);
                 _humanShown = true;
             }
             else {
                 Game::SetRemotePlayers({});
                 Game::SetPhantomlessConfig({});
                 Game::SetHumanCamera(false);
+                Game::SetPuppetAnimation(_driveAnimation);
                 if (_humanShown && hasLocal) {
                     Game::SetAgentVisible(local.entity, true);
                     _humanShown = false;

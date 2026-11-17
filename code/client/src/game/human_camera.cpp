@@ -83,8 +83,8 @@ namespace AvatarMP::Game {
                 gOurs.distance  = gOriginal.distance * kDistance;
                 gOurs.anchor[0] = gOriginal.anchor[0] * kShoulder;
                 gOurs.anchor[1] = gOriginal.anchor[1] * kHeight;
-                gOurs.safe[0]   = gOriginal.safe[0] * kShoulder;
-                gOurs.safe[1]   = gOriginal.safe[1] * kHeight;
+                // (Safe point kept: lowered, the camera's collision sweep hit the human puppet and
+                // pulled the camera onto it.)
                 Write(cam, gOurs);
                 gWritten = true;
             }
