@@ -382,6 +382,27 @@ namespace AvatarMP::Game {
             }
         }
 
+        // What the handler checks first (docs/re/arrows.md, 0x1435B83F0): the shooter found from the
+        // record's id (0x1428E33A0 then 0x143686C90 on the context), and the weapon in its hands
+        // matching the record's weapon type (0x14244AFF0).
+        using IdOf_t        = uintptr_t(__fastcall *)(const void *);
+        using AgentOfId_t   = uintptr_t(__fastcall *)(uintptr_t, uintptr_t);
+        using Compatible_t  = uint8_t(__fastcall *)(uintptr_t, const void *);
+        bool Diagnose(uintptr_t context, const uint8_t *record, uintptr_t replica, uintptr_t *shooter, int *compatible) {
+            __try {
+                const uintptr_t id = reinterpret_cast<IdOf_t>(gBase + 0x28E33A0)(record + 8);
+                *shooter           = reinterpret_cast<AgentOfId_t>(gBase + 0x3686C90)(*reinterpret_cast<const uintptr_t *>(context), id);
+                const uintptr_t rw = *reinterpret_cast<const uintptr_t *>(replica + 0x250);
+                const uintptr_t h  = *reinterpret_cast<const uintptr_t *>(rw + 0x3E40);
+                const uintptr_t item = h ? *reinterpret_cast<const uintptr_t *>(h + 0x28) : 0;
+                *compatible        = item ? reinterpret_cast<Compatible_t>(gBase + 0x244AFF0)(item, record + 0x38) : -1;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         bool CallLaunched(uintptr_t context, void *msg) {
             __try {
                 OnLaunched_original(context, msg);
@@ -450,6 +471,13 @@ namespace AvatarMP::Game {
                 record[0x20] = 0;
                 std::memset(record + 0x28, 0, 16); // no target
                 record[0xB8] = 0;
+            }
+            static std::atomic<int> diagnosed {0};
+            if (diagnosed.fetch_add(1) < 10) {
+                uintptr_t found = 0;
+                int compatible  = -2;
+                const bool ok   = Diagnose(context, reinterpret_cast<const uint8_t *>(records.data()), replica, &found, &compatible);
+                Core::Trace("weapon: arrow check: shooter found %p (replica %p)%s, weapon matches %d", reinterpret_cast<void *>(found), reinterpret_cast<void *>(replica), ok ? "" : " CRASHED", compatible);
             }
             alignas(16) uint8_t msg[0x100] {};
             *reinterpret_cast<uint8_t **>(msg + 0x28) = reinterpret_cast<uint8_t *>(records.data());
