@@ -5,6 +5,7 @@
 #include "patterns.h"
 
 #include "core/application.h"
+#include "toggles.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -753,7 +754,7 @@ namespace AvatarMP::Game {
         std::string report;
         Dressed &dressed = gDressed[agent];
         const bool sameBody = dressed.bodySet && dressed.body.isMale == look.isMale && std::memcmp(dressed.body.facial, look.facial, sizeof(look.facial)) == 0;
-        if (gBodyUsable && !sameBody) {
+        if (gBodyUsable && !sameBody && (!clone || gToggleLooks.load())) {
             tSuppress     = true;
             const bool ok = SetBody(agent, &look);
             tSuppress     = false;
@@ -796,6 +797,10 @@ namespace AvatarMP::Game {
             }
             Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : (gearBase ? ", gear base" : ""));
             uintptr_t created = 0, removedOld = 0;
+            // On remote characters, each kind behind its F8 switch.
+            if (clone && ((overrideKey >= 0 && !gToggleLooks.load()) || (gearBase && !gToggleGear.load()) || (overrideKey < 0 && !gearBase && !gToggleFeatures.load()))) {
+                continue;
+            }
             const int result  = overrideKey >= 0 ? SetOverride(agent, overrideKey, look.items[i])
                                 : (remote ? -4 : (gearBase ? WearGearBase(agent, look.items[i], &created, &removedOld, clone) : Wear(agent, look.items[i], &created, clone ? kReasonLoadout : kReasonScript)));
             if (removedOld) {

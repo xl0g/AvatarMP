@@ -639,8 +639,16 @@ namespace AvatarMP::Core {
             Game::gToggleRiding = riding;
         }
         ImGui::SameLine();
-        if (ImGui::Checkbox("Their looks", &looks)) {
+        if (ImGui::Checkbox("Their body", &looks)) {
             Game::gToggleLooks = looks;
+        }
+        bool features = Game::gToggleFeatures.load(), gear = Game::gToggleGear.load();
+        if (ImGui::Checkbox("Their hair & tattoos", &features)) {
+            Game::gToggleFeatures = features;
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Their gear", &gear)) {
+            Game::gToggleGear = gear;
         }
         // Our mount, spawned beside us and mounted at once.
         if (ImGui::Button("Ikran")) {
