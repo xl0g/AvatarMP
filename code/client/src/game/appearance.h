@@ -46,8 +46,8 @@ namespace AvatarMP::Game {
     std::string RefillAmmo(uintptr_t agent, const std::vector<std::string> &ammoGuids, int rounds);
 
     // shared: a remote character still sharing the local player's character data (body and outfit
-    // pieces only: items there froze the game). clone: any remote character: body and outfit pieces
-    // only too: items made or swapped in its inventory crash its client replica (gear: a null call;
-    // hair/tattoos: heap corruption, 2026-11-17). docs/re/remote_gear.md has the way being looked for.
+    // pieces only: items there froze the game). clone: any remote character with data of its own:
+    // its items are added with a reason the game does not replicate (loadout) and its gear swapped
+    // as the crafting bench does, so its replica only sees equips (docs/re/remote_gear.md).
     std::string ApplyLook(uintptr_t agent, const Look &look, bool shared, bool clone);
 } // namespace AvatarMP::Game

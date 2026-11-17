@@ -226,7 +226,14 @@ namespace AvatarMP::Game {
         // (docs/re/item_catalog.md section 4.3). The inventory's notifications stay off: nothing done
         // to it mirrors into the character data, the profile, quests or the codex.
         // Returns 0 worn, 1 already worn, -1 unknown item, -2 could not be added, -3 crashed.
-        int Wear(uintptr_t agent, const uint8_t *guid, uintptr_t *created) {
+        // Reasons (docs/re/remote_gear.md): 0x17 (script) is replicated as "item added", which a
+        // remote player's replica never gets from the game and crashes on; 0x0B (loadout) is not
+        // replicated: observers only see the equip, as for a real player.
+        constexpr int kReasonScript  = 0x17;
+        constexpr int kReasonLoadout = 0x0B;
+        constexpr int kReasonModify  = 0x3D; // crafting bench: modifying worn gear
+
+        int Wear(uintptr_t agent, const uint8_t *guid, uintptr_t *created, int addReason) {
             __try {
                 const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
                 const uintptr_t type     = gFn.findType(database, guid);
@@ -240,7 +247,7 @@ namespace AvatarMP::Game {
                 if (!item) {
                     alignas(16) uint8_t info[0x30] {};
                     alignas(16) uint8_t ctx[0x80] {};
-                    const int source = 5, reason = 0x17; // as the Script:AgentAddItemToInventory node
+                    const int source = 5, reason = addReason; // as the Script:AgentAddItemToInventory node
                     gFn.makeItemInfo(info, type, &source);
                     item = gFn.createItem(agent, info);
                     if (!item) {
@@ -267,7 +274,7 @@ namespace AvatarMP::Game {
         // first. The piece in that slot is taken off and out (the gear pouch keeps one per slot), and
         // a new one is assembled from the base, as the game builds one, then worn.
         // Returns 0 worn, -1 unknown or not a base, -2 refused, -3 crashed; *made the new item.
-        int WearGearBase(uintptr_t agent, const uint8_t *guid, uintptr_t *made, uintptr_t *removed) {
+        int WearGearBase(uintptr_t agent, const uint8_t *guid, uintptr_t *made, uintptr_t *removed, bool clone) {
             __try {
                 const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
                 const uintptr_t baseType = gFn.findType(database, guid);
@@ -291,10 +298,11 @@ namespace AvatarMP::Game {
                 if (!old) {
                     old = gFn.findInPouch(inv, &gearPouch, asmType);
                 }
-                if (old) {
+                const auto unequip = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x60 / sizeof(void *)]);
+                const auto equip   = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x58 / sizeof(void *)]);
+                if (old && !clone) {
                     alignas(16) uint8_t ctx[0x80] {};
                     gFn.addCtxInit(ctx, &reason);
-                    const auto unequip = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x60 / sizeof(void *)]);
                     unequip(inv, old, 1);
                     gFn.removeItem(inv, old, ctx);
                     *removed = old;
@@ -320,12 +328,28 @@ namespace AvatarMP::Game {
                     return -22;
                 }
                 alignas(16) uint8_t ctx[0x80] {};
-                gFn.addCtxInit(ctx, &reason);
+                if (clone && old) {
+                    // As the crafting bench modifies worn gear: unequip, swap in the pouch
+                    // (ReplaceItem, vtable +0x50: no capacity check, no message), equip.
+                    const int modify = kReasonModify;
+                    gFn.addCtxInit(ctx, &modify);
+                    using Replace_t     = uint8_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uint8_t, void *);
+                    const auto replace  = reinterpret_cast<Replace_t>((*reinterpret_cast<void ***>(inv))[0x50 / sizeof(void *)]);
+                    unequip(inv, old, 1);
+                    if (!replace(inv, old, item, 1, ctx)) {
+                        equip(inv, old, 1);
+                        return -24;
+                    }
+                    *made = item;
+                    equip(inv, item, 1);
+                    return 0;
+                }
+                const int add = clone ? kReasonLoadout : reason;
+                gFn.addCtxInit(ctx, &add);
                 if (!gFn.addItem(inv, item, ctx)) {
                     return -23; // refused by the gear pouch
                 }
-                *made            = item;
-                const auto equip = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x58 / sizeof(void *)]);
+                *made = item;
                 equip(inv, item, 1);
                 return 0;
             }
@@ -773,7 +797,7 @@ namespace AvatarMP::Game {
             Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : (gearBase ? ", gear base" : ""));
             uintptr_t created = 0, removedOld = 0;
             const int result  = overrideKey >= 0 ? SetOverride(agent, overrideKey, look.items[i])
-                                : ((remote || clone) ? -4 : (gearBase ? WearGearBase(agent, look.items[i], &created, &removedOld) : Wear(agent, look.items[i], &created)));
+                                : (remote ? -4 : (gearBase ? WearGearBase(agent, look.items[i], &created, &removedOld, clone) : Wear(agent, look.items[i], &created, clone ? kReasonLoadout : kReasonScript)));
             if (removedOld) {
                 // Gone from the game: never touched again.
                 dressed.made.erase(std::remove(dressed.made.begin(), dressed.made.end(), removedOld), dressed.made.end());

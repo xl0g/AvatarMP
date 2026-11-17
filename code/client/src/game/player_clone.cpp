@@ -249,7 +249,9 @@ namespace AvatarMP::Game {
                 // Off (2026-11-17): a new character came out grey, and every look change on it then
                 // crashed the client. The character shares the real player's data again, with body,
                 // outfit pieces, weapon and riding only (stable before).
-                constexpr bool kOwnCharacter = false;
+                // On again with docs/re/remote_gear.md: the crashes on looks were the replicated
+                // "item added" messages, now avoided.
+                constexpr bool kOwnCharacter = true;
                 if (kOwnCharacter && gNewCharacter && gSelectCurrent && gField && ownLogin && realChar) {
                     *reinterpret_cast<int *>(connection) = 0xC;
                     const int index    = gNewCharacter(ownLogin);
