@@ -169,6 +169,83 @@ namespace AvatarMP::Game {
             return OnHit_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
         }
 
+        // Diagnostic (docs/re/pvp_projectiles.md 7.5): what our arrows' cast finds, and where the
+        // characters' hitboxes are.
+        Pass12_t Filter_original = nullptr;
+        std::atomic<int> gFilterTraces {0};
+
+        void TraceBodies(const char *who, uintptr_t agent) {
+            __try {
+                const float *pos   = reinterpret_cast<const float *>(agent + 0x94);
+                const float *row   = reinterpret_cast<const float *>(agent + 0x70);
+                const uintptr_t ctrl = *reinterpret_cast<const uintptr_t *>(agent + 0x380);
+                const uintptr_t sub  = ctrl ? *reinterpret_cast<const uintptr_t *>(ctrl + 0x70) : 0;
+                const uint32_t count = sub ? *reinterpret_cast<const uint32_t *>(sub + 0x70) : 0;
+                Core::Trace("pvp:   %s %p at %.2f %.2f %.2f (matrix %.2f %.2f %.2f): hitbox controller %p (vt +%llx, no bodies %u), set %p, %u bodies", who, reinterpret_cast<void *>(agent), pos[0], pos[1], pos[2], row[0], row[1], row[2],
+                    reinterpret_cast<void *>(ctrl), ctrl ? static_cast<unsigned long long>(*reinterpret_cast<const uintptr_t *>(ctrl) - gBase) : 0ULL, ctrl ? *reinterpret_cast<const uint8_t *>(ctrl + 0x88) : 0, reinterpret_cast<void *>(sub), count);
+                const uintptr_t *bodies = sub ? *reinterpret_cast<uintptr_t *const *>(sub + 0x68) : nullptr;
+                for (uint32_t i = 0; bodies && i < count && i < 4; ++i) {
+                    const uintptr_t b = bodies[i];
+                    if (!b) {
+                        continue;
+                    }
+                    uint32_t mask = 0;
+                    using Mask_t = void(__fastcall *)(uintptr_t, uint32_t *);
+                    reinterpret_cast<Mask_t>((*reinterpret_cast<void ***>(b))[0x40 / sizeof(void *)])(b, &mask);
+                    alignas(16) float m[16] {};
+                    using Matrix_t = void(__fastcall *)(uintptr_t, float *);
+                    reinterpret_cast<Matrix_t>((*reinterpret_cast<void ***>(b))[0x18 / sizeof(void *)])(b, m);
+                    Core::Trace("pvp:     body %u %p (vt +%llx) mask %08x at %.2f %.2f %.2f", i, reinterpret_cast<void *>(b), static_cast<unsigned long long>(*reinterpret_cast<const uintptr_t *>(b) - gBase), mask, m[12], m[13], m[14]);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                Core::Trace("pvp:   %s %p: reading hitboxes CRASHED (caught)", who, reinterpret_cast<void *>(agent));
+            }
+        }
+
+        void TraceCast(uintptr_t results, uintptr_t outIndex) {
+            __try {
+                const int n             = *reinterpret_cast<const int *>(results + 0x48);
+                const uintptr_t hits    = *reinterpret_cast<const uintptr_t *>(results + 0x40);
+                const uintptr_t *ents   = *reinterpret_cast<uintptr_t *const *>(results + 0x140);
+                Core::Trace("pvp: our arrow cast: %d hit(s), closest %u, closest entity %p, chosen %d", n, *reinterpret_cast<const uint8_t *>(results), reinterpret_cast<void *>(*reinterpret_cast<const uintptr_t *>(results + 0x138)),
+                    outIndex ? *reinterpret_cast<const int *>(outIndex) : -2);
+                for (int i = 0; i < n && i < 8; ++i) {
+                    const uintptr_t rec  = hits + static_cast<uintptr_t>(i) * 0x38;
+                    const uintptr_t body = *reinterpret_cast<const uintptr_t *>(rec + 0x18);
+                    const uintptr_t ent  = ents ? ents[i] : 0;
+                    uint32_t mask        = 0;
+                    if (body) {
+                        using Mask_t = void(__fastcall *)(uintptr_t, uint32_t *);
+                        reinterpret_cast<Mask_t>((*reinterpret_cast<void ***>(body))[0x40 / sizeof(void *)])(body, &mask);
+                    }
+                    Core::Trace("pvp:   hit %d: entity %p (kind %d), body vt +%llx, mask %08x", i, reinterpret_cast<void *>(ent), ent ? *reinterpret_cast<const int *>(ent + 0x514) : -1,
+                        body ? static_cast<unsigned long long>(*reinterpret_cast<const uintptr_t *>(body) - gBase) : 0ULL, mask);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                Core::Trace("pvp: our arrow cast: reading results CRASHED (caught)");
+            }
+        }
+
+        uintptr_t __fastcall Filter(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
+            const uintptr_t result = Filter_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+            const uintptr_t instigator = a2 ? AgentOfHandle(a2 + 0x20) : 0;
+            if (instigator && instigator == gLocalAgent.load() && gFilterTraces.fetch_add(1) < 6) {
+                TraceCast(a5, a7);
+                TraceBodies("us", instigator);
+                std::vector<uintptr_t> characters;
+                {
+                    std::lock_guard lock(gAgentsMutex);
+                    characters = gCharacterAgents;
+                }
+                for (const auto agent : characters) {
+                    TraceBodies("character", agent);
+                }
+            }
+            return result;
+        }
+
         uintptr_t gRelationCallSite = 0;
 
         int *__fastcall FactionRelation(int *out, uintptr_t a, uintptr_t b) {
@@ -250,14 +327,15 @@ namespace AvatarMP::Game {
         // stored at event+0x64: scaled while HitDamage runs for our shot on another player's character.
         constexpr float kShotScale = 0.3f;
         thread_local bool tScaleShot = false;
-        using Amount_t      = float(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, float);
-        using AmountB_t     = float(__fastcall *)(uintptr_t, uintptr_t, uintptr_t);
+        // (Stack arguments passed through: without them the amount came out 0.)
+        using Amount_t      = float(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, float, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        using AmountB_t     = float(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
         Amount_t Amount_original   = nullptr;
         AmountB_t AmountB_original = nullptr;
         std::atomic<int> gAmountTraces {0};
 
-        float __fastcall Amount(uintptr_t a, uintptr_t b, uintptr_t c, float d) {
-            float value = Amount_original(a, b, c, d);
+        float __fastcall Amount(uintptr_t a, uintptr_t b, uintptr_t c, float d, uintptr_t e, uintptr_t f, uintptr_t g, uintptr_t h) {
+            float value = Amount_original(a, b, c, d, e, f, g, h);
             if (tScaleShot) {
                 if (gAmountTraces.fetch_add(1) < 10) {
                     Core::Trace("pvp: shot damage %.1f scaled to %.1f", value, value * kShotScale);
@@ -267,8 +345,8 @@ namespace AvatarMP::Game {
             return value;
         }
 
-        float __fastcall AmountB(uintptr_t a, uintptr_t b, uintptr_t c) {
-            float value = AmountB_original(a, b, c);
+        float __fastcall AmountB(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f, uintptr_t g, uintptr_t h) {
+            float value = AmountB_original(a, b, c, d, e, f, g, h);
             if (tScaleShot) {
                 if (gAmountTraces.fetch_add(1) < 10) {
                     Core::Trace("pvp: shot damage (b) %.1f scaled to %.1f", value, value * kShotScale);
@@ -514,7 +592,10 @@ namespace AvatarMP::Game {
             const bool diagOk = setHit == gBase + 0x291B4F0 && onHit == gBase + 0xB95150
                                 && MH_CreateHook(reinterpret_cast<void *>(setHit), reinterpret_cast<LPVOID>(&SetHit), reinterpret_cast<void **>(&SetHit_original)) == MH_OK
                                 && MH_CreateHook(reinterpret_cast<void *>(onHit), reinterpret_cast<LPVOID>(&OnHit), reinterpret_cast<void **>(&OnHit_original)) == MH_OK;
-            Core::Trace("pvp: projectile hit diagnostics %s", diagOk ? "hooked" : "NOT hooked");
+            const auto filter  = FindPattern("48 8B C4 4C 89 40 18 48 89 48 08 55 57 48 8D A8 C8 FC FF FF");
+            const bool filterOk = filter == gBase + 0x28BE480
+                                  && MH_CreateHook(reinterpret_cast<void *>(filter), reinterpret_cast<LPVOID>(&Filter), reinterpret_cast<void **>(&Filter_original)) == MH_OK;
+            Core::Trace("pvp: projectile hit diagnostics %s, cast %s", diagOk ? "hooked" : "NOT hooked", filterOk ? "hooked" : "NOT hooked");
             const auto impact   = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 28");
             const bool clientOk = cFriendly == gBase + 0x1DABA10 && cHostile == gBase + 0x1DABA90 && impact == gBase + 0x4006860
                                   && MH_CreateHook(reinterpret_cast<void *>(impact), reinterpret_cast<LPVOID>(&ImpactFx), reinterpret_cast<void **>(&ImpactFx_original)) == MH_OK
