@@ -786,7 +786,7 @@ namespace AvatarMP::Game {
                         weapon = it->second;
                     }
                 }
-                if (gRemoteWeapons.load()) {
+                if (gToggleWeapons.load()) {
                     ShowWeapon(agent, playerId, weapon);
                 }
                 PlayShots(agent, playerId);
@@ -1117,7 +1117,7 @@ namespace AvatarMP::Game {
                         wanted = found->second;
                     }
                 }
-                if (wanted.known && !(wanted == it->look) && gRemoteLooks.load()) {
+                if (wanted.known && !(wanted == it->look) && gToggleLooks.load()) {
                     it->look   = wanted;
                     it->lookAt = now;
                     Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",

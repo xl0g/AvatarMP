@@ -630,17 +630,17 @@ namespace AvatarMP::Core {
         // NPCs (the "Remote NPC" config).
         ImGui::Checkbox("Players as player characters", &_nativePlayers);
         // Test switches: what remote characters get.
-        bool weapons = Game::gRemoteWeapons.load(), riding = Game::gRemoteRiding.load(), looks = Game::gRemoteLooks.load();
+        bool weapons = Game::gToggleWeapons.load(), riding = Game::gToggleRiding.load(), looks = Game::gToggleLooks.load();
         if (ImGui::Checkbox("Their weapons", &weapons)) {
-            Game::gRemoteWeapons = weapons;
+            Game::gToggleWeapons = weapons;
         }
         ImGui::SameLine();
         if (ImGui::Checkbox("Their riding", &riding)) {
-            Game::gRemoteRiding = riding;
+            Game::gToggleRiding = riding;
         }
         ImGui::SameLine();
         if (ImGui::Checkbox("Their looks", &looks)) {
-            Game::gRemoteLooks = looks;
+            Game::gToggleLooks = looks;
         }
         // Our mount, spawned beside us and mounted at once.
         if (ImGui::Button("Ikran")) {
