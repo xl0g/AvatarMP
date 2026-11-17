@@ -290,6 +290,32 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The game's own scaling of damage between two players (0x1408FEB30, docs/re/pvp_projectiles.md
+        // row g): on the damage pool *(world+0x358), +0xA0 on, +0xA4..+0xB0 the factors for damage
+        // types 1, 3, 4, 5. Off in the game (players never fight): a shotgun blast killed at once.
+        constexpr float kPvpDamageScale = 0.3f;
+
+        bool ScalePvpDamage(uintptr_t agent) {
+            __try {
+                using World_t       = uintptr_t(__fastcall *)(uintptr_t);
+                const auto vtable   = *reinterpret_cast<const uintptr_t *>(agent);
+                const auto getWorld = *reinterpret_cast<const World_t *>(vtable + 0x108);
+                const uintptr_t world = getWorld(agent);
+                const uintptr_t pool  = world ? *reinterpret_cast<const uintptr_t *>(world + 0x358) : 0;
+                if (!pool) {
+                    return false;
+                }
+                *reinterpret_cast<uint8_t *>(pool + 0xA0) = 1;
+                for (uintptr_t at = 0xA4; at <= 0xB0; at += 4) {
+                    *reinterpret_cast<float *>(pool + at) = kPvpDamageScale;
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // agent+0x4D9: the game's "allow friendly damage" (players are friends to each other).
         bool AllowFriendlyDamage(uintptr_t agent) {
             __try {
@@ -354,6 +380,12 @@ namespace AvatarMP::Game {
             return;
         }
         AllowFriendlyDamage(localAgent);
+        if (gLocalAgent.load() != localAgent) {
+            Core::Trace("pvp: damage between players scaled by %.2f: %s", kPvpDamageScale, ScalePvpDamage(localAgent) ? "yes" : "FAILED");
+        }
+        else {
+            ScalePvpDamage(localAgent);
+        }
         gLocalAgent = localAgent;
         {
             std::lock_guard lock(gAgentsMutex);
