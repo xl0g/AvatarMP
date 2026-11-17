@@ -7,6 +7,8 @@ namespace AvatarMP::Game {
     inline std::atomic_bool gToggleWeapons {true};
     inline std::atomic_bool gToggleRiding {true};
     inline std::atomic_bool gToggleLooks {true};    // body (gender, face) and outfit pieces
-    inline std::atomic_bool gToggleFeatures {true}; // hair, tattoos... (items)
-    inline std::atomic_bool gToggleGear {true};     // gear pieces (items)
+    // Off by default: dressing a remote replica from outside (visual overrides re-done while the
+    // game re-dresses it) crashed the game (2026-11-17).
+    inline std::atomic_bool gToggleFeatures {false}; // hair, tattoos... (items)
+    inline std::atomic_bool gToggleGear {false};     // gear pieces (items)
 } // namespace AvatarMP::Game
