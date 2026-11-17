@@ -111,8 +111,9 @@ namespace AvatarMP::Game {
                 instigator = AgentOfHandle(projectile + 0x20);
             }
             const bool pvp = instigator && hit && IsPvpPair(instigator, hit);
-            if (pvp && gProjectileTraces.fetch_add(1) < 20) {
-                Core::Trace("pvp: projectile of %p hit %p: damage allowed", reinterpret_cast<void *>(instigator), reinterpret_cast<void *>(hit));
+            if (gProjectileTraces.fetch_add(1) < 40) {
+                Core::Trace("pvp: projectile %p of %p hit %p (we are %p): %s", reinterpret_cast<void *>(projectile), reinterpret_cast<void *>(instigator), reinterpret_cast<void *>(hit),
+                    reinterpret_cast<void *>(gLocalAgent.load()), pvp ? "player hit, damage allowed" : "not between players");
             }
             if (pvp && instigator == gLocalAgent.load()) {
                 gLastOwnHit = GetTickCount64();
