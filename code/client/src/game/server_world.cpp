@@ -1184,8 +1184,20 @@ namespace AvatarMP::Game {
         }
         HookSetVisible();
         if (!visible) {
-            if (gHiddenAgent.exchange(clientAgent) == clientAgent) {
-                return true;
+            gHiddenAgent = clientAgent;
+            // Every frame: the flag can also be written outside the setter.
+            __try {
+                if (*reinterpret_cast<const uint8_t *>(clientAgent + 0xCEC) == 0 && *reinterpret_cast<const uint8_t *>(clientAgent + 0xCEB) == 0) {
+                    return true;
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+            static int traces = 0;
+            if (traces++ < 10) {
+                Core::Trace("human: our Na'vi %p shown again (flags %u %u): hidden", reinterpret_cast<void *>(clientAgent), *reinterpret_cast<const uint8_t *>(clientAgent + 0xCEB),
+                    *reinterpret_cast<const uint8_t *>(clientAgent + 0xCEC));
             }
         }
         else if (gHiddenAgent.load() == clientAgent) {

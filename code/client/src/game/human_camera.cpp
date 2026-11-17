@@ -19,9 +19,9 @@ namespace AvatarMP::Game {
         // Third-person camera (vtable 0x1463EB548): +0x170 distance, +0x174 anchor offset (x shoulder,
         // y height, z forward), +0x180 collision safe point, +0x346 "refresh from preset".
         constexpr uintptr_t kVtableRva = 0x63EB548;
-        constexpr float kHeight        = 0.60f;
-        constexpr float kDistance      = 0.70f;
-        constexpr float kShoulder      = 0.75f;
+        constexpr float kHeight        = 0.65f;
+        constexpr float kDistance      = 1.00f; // (0.7 was much too close)
+        constexpr float kShoulder      = 0.85f;
 
         struct Fields {
             float distance;
