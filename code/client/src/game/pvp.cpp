@@ -294,7 +294,18 @@ namespace AvatarMP::Game {
 
         std::atomic<int> gImpactTraces {0};
 
+        // Also inside the client projectile sweeps (0x143E1AD30, 0x14295FAE0): our arrows are
+        // simulated on our client, which skipped a friendly replica (the arrow went through).
+        thread_local bool tInSweep = false;
+        std::atomic<int> gSweepTraces {0};
+
         bool __fastcall ClientFriendly(uintptr_t self, uintptr_t other) {
+            if (tInSweep && IsClientPvpPair(self, other)) {
+                if (gSweepTraces.fetch_add(1) < 10) {
+                    Core::Trace("pvp: our projectile meets another player's character on the client: an enemy");
+                }
+                return false;
+            }
             if (tInImpactFx && IsClientPvpPair(self, other)) {
                 if (gImpactTraces.fetch_add(1) < 10) {
                     Core::Trace("pvp: shot impact on another player's character: shown as an enemy's");
@@ -306,6 +317,29 @@ namespace AvatarMP::Game {
 
         bool __fastcall ClientHostile(uintptr_t self, uintptr_t other) {
             return tInImpactFx && IsClientPvpPair(self, other) ? true : ClientHostile_original(self, other);
+        }
+
+        Pass12_t Sweep_original    = nullptr;
+        Pass12_t PreSweep_original = nullptr;
+
+        uintptr_t __fastcall Sweep(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
+            const bool outer = !tInSweep;
+            tInSweep         = true;
+            const uintptr_t result = Sweep_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+            if (outer) {
+                tInSweep = false;
+            }
+            return result;
+        }
+
+        uintptr_t __fastcall PreSweep(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
+            const bool outer = !tInSweep;
+            tInSweep         = true;
+            const uintptr_t result = PreSweep_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+            if (outer) {
+                tInSweep = false;
+            }
+            return result;
         }
 
         // Client ShotImpactFx 0x144006860 (stack arguments passed through).
@@ -599,6 +633,14 @@ namespace AvatarMP::Game {
             const bool filterOk = filter == gBase + 0x28BE480
                                   && MH_CreateHook(reinterpret_cast<void *>(filter), reinterpret_cast<LPVOID>(&Filter), reinterpret_cast<void **>(&Filter_original)) == MH_OK;
             Core::Trace("pvp: projectile hit diagnostics %s, cast %s", diagOk ? "hooked" : "NOT hooked", filterOk ? "hooked" : "NOT hooked");
+            {
+                const auto sweep    = FindPattern("4C 8B DC 55 41 55 41 56 41 57 49 8D AB 48");
+                const bool sweepOk  = sweep == gBase + 0x3E1AD30
+                                     && MH_CreateHook(reinterpret_cast<void *>(sweep), reinterpret_cast<LPVOID>(&Sweep), reinterpret_cast<void **>(&Sweep_original)) == MH_OK;
+                const bool pre2Ok   = std::memcmp(reinterpret_cast<const void *>(gBase + 0x295FAE0), "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x48\x89\x7C\x24\x18\x41\x56", 17) == 0
+                                     && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x295FAE0), reinterpret_cast<LPVOID>(&PreSweep), reinterpret_cast<void **>(&PreSweep_original)) == MH_OK;
+                Core::Trace("pvp: client projectile sweeps: %s, %s", sweepOk ? "hooked" : "NOT hooked", pre2Ok ? "hooked" : "NOT hooked");
+            }
             const auto impact   = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 28");
             const bool clientOk = cFriendly == gBase + 0x1DABA10 && cHostile == gBase + 0x1DABA90 && impact == gBase + 0x4006860
                                   && MH_CreateHook(reinterpret_cast<void *>(impact), reinterpret_cast<LPVOID>(&ImpactFx), reinterpret_cast<void **>(&ImpactFx_original)) == MH_OK
