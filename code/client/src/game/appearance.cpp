@@ -655,8 +655,20 @@ namespace AvatarMP::Game {
                 if (slot >= 0x20) {
                     return -1;
                 }
-                if (*reinterpret_cast<const uintptr_t *>(dresser + slot * 0x28 + 0xC0 + 0x10) == type) {
+                // Worn already: the replica's (client-only) inventory has it in that slot.
+                const uintptr_t inv    = *reinterpret_cast<const uintptr_t *>(replica + 0x210);
+                const uintptr_t handle = inv ? *reinterpret_cast<const uintptr_t *>(inv + 0xA8 + slot * 8) : 0;
+                if (handle && *reinterpret_cast<const uintptr_t *>(handle + 0x28) == item) {
                     return 1;
+                }
+                // Equipped in the replica's own client inventory, as the game does when a remote
+                // player equips something: it dresses it itself and keeps it (a bare dress was
+                // undone at once). No server inventory is involved.
+                if (inv) {
+                    using Equip_t    = void(__fastcall *)(uintptr_t, uintptr_t, uint8_t);
+                    const auto equip = reinterpret_cast<Equip_t>((*reinterpret_cast<void ***>(inv))[0x58 / sizeof(void *)]);
+                    equip(inv, item, 1);
+                    return 0;
                 }
                 gClearSlot(dresser, &slot);
                 gDress(dresser, item, 0);
