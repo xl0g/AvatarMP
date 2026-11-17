@@ -1126,6 +1126,41 @@ namespace AvatarMP::Game {
                         wear       = true;
                     }
                 }
+                // Starting loadout, once per world: weapons and every ammo (the server will decide it
+                // later, like the look).
+                {
+                    static uintptr_t givenTo = 0, seen = 0;
+                    static ULONGLONG seenAt  = 0;
+                    if (agent != seen) {
+                        seen   = agent;
+                        seenAt = GetTickCount64();
+                    }
+                    if (agent != givenTo && GetTickCount64() - seenAt > 5000) {
+                        const auto armory = GetArmory();
+                        if (!armory.empty()) {
+                            static const char *kLoadout[] = {"item_max_weapon_assaultrifle_001_a", "item_max_weapon_shotgun_001_a", "item_max_weapon_longbow_001_a", "item_max_weapon_heavybow_001_a",
+                                "item_max_weapon_shortbow_001_a"};
+                            std::vector<std::pair<std::string, int>> starter;
+                            for (const auto *name : kLoadout) {
+                                for (const auto &item : armory) {
+                                    if (item.name == name) {
+                                        starter.emplace_back(std::string(reinterpret_cast<const char *>(item.guid), 16), 1);
+                                        break;
+                                    }
+                                }
+                            }
+                            for (const auto &item : armory) {
+                                if (item.kind == 3) {
+                                    starter.emplace_back(std::string(reinterpret_cast<const char *>(item.guid), 16), -1);
+                                }
+                            }
+                            givenTo = agent;
+                            Core::Trace("native: starting loadout: %zu entries", starter.size());
+                            std::lock_guard lock(gLookMutex);
+                            gToGive.insert(gToGive.end(), starter.begin(), starter.end());
+                        }
+                    }
+                }
                 std::vector<std::pair<std::string, int>> give;
                 {
                     std::lock_guard lock(gLookMutex);
