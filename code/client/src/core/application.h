@@ -72,6 +72,7 @@ namespace AvatarMP::Core {
         struct Nametag {
             std::string name;
             glm::vec3 position;
+            float healthPercent = -1.0f; // none when negative
         };
         std::vector<Nametag> _nametags;
         void DrawNametags();

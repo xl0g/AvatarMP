@@ -21,6 +21,7 @@ namespace AvatarMP::Game {
 
         std::mutex gMutex;
         float gLocalHealth = -1.0f;
+        float gLocalMax    = 0.0f;
         float gTaken       = 0.0f;
         std::vector<std::pair<uint64_t, float>> gDealt;
         // Per character: the health we last set it to (what its player reported).
@@ -33,6 +34,20 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 *health = static_cast<float>(*reinterpret_cast<const int *>(hc + 0x78)) + *reinterpret_cast<const float *>(hc + 0x130);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool ReadMaxHealth(uintptr_t agent, float *health) {
+            __try {
+                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                if (!hc) {
+                    return false;
+                }
+                *health = static_cast<float>(*reinterpret_cast<const int *>(hc + 0x7C));
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -91,12 +106,14 @@ namespace AvatarMP::Game {
             return;
         }
         AllowFriendlyDamage(localAgent);
-        float mine = -1.0f;
+        float mine = -1.0f, max = 0.0f;
         ReadHealth(localAgent, &mine);
+        ReadMaxHealth(localAgent, &max);
         float taken = 0.0f;
         {
             std::lock_guard lock(gMutex);
             gLocalHealth = mine;
+            gLocalMax    = max;
             taken        = gTaken;
             gTaken       = 0.0f;
         }
@@ -142,6 +159,11 @@ namespace AvatarMP::Game {
             }
             gMirrored[character.agent] = character.health;
         }
+    }
+
+    float GetLocalMaxHealth() {
+        std::lock_guard lock(gMutex);
+        return gLocalMax;
     }
 
     float GetLocalHealth() {

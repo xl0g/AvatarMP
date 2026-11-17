@@ -14,6 +14,9 @@
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
 #include "game/pvp.h"
+
+#include <external/imgui/widgets/nametag.h>
+#include <networking/replication/nametag_state.h>
 #include "game/weapons.h"
 #include "game/mounts.h"
 #include "game/toggles.h"
@@ -504,6 +507,9 @@ namespace AvatarMP::Core {
                     if (const float health = Game::GetLocalHealth(); std::abs(health - player->health) > 0.5f) {
                         player->health = health;
                     }
+                    if (const float max = Game::GetLocalMaxHealth(); max != player->maxHealth) {
+                        player->maxHealth = max;
+                    }
                     // The look the server keeps for us (from last time, or set by it): worn once.
                     if (player->look.known && !(player->look == _wornLook)) {
                         _wornLook = player->look;
@@ -548,7 +554,7 @@ namespace AvatarMP::Core {
             weapons.emplace_back(pose.playerId, player->weapon);
             mounts.emplace_back(pose.playerId, player->mount);
             healths.emplace_back(pose.playerId, player->health);
-            _nametags.push_back({player->nickname, shown.position});
+            _nametags.push_back({player->nickname, shown.position, player->health >= 0.0f && player->maxHealth > 0.0f ? 100.0f * player->health / player->maxHealth : -1.0f});
             std::string sync = "no character";
             Game::PuppetStats stats;
             if (Game::GetPuppetStats(player->GetNetworkID(), stats)) {
@@ -618,12 +624,8 @@ namespace AvatarMP::Core {
             if (!Game::WorldToScreen(above, screen.x, screen.y, x, y, depth) || depth > 80.0f) {
                 continue;
             }
-            const float scale  = std::clamp(12.0f / depth, 0.7f, 1.4f);
-            const float size   = ImGui::GetFontSize() * scale;
-            const ImVec2 extent = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, tag.name.c_str());
-            const ImVec2 at {x - extent.x * 0.5f, y - extent.y};
-            draw->AddText(ImGui::GetFont(), size, ImVec2(at.x + 1.0f, at.y + 1.0f), IM_COL32(0, 0, 0, 200), tag.name.c_str());
-            draw->AddText(ImGui::GetFont(), size, at, IM_COL32(255, 255, 255, 255), tag.name.c_str());
+            // The Framework's nametag: name, and a health bar when the player's health is known.
+            Framework::External::ImGUI::Widgets::DrawNameTagAt(draw, ImVec2(x, y), depth, tag.name.c_str(), Framework::Networking::Replication::NametagState::kAllComponents, IM_COL32(255, 255, 255, 255), tag.healthPercent);
         }
     }
 

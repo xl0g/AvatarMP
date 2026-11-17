@@ -254,7 +254,8 @@ namespace AvatarMP {
             _botHealth = anchor->health > 0.0f ? anchor->health : 100.0f;
             _botDiedAt = 0.0;
         }
-        bot->health = _botHealth;
+        bot->health    = _botHealth;
+        bot->maxHealth = anchor->maxHealth;
         bot->weapon    = anchor->weapon;
         if (_botLook >= 0 && _botLook <= 1) {
             bot->look.known  = 1;

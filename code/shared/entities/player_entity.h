@@ -85,7 +85,8 @@ namespace AvatarMP::Shared::Entities {
         PlayerLook look;
         PlayerWeapon weapon;
         PlayerMount mount;
-        float health = -1.0f; // as the owner's game has it; negative until known
+        float health    = -1.0f; // as the owner's game has it; negative until known
+        float maxHealth = 0.0f;
 
         void SerializeFields(Replication::FieldSerializer &fields) override {
             fields.Field(crouched);
@@ -97,6 +98,7 @@ namespace AvatarMP::Shared::Entities {
             fields.Field(weapon);
             fields.Field(mount);
             fields.Field(health);
+            fields.Field(maxHealth);
         }
 
         void SerializeForcedState(Replication::FieldSerializer &fields) override {

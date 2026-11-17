@@ -704,6 +704,18 @@ namespace AvatarMP::Game {
         SetVisual_t gSetVisual   = nullptr;
         bool gVisualResolved     = false;
 
+        const char *SsoText(uintptr_t sso) {
+            return *reinterpret_cast<const uint8_t *>(sso + 0xF) ? *reinterpret_cast<const char *const *>(sso) : reinterpret_cast<const char *>(sso);
+        }
+
+        // The worn item already drawn with that graph (compared by text: a copied string has its
+        // own buffer, so comparing its bytes always differed and the slot was redone 4 times a
+        // second, which crashed the game after a few changes).
+        bool SameText(uintptr_t a, uintptr_t b) {
+            const char *x = SsoText(a), *y = SsoText(b);
+            return x && y && std::strcmp(x, y) == 0;
+        }
+
         bool EmptySso(uintptr_t sso) {
             const uint8_t flag = *reinterpret_cast<const uint8_t *>(sso + 0xF);
             return flag ? !*reinterpret_cast<const char *const *>(sso) || !**reinterpret_cast<const char *const *>(sso) : !*reinterpret_cast<const char *>(sso);
@@ -737,7 +749,7 @@ namespace AvatarMP::Game {
                     if (EmptySso(female)) {
                         female = male;
                     }
-                    if (!EmptySso(worn + 0x190) && std::memcmp(reinterpret_cast<const void *>(worn + 0x190), reinterpret_cast<const void *>(male), 16) == 0) {
+                    if (!EmptySso(worn + 0x190) && SameText(worn + 0x190, male)) {
                         return 1;
                     }
                     const uintptr_t dresser = *reinterpret_cast<const uintptr_t *>(replica + 0xA88);
@@ -769,7 +781,7 @@ namespace AvatarMP::Game {
                 if (EmptySso(female)) {
                     female = male;
                 }
-                if (!EmptySso(worn + 0x190) && std::memcmp(reinterpret_cast<const void *>(worn + 0x190), reinterpret_cast<const void *>(male), 16) == 0) {
+                if (!EmptySso(worn + 0x190) && SameText(worn + 0x190, male)) {
                     return 1;
                 }
                 const uintptr_t dresser = *reinterpret_cast<const uintptr_t *>(replica + 0xA88);
