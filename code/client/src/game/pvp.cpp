@@ -157,13 +157,30 @@ namespace AvatarMP::Game {
 
         Relation_t ClientFriendly_original = nullptr;
         Relation_t ClientHostile_original  = nullptr;
+        // Only inside the shot impact effects (blood, impacts): an arrow of ours meeting a replica
+        // as an enemy on the client crashed the game (0x1415A1B85, 2026-11-17).
+        thread_local bool tInImpactFx = false;
 
         bool __fastcall ClientFriendly(uintptr_t self, uintptr_t other) {
-            return IsClientPvpPair(self, other) ? false : ClientFriendly_original(self, other);
+            return tInImpactFx && IsClientPvpPair(self, other) ? false : ClientFriendly_original(self, other);
         }
 
         bool __fastcall ClientHostile(uintptr_t self, uintptr_t other) {
-            return IsClientPvpPair(self, other) ? true : ClientHostile_original(self, other);
+            return tInImpactFx && IsClientPvpPair(self, other) ? true : ClientHostile_original(self, other);
+        }
+
+        // Client ShotImpactFx 0x144006860 (stack arguments passed through).
+        using ImpactFx_t           = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        ImpactFx_t ImpactFx_original = nullptr;
+
+        uintptr_t __fastcall ImpactFx(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
+            const bool outer = !tInImpactFx;
+            tInImpactFx      = true;
+            const uintptr_t result = ImpactFx_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+            if (outer) {
+                tInImpactFx = false;
+            }
+            return result;
         }
 
         // Hitscan hit -> damage event (0x1409A5E60): traced, to see hits on our characters of others.
@@ -292,7 +309,9 @@ namespace AvatarMP::Game {
             const bool projectileOk = projectile == gBase + 0xA94330 && relation == gBase + 0x1D2D670 && gRelationCallSite
                                       && MH_CreateHook(reinterpret_cast<void *>(projectile), reinterpret_cast<LPVOID>(&ProjectileDamage), reinterpret_cast<void **>(&ProjectileDamage_original)) == MH_OK
                                       && MH_CreateHook(reinterpret_cast<void *>(relation), reinterpret_cast<LPVOID>(&FactionRelation), reinterpret_cast<void **>(&FactionRelation_original)) == MH_OK;
-            const bool clientOk = cFriendly == gBase + 0x1DABA10 && cHostile == gBase + 0x1DABA90
+            const auto impact   = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 28");
+            const bool clientOk = cFriendly == gBase + 0x1DABA10 && cHostile == gBase + 0x1DABA90 && impact == gBase + 0x4006860
+                                  && MH_CreateHook(reinterpret_cast<void *>(impact), reinterpret_cast<LPVOID>(&ImpactFx), reinterpret_cast<void **>(&ImpactFx_original)) == MH_OK
                                   && MH_CreateHook(reinterpret_cast<void *>(cFriendly), reinterpret_cast<LPVOID>(&ClientFriendly), reinterpret_cast<void **>(&ClientFriendly_original)) == MH_OK
                                   && MH_CreateHook(reinterpret_cast<void *>(cHostile), reinterpret_cast<LPVOID>(&ClientHostile), reinterpret_cast<void **>(&ClientHostile_original)) == MH_OK;
             Core::Trace("pvp: projectile damage %p, relation %p, call site %p: %s; client relations %p %p: %s", reinterpret_cast<void *>(projectile), reinterpret_cast<void *>(relation),
