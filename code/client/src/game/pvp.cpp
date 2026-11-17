@@ -102,10 +102,9 @@ namespace AvatarMP::Game {
             return IsFriendly_original(self, other);
         }
 
+        // (Not changed: answering "hostile" between players made every hit do 0 damage, 2026-11-17.
+        // Hooked for the trace only.)
         bool __fastcall IsHostile(uintptr_t self, uintptr_t other) {
-            if (IsPvpPair(self, other)) {
-                return true;
-            }
             return IsHostile_original(self, other);
         }
 
