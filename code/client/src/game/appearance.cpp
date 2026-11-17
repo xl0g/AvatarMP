@@ -629,10 +629,14 @@ namespace AvatarMP::Game {
             desc[0xEA] = 1;
         }
 
-        uintptr_t ClientItem(const uint8_t *desc) {
+        // The client item registry of the replica's world: world = agent vfunc +0x108, registry =
+        // 0x1438DC890(world) (docs/re/remote_gear.md; the getter 0x141D76250 takes a component whose
+        // +0x08 is the agent, not nothing).
+        uintptr_t ClientItem(uintptr_t replica, const uint8_t *desc) {
             __try {
-                const uintptr_t root     = reinterpret_cast<GetClientRoot_t>(gBase + 0x1D76250)();
-                const uintptr_t registry = root ? reinterpret_cast<GetRegistry_t>(gBase + 0x38DC890)(root) : 0;
+                using World_t            = uintptr_t(__fastcall *)(uintptr_t);
+                const auto world         = reinterpret_cast<World_t>((*reinterpret_cast<void ***>(replica))[0x108 / sizeof(void *)])(replica);
+                const uintptr_t registry = world ? reinterpret_cast<GetRegistry_t>(gBase + 0x38DC890)(world) : 0;
                 return registry ? gFindOrCreateItem(registry, desc) : 0;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -726,10 +730,10 @@ namespace AvatarMP::Game {
             else {
                 FillItemDesc(desc.data(), look.items[i], instance, nullptr, 0);
             }
-            const uintptr_t item = ClientItem(desc.data());
+            const uintptr_t item = ClientItem(replica, desc.data());
             if (!item) {
                 ++failed;
-                continue;
+                break; // no registry: no use trying the others
             }
             kept.push_back(std::move(desc));
             if (kept.size() > 256) {
