@@ -1,0 +1,7 @@
+# What's new, shown in the testers' launcher (one line each). Edit before scripts/publish_beta.sh.
+PvP: guns and bows damage other players
+Health bars under player names
+Other players see your outfit
+Starting loadout: six weapons and all ammo
+New tabbed F8 menu
+Fixed a freeze when a player respawns

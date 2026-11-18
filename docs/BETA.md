@@ -1,5 +1,7 @@
 # Beta: publishing builds to testers
 
+![launcher](launcher.png)
+
 Testers run `AvatarMPLauncher.exe`. It downloads what changed since their last run from Cloudflare R2,
 puts it in their game folder (found through Ubisoft Connect, or asked once), writes the server to
 connect to, then starts the game through Ubisoft Connect. The AvatarMP server runs on this PC and is
@@ -41,8 +43,16 @@ Only files whose content changed are uploaded (each is stored under its SHA-256)
 build the next time they start the launcher. The first install is about 500 MB (mostly the CEF
 browser the Framework UI uses); later updates are usually just `AvatarMPClient.dll`.
 
-Hand testers `https://pub-xxxx.r2.dev/AvatarMPLauncher.exe`. It keeps a `launcher.ini` beside itself
-(`url=` the update server, `game=` the game folder) that they can edit.
+Before publishing, edit `scripts/beta_notes.txt`: its lines are the launcher's "What's new".
+
+Hand testers `https://pub-xxxx.r2.dev/AvatarMPLauncher.exe` **once**. Each run, the launcher compares
+itself with the published one and replaces itself when it differs (renames itself to `.old`, puts the
+new one in place, restarts; the `.old` is removed on the next start), so a new launcher never has to be
+sent again. It keeps a `launcher.ini` beside itself (`url=` the update server, `game=` the game folder,
+also set with its "Game folder..." link) and writes `launcher.log` (what it did, for support).
+
+Testing without a window: `AvatarMPLauncher.exe --update-only` (exit 0 ready, 3 launcher replaced: run
+again, 1 failed). `--snapshot file.bmp` draws the window with sample content.
 
 ## Notes
 - Testers on Linux (Proton) also need the DLL overrides `scripts/deploy_game.sh --registry` sets

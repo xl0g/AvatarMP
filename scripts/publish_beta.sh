@@ -2,8 +2,9 @@
 # Usage: scripts/publish_beta.sh [--no-build]
 # Builds the client, the proxy and the launcher, then publishes the build for the testers' launcher:
 # each file once under files/<sha256> (only those not already there are uploaded), then
-# manifest.txt, which names them and the server to connect to. The launcher itself goes up as
-# AvatarMPLauncher.exe, the link to hand out.
+# manifest.txt, which names them, the launcher (testers' launchers replace themselves with it), the
+# server to connect to and the notes of scripts/beta_notes.txt (one line each, shown as "What's new").
+# The launcher also goes up as AvatarMPLauncher.exe: the link handed out once, for the first install.
 #
 # AVATARMP_R2_REMOTE      rclone destination, e.g. r2:avatarmp-beta (see docs/BETA.md)
 # AVATARMP_UPDATE_URL     public URL of that bucket, e.g. https://pub-xxxx.r2.dev (baked into the launcher)
@@ -42,6 +43,10 @@ manifest=$stage.manifest
 {
     echo "version $version"
     echo "server $server"
+    echo "launcher $(sha256sum "$bin/AvatarMPLauncher.exe" | cut -d' ' -f1) $(stat -c %s "$bin/AvatarMPLauncher.exe")"
+    if [[ -f "$repo/scripts/beta_notes.txt" ]]; then
+        grep -v '^[[:space:]]*\(#\|$\)' "$repo/scripts/beta_notes.txt" | sed 's/^/note /'
+    fi
     (cd "$stage" && find . -type f -printf '%P\n' | sort) | while read -r path; do
         sum=$(sha256sum "$stage/$path" | cut -d' ' -f1)
         size=$(stat -c %s "$stage/$path")
@@ -52,6 +57,14 @@ manifest=$stage.manifest
 # Content-addressed: a file is uploaded only when its hash is new.
 existing=$(rclone lsf "$remote/files/" 2>/dev/null || true)
 uploaded=0
+# The launcher goes up content-addressed too (testers' launchers fetch files/<its hash>).
+launcherSum=$(sha256sum "$bin/AvatarMPLauncher.exe" | cut -d' ' -f1)
+if ! grep -qx "$launcherSum" <<<"$existing"; then
+    rclone copyto "$bin/AvatarMPLauncher.exe" "$remote/files/$launcherSum" --s3-no-check-bucket
+    existing+=$'\n'"$launcherSum"
+    uploaded=$((uploaded + 1))
+    echo "uploaded AvatarMPLauncher.exe"
+fi
 while read -r kind sum size path; do
     [[ $kind == file ]] || continue
     if ! grep -qx "$sum" <<<"$existing"; then
