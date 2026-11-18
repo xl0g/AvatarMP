@@ -1186,7 +1186,12 @@ namespace AvatarMP::Game {
             // The server's copy follows too (5 times a second), so the game knows where it is (not
             // while it rides: its mount is moved instead).
             // Nor while dead here: moving its body restarted its ragdoll again and again.
-            if (now - it->placedAt >= 200 && !IsDeadHere(pose.playerId) && !IsSeatedCharacter(it->agent)) {
+            // Seated on its mount (native riding): placed, not teleported (a teleport leaves the riding
+            // context), every tick: its riding context does not move it (it stayed where it was made).
+            if (IsSeatedCharacter(it->agent)) {
+                PlaceEntity(it->agent, pose.position, pose.heading);
+            }
+            else if (now - it->placedAt >= 200 && !IsDeadHere(pose.playerId)) {
                 it->placedAt = now;
                 Teleport(it->agent, pose.position, pose.heading);
             }
