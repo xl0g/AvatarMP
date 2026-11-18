@@ -61,9 +61,14 @@ namespace AvatarMP::Shared::Entities {
     struct PlayerMount {
         uint8_t mounted  = 0;
         uint8_t type     = 0;
-        uint8_t reserved[2] {};
+        uint8_t ridingKnown = 0; // riding below is filled
+        uint8_t reserved    = 0;
         float position[3] {};
         float euler[3] {};
+        // The rider's riding state as its game has it (docs/re/mounts_v2.md 3.2): rs+0x80..+0xCF of
+        // its locomotion object (a vector, then the mount's world matrix), copied into the
+        // character's on every other game so the game itself seats it on its mount.
+        float riding[20] {};
 
         bool operator==(const PlayerMount &) const = default;
     };

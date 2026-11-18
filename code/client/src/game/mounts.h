@@ -46,5 +46,8 @@ namespace AvatarMP::Game {
     // is attached to its mount by the game (then it is not placed by hand).
     void SetRiderReplica(uint64_t playerId, uintptr_t replica);
     bool IsRiding(uint64_t playerId);
+    // Game's server thread: whether that character is seated on its mount by the game (then it is
+    // not teleported: its riding context places it).
+    bool IsSeatedCharacter(uintptr_t agent);
     void SummonPending(uintptr_t localAgent);
 } // namespace AvatarMP::Game

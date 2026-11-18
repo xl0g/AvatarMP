@@ -1173,7 +1173,7 @@ namespace AvatarMP::Game {
             // The server's copy follows too (5 times a second), so the game knows where it is (not
             // while it rides: its mount is moved instead).
             // Nor while dead here: moving its body restarted its ragdoll again and again.
-            if (now - it->placedAt >= 200 && !IsDeadHere(pose.playerId)) {
+            if (now - it->placedAt >= 200 && !IsDeadHere(pose.playerId) && !IsSeatedCharacter(it->agent)) {
                 it->placedAt = now;
                 Teleport(it->agent, pose.position, pose.heading);
             }
