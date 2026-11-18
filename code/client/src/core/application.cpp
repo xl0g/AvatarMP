@@ -589,6 +589,9 @@ namespace AvatarMP::Core {
                 // Movement animation only (crouch/jump state requests made the human crouch and aim).
                 Game::SetPuppetAnimation(true);
                 Game::SetPuppetMotionOnly(true);
+                // Walked there by move orders on the game's server (its own walk animation, which
+                // replicates), not placed.
+                Game::SetExactPlacement(false);
                 _humanShown = true;
             }
             else {
@@ -597,6 +600,7 @@ namespace AvatarMP::Core {
                 Game::SetHumanCamera(false);
                 Game::SetPuppetAnimation(_driveAnimation);
                 Game::SetPuppetMotionOnly(false);
+                Game::SetExactPlacement(_exactPlacement);
                 if (_humanShown && hasLocal) {
                     Game::SetAgentVisible(local.entity, true);
                     _humanShown = false;
