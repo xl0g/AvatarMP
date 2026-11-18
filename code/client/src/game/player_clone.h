@@ -46,8 +46,6 @@ namespace AvatarMP::Game {
     void SetServerLoadout(std::vector<std::string> items);
     void GiveToMe(const std::vector<std::pair<std::string, int>> &items);
     // The remote players' mounts (mounts.h), for their characters.
-    // Client main thread, every frame: hair, tattoos and gear dressed on the remote replicas.
-    void DressRemoteReplicas();
     // The remote players' health (PvP: their characters show it).
     void SetNativeHealths(std::vector<std::pair<uint64_t, float>> healths);
     void SetNativeMounts(std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts);

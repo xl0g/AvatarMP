@@ -35,11 +35,7 @@ namespace AvatarMP::Game {
         AddCharacterCopy_t gAddCharacterCopy = nullptr;
         using AccountCopy_t            = void(__fastcall *)(uintptr_t, uintptr_t, char, char);
         AccountCopy_t gAccountCopy     = nullptr;
-        using NewCharacter_t                 = int(__fastcall *)(uintptr_t);
-        using SelectCurrent_t                = void(__fastcall *)(uintptr_t);
         using Field_t                        = uintptr_t(__fastcall *)(uintptr_t, uint16_t);
-        NewCharacter_t gNewCharacter         = nullptr;
-        SelectCurrent_t gSelectCurrent       = nullptr;
         Field_t gField                       = nullptr;
         // Remote characters get a copy of our character of their own (clone_character.md).
         constexpr bool gOwnCharacters        = true;
@@ -119,17 +115,11 @@ namespace AvatarMP::Game {
             {
                 const uintptr_t found = FindPattern("40 55 56 48 83 EC 28 48 8B EA 48 8B F1 E8 ? ?");
                 gAddCharacterCopy     = found == gBase + 0x103B6D0 ? reinterpret_cast<AddCharacterCopy_t>(found) : nullptr;
-                const uintptr_t create = FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57 48 83 EC 20 48 8D 99 D8");
-                const uintptr_t select = FindPattern("48 89 5C 24 18 57 48 83 EC 20 48 8B D9 48 81 C1");
                 const uintptr_t field  = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B 41 08 48 8B D9 0F B7 FA");
-                gNewCharacter  = create == gBase + 0x103B4A0 ? reinterpret_cast<NewCharacter_t>(create) : nullptr;
-                gSelectCurrent = select == gBase + 0x108C5A0 ? reinterpret_cast<SelectCurrent_t>(select) : nullptr;
                 gField         = field == gBase + 0x1075CC0 ? reinterpret_cast<Field_t>(field) : nullptr;
                 const uintptr_t account = FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 20 44 88 44 24 18 57 41 54 41 55 41 56 41 57 48 83 EC 20 0F");
                 gAccountCopy            = account == gBase + 0x10CD370 ? reinterpret_cast<AccountCopy_t>(account) : nullptr;
-                Core::Trace("native: account copy %p", reinterpret_cast<void *>(gAccountCopy));
-                Core::Trace("native: new character %p, select %p, field %p", reinterpret_cast<void *>(gNewCharacter), reinterpret_cast<void *>(gSelectCurrent), reinterpret_cast<void *>(gField));
-                Core::Trace("native: AddCharacterCopy at %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0x103B6D0));
+                Core::Trace("native: character copy %p, account copy %p, field %p", reinterpret_cast<void *>(gAddCharacterCopy), reinterpret_cast<void *>(gAccountCopy), reinterpret_cast<void *>(gField));
             }
             gUsable                = ok;
             return ok;
@@ -419,40 +409,9 @@ namespace AvatarMP::Game {
         // Characters with character data of their own (server thread): items can be made for them.
         std::vector<uintptr_t> gOwnData;
 
-        // A character made from the real player's data would load their saved inventory with the
-        // same item instance ids: both inventories would then share item objects, and changing one
-        // froze the game (docs/re/clone_items.md). The load is skipped while we make a character;
-        // it keeps its template items and default features, all with ids of its own.
-        using LoadSavedInventory_t = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-        LoadSavedInventory_t LoadSavedInventory_original = nullptr;
-        using SetNotifications_t                         = void(__fastcall *)(uintptr_t, uint8_t);
-        SetNotifications_t gSetNotifications             = nullptr;
-        thread_local bool tMakingCharacter               = false;
-        std::atomic<int> gLoadsSkipped {0};
-
-        uintptr_t __fastcall LoadSavedInventory(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
-            if (tMakingCharacter) {
-                ++gLoadsSkipped;
-                return 0;
-            }
-            return LoadSavedInventory_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-        }
-
-        void InstallInventoryGuard() {
-            static bool done = false;
-            if (done) {
-                return;
-            }
-            done             = true;
-            const auto load  = FindPattern("40 53 55 56 57 41 54 41 55 41 56 41 57 48 81 EC 88 00 00 00 4C 8B F1");
-            const auto notif = FindPattern("4C 8D 49 28 88 91 21 02 00 00 4C 8D");
-            gSetNotifications = notif == gBase + 0xC06100 ? reinterpret_cast<SetNotifications_t>(notif) : nullptr;
-            if (load == gBase + 0xB74D10 && MH_CreateHook(reinterpret_cast<void *>(load), reinterpret_cast<LPVOID>(&LoadSavedInventory), reinterpret_cast<void **>(&LoadSavedInventory_original)) == MH_OK) {
-                MH_EnableHook(reinterpret_cast<void *>(load));
-            }
-            Core::Trace("native: saved-inventory load at %p (expected %p) %s, notifications switch %p", reinterpret_cast<void *>(load), reinterpret_cast<void *>(gBase + 0xB74D10),
-                LoadSavedInventory_original ? "guarded" : "NOT guarded", reinterpret_cast<void *>(gSetNotifications));
-        }
+        // Its inventory's notifications (0x140C06100): off, so it never mirrors into character data.
+        using SetNotifications_t             = void(__fastcall *)(uintptr_t, uint8_t);
+        SetNotifications_t gSetNotifications = nullptr;
 
         bool QuietInventory(uintptr_t agent) {
             __try {
@@ -521,26 +480,16 @@ namespace AvatarMP::Game {
                 *broken = true;
                 return 0;
             }
-            // Skipping the saved-inventory load crashed the game 0.3 s after the character was made
-            // (2026-11-16): off until docs/re/clone_items.md has a sound way.
-            constexpr bool kOwnInventory = false;
-            if (kOwnInventory) {
-                InstallInventoryGuard();
-            }
             if (!gSetNotifications) {
                 const auto notif  = FindPattern("4C 8D 49 28 88 91 21 02 00 00 4C 8D");
                 gSetNotifications = notif == gBase + 0xC06100 ? reinterpret_cast<SetNotifications_t>(notif) : nullptr;
             }
-            const int skippedBefore = gLoadsSkipped.load();
-            tMakingCharacter        = kOwnInventory;
             const bool created      = CallClientFn(gFn.createAgent, client);
             uintptr_t agent         = 0;
             ReadPointer(client + kClientAgent, &agent);
             const bool initialised = created && agent && CallClientFn(gFn.initAgent, client);
-            tMakingCharacter       = false;
-            // Its inventory never mirrors into the shared character data.
             const bool quiet = agent && QuietInventory(agent);
-            Core::Trace("native: character %llu: saved inventory load skipped %d time(s), notifications off: %s", static_cast<unsigned long long>(index), gLoadsSkipped.load() - skippedBefore, quiet ? "yes" : "NO");
+            Core::Trace("native: character %llu: inventory notifications off: %s", static_cast<unsigned long long>(index), quiet ? "yes" : "NO");
             if (!initialised) {
                 Core::Trace("native: creating agent %p CRASHED (caught)", reinterpret_cast<void *>(agent));
                 *broken = true;
@@ -929,94 +878,6 @@ namespace AvatarMP::Game {
             }
         }
 
-        // --- Collision (docs/re/remote_collision.md) ---
-        // Replicas have no physics body: only the local player has a character proxy. So the
-        // local player's proxy is pushed out of every remote character, through the game's own
-        // setter PhysChar::SetPosition(pc, pos, keepVertical, syncBody).
-        using PhysSetPosition_t                = void(__fastcall *)(uintptr_t, const float *, bool, bool);
-        PhysSetPosition_t gPhysSetPosition     = nullptr;
-        constexpr uintptr_t kPhysCharVtableRva = 0x60DBB48;
-        constexpr float kBodyRadius            = 0.8f; // both characters together
-        constexpr float kBodyHeight            = 1.8f;
-
-        uintptr_t PhysChar(uintptr_t agent) {
-            __try {
-                const uintptr_t component = *reinterpret_cast<const uintptr_t *>(agent + 0x230);
-                const uintptr_t pc        = component ? *reinterpret_cast<const uintptr_t *>(component + 0xA8) : 0;
-                return pc && *reinterpret_cast<const uintptr_t *>(pc) == gBase + kPhysCharVtableRva ? pc : 0;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return 0;
-            }
-        }
-
-        bool ReadPosition(uintptr_t agent, float *out) {
-            __try {
-                std::memcpy(out, reinterpret_cast<const void *>(agent + 0x94), sizeof(float) * 3);
-                return true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-        }
-
-        bool CallPhysSetPosition(uintptr_t pc, const float *position) {
-            __try {
-                gPhysSetPosition(pc, position, false, true);
-                return true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-        }
-
-        void PushLocalOut(uintptr_t agent) {
-            if (!gPhysSetPosition) {
-                return;
-            }
-            const uintptr_t pc = PhysChar(agent);
-            static bool traced = false;
-            if (!traced) {
-                traced = true;
-                Core::Trace("native: local player's character proxy %p", reinterpret_cast<void *>(pc));
-            }
-            float me[3];
-            if (!pc || !ReadPosition(agent, me)) {
-                return;
-            }
-            std::vector<RemotePlayerPose> poses;
-            {
-                std::lock_guard lock(gMutex);
-                poses = gPoses;
-            }
-            for (const auto &pose : poses) {
-                const float *it = pose.position;
-                float dx = me[0] - it[0], dz = me[2] - it[2];
-                const float d2 = dx * dx + dz * dz;
-                if (d2 >= kBodyRadius * kBodyRadius || std::fabs(me[1] - it[1]) >= kBodyHeight) {
-                    continue;
-                }
-                float d = std::sqrt(d2);
-                if (d < 1e-3f) {
-                    dx = 1.0f;
-                    dz = 0.0f;
-                    d  = 1.0f;
-                }
-                alignas(16) float out[4] {it[0] + dx / d * kBodyRadius, me[1], it[2] + dz / d * kBodyRadius, 0.0f};
-                static std::atomic_bool pushTraced {false};
-                const bool ok = CallPhysSetPosition(pc, out);
-                if (!pushTraced.exchange(true) || !ok) {
-                    Core::Trace("native: pushed out of player %llu: %s", static_cast<unsigned long long>(pose.playerId), ok ? "ok" : "CRASHED (caught)");
-                }
-                if (!ok) {
-                    gPhysSetPosition = nullptr;
-                    return;
-                }
-                me[0] = out[0];
-                me[2] = out[2];
-            }
-        }
-
         uintptr_t __fastcall AnimUpdate(uintptr_t self, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
             uintptr_t agent = 0;
             int kind        = 0;
@@ -1025,13 +886,8 @@ namespace AvatarMP::Game {
                 kind = PlayerKind(self, &agent);
             if (kind == 1 && gAnyPose.load(std::memory_order_relaxed)) {
                 ShowReplica(self, agent);
-                static std::atomic<uintptr_t> tracedReplica {0};
-                if (tracedReplica.exchange(agent) != agent) {
-                    Core::Trace("native: replica %p character proxy %p (none expected)", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(PhysChar(agent)));
-                }
             }
-            // (PushLocalOut: off. The game keeps players apart by itself, and the proxy lookup read
-            // invalid memory every frame.)
+            // (Collision between players: the game keeps them apart by itself.)
             if (kind == 0 && AnyRemoteMount()) {
                 ShowRemoteMount(self, agent);
             }
@@ -1063,9 +919,6 @@ namespace AvatarMP::Game {
             MH_EnableHook(reinterpret_cast<void *>(target));
         }
         Core::Trace("native: anim update at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
-        const auto setPosition = FindPattern("48 89 6C 24 18 56 48 83 EC 50 8B 81 98 01 00 00 41 0F B6 E8");
-        gPhysSetPosition       = setPosition == gBase + 0x34362A0 ? reinterpret_cast<PhysSetPosition_t>(setPosition) : nullptr;
-        Core::Trace("native: PhysChar::SetPosition at %p (expected %p)", reinterpret_cast<void *>(setPosition), reinterpret_cast<void *>(gBase + 0x34362A0));
         return status == MH_OK;
     }
 
@@ -1380,34 +1233,6 @@ namespace AvatarMP::Game {
         gRemoteHealth.clear();
         for (auto &[id, health] : healths) {
             gRemoteHealth[id] = health;
-        }
-    }
-
-    void DressRemoteReplicas() {
-        // Characters with data of their own wear their items on the game's server (ApplyLook), which
-        // replicates them; dressing replicas from outside crashed.
-        if (gOwnCharacters) {
-            return;
-        }
-        static ULONGLONG last = 0;
-        const ULONGLONG now   = GetTickCount64();
-        if (now - last < 250) {
-            return;
-        }
-        last = now;
-        std::vector<std::pair<uint64_t, uintptr_t>> replicas;
-        std::vector<Shared::Entities::PlayerLook> looks;
-        {
-            std::lock_guard lock(gLookMutex);
-            for (const auto &[playerId, replica] : gReplicaOfPlayer) {
-                if (const auto it = gRemoteLooks.find(playerId); it != gRemoteLooks.end()) {
-                    replicas.emplace_back(playerId, replica);
-                    looks.push_back(it->second);
-                }
-            }
-        }
-        for (size_t i = 0; i < replicas.size(); ++i) {
-            DressReplica(replicas[i].second, replicas[i].first, looks[i]);
         }
     }
 

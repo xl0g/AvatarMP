@@ -796,54 +796,6 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
-    void DressReplica(uintptr_t replica, uint64_t playerId, const Look &look) {
-        Resolve();
-        ResolveDress();
-        if (!gVisualResolved) {
-            gVisualResolved = true;
-            const auto found = FindPattern("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B F1 49 8B D9 48 81 C1");
-            gSetVisual       = found == gBase + 0x445B510 ? reinterpret_cast<SetVisual_t>(found) : nullptr;
-            Core::Trace("look: visual override at %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0x445B510));
-        }
-        if (!gSetVisual || !gClearSlot || !gDress || !look.known) {
-            return;
-        }
-        (void)playerId;
-        const auto catalog = GetCatalog();
-        int applied = 0, shown = 0, skipped = 0, failed = 0;
-        for (uint8_t i = 0; i < look.itemCount && i < Look::kMaxItems; ++i) {
-            const CatalogItem *entry = nullptr;
-            for (const auto &item : catalog) {
-                if (std::memcmp(item.guid, look.items[i], 16) == 0) {
-                    entry = &item;
-                    break;
-                }
-            }
-            if (!entry || entry->overrideKey >= 0) {
-                continue;
-            }
-            if ((entry->gearBase && !gToggleGear.load()) || (!entry->gearBase && !gToggleFeatures.load())) {
-                continue;
-            }
-            const int result = OverrideSlot(replica, look.items[i], entry->gearBase);
-            if (result == 0) {
-                ++applied;
-            }
-            else if (result == 1) {
-                ++shown;
-            }
-            else if (result == -1) {
-                ++skipped;
-            }
-            else {
-                ++failed;
-            }
-        }
-        if (applied || failed) {
-            Core::Trace("look: replica %p of player %llu: %d slots drawn with the player's items, %d already, %d not drawable, %d failed", reinterpret_cast<void *>(replica), static_cast<unsigned long long>(playerId), applied, shown, skipped, failed);
-        }
-    }
-
     std::vector<CatalogItem> GetArmory() {
         std::lock_guard lock(gCatalogMutex);
         return gArmory;

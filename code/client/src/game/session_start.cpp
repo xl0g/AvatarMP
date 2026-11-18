@@ -199,7 +199,6 @@ namespace AvatarMP::Game {
             ModuleUpdate_original(self);
             Core::ProfileScope scope(Core::ProfileSlot::ModuleTick);
             PlayArrows(); // other players' arrows, on the main thread
-            DressRemoteReplicas();
             if (gWanted.load(std::memory_order_relaxed)) {
                 Tick();
             }
