@@ -9,4 +9,6 @@ namespace AvatarMP::Game {
     // From the main menu, start the world with the last used character (its progress is never
     // stored: session_guard). Nothing happens if the world is already up.
     void RequestSessionStart();
+    // Whether the game is in its in-game stage (the world, past menus and loading).
+    bool IsInGameStage();
 } // namespace AvatarMP::Game

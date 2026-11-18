@@ -78,6 +78,15 @@ namespace AvatarMP::Core {
         void DrawNametags();
 
         void DrawConnectWindow();
+        // Full-screen AvatarMP loading screen over the game (logos, menu, loading) from the start of a
+        // session until our player stands in the world, as FiveM's.
+        void DrawLoadingScreen();
+        bool _loading                 = false;
+        unsigned long long _loadingAt = 0;  // GetTickCount64 when shown
+        unsigned long long _inWorldAt = 0;  // when our player was first seen in the world
+        unsigned long long _fadeAt    = 0;  // when it started to fade out
+        unsigned long long _errorAt   = 0;
+        std::string _loadingError;
         void Connect();
         // Whether the overlay currently owns the keyboard and mouse.
         bool OverlayHasInput() const;

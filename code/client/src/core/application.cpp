@@ -100,6 +100,8 @@ namespace AvatarMP::Core {
                         }
                         _autoConnect          = true;
                         _connectWindowVisible = false;
+                        _loading              = true;
+                        _loadingAt            = GetTickCount64();
                     }
                 }
                 std::fclose(file);
@@ -675,6 +677,10 @@ namespace AvatarMP::Core {
             else {
                 Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_LEFT_BOTTOM, "player: none");
             }
+            if (_loading) {
+                DrawLoadingScreen();
+                return;
+            }
             DrawNametags();
             GetChatBox().Render();
             if (_lookEditorVisible) {
@@ -684,6 +690,136 @@ namespace AvatarMP::Core {
                 DrawConnectWindow();
             }
         });
+    }
+
+    void Application::DrawLoadingScreen() {
+        const ULONGLONG now = GetTickCount64();
+        const auto phase    = GetConnectionPhase();
+        using Phase         = Framework::Integrations::Client::ConnectionPhase;
+
+        // Our player in the world (spawned somewhere real) for a moment: fade out.
+        Game::LocalPlayerState player;
+        const bool inWorld = phase == Phase::InGame && Game::IsInGameStage() && Game::ReadLocalPlayer(player) && (player.position[0] != 0.0f || player.position[2] != 0.0f);
+        if (inWorld && !_inWorldAt) {
+            _inWorldAt = now;
+        }
+        if (!inWorld && !_fadeAt) {
+            _inWorldAt = 0;
+        }
+        if (_inWorldAt && !_fadeAt && now - _inWorldAt > 2500) {
+            _fadeAt = now;
+        }
+        // A failure is shown for a while, then the menu takes over.
+        if (_errorAt && now - _errorAt > 8000) {
+            _loading              = false;
+            _connectWindowVisible = true;
+            return;
+        }
+        float alpha = 1.0f;
+        if (_fadeAt) {
+            alpha = 1.0f - static_cast<float>(now - _fadeAt) / 1200.0f;
+            if (alpha <= 0.0f) {
+                _loading = false;
+                return;
+            }
+        }
+        const auto colour = [alpha](int r, int g, int b, float a = 1.0f) {
+            return IM_COL32(r, g, b, static_cast<int>(255.0f * a * alpha));
+        };
+
+        ImDrawList *draw   = ImGui::GetForegroundDrawList();
+        const ImVec2 size  = ImGui::GetIO().DisplaySize;
+        const float t      = static_cast<float>(now - _loadingAt) / 1000.0f;
+        const float scale  = size.y / 1080.0f;
+        ImFont *font       = ImGui::GetFont();
+
+        // Night over Pandora: deep blue-green, a violet glow up right, a teal one down left.
+        draw->AddRectFilledMultiColor(ImVec2(0, 0), size, colour(6, 14, 22), colour(14, 10, 32), colour(4, 8, 12), colour(4, 18, 22));
+        for (int i = 0; i < 3; ++i) {
+            const float pulse = 0.5f + 0.5f * std::sin(t * 0.7f + i * 2.1f);
+            draw->AddCircleFilled(ImVec2(size.x * (0.82f - i * 0.33f), size.y * (0.18f + i * 0.36f)), size.y * (0.45f + 0.05f * pulse), colour(i == 1 ? 54 : 110, i == 1 ? 208 : 90, i == 1 ? 240 : 255, 0.035f), 64);
+        }
+        // Drifting spores.
+        for (int i = 0; i < 70; ++i) {
+            const float seed  = static_cast<float>(i) * 12.9898f;
+            const float x0    = std::fmod(std::sin(seed) * 43758.5453f, 1.0f);
+            const float speed = 0.015f + 0.02f * std::fmod(std::abs(std::sin(seed * 1.7f)) * 1000.0f, 1.0f);
+            const float y     = 1.1f - std::fmod(t * speed + std::abs(std::sin(seed * 3.1f)), 1.2f);
+            const float x     = std::abs(x0) + 0.02f * std::sin(t * 0.6f + i);
+            const float glow  = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(t * 2.0f + i));
+            const bool violet = i % 3 == 0;
+            const ImVec2 at(size.x * x, size.y * y);
+            draw->AddCircleFilled(at, 6.0f * scale, colour(violet ? 123 : 54, violet ? 108 : 208, violet ? 255 : 240, 0.08f * glow));
+            draw->AddCircleFilled(at, 2.0f * scale, colour(violet ? 170 : 120, violet ? 160 : 235, 255, 0.85f * glow));
+        }
+
+        // Title, with a soft glow.
+        const char *title     = "AvatarMP";
+        const float titleSize = 120.0f * scale;
+        const ImVec2 titleDim = font->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title);
+        const ImVec2 titleAt((size.x - titleDim.x) * 0.5f, size.y * 0.34f);
+        for (int i = 0; i < 8; ++i) {
+            const float angle = i * 0.785f;
+            draw->AddText(font, titleSize, ImVec2(titleAt.x + std::cos(angle) * 4.0f * scale, titleAt.y + std::sin(angle) * 4.0f * scale), colour(54, 208, 240, 0.08f), title);
+        }
+        draw->AddText(font, titleSize, titleAt, colour(236, 248, 252), title);
+        const char *subtitle     = "AVATAR: FRONTIERS OF PANDORA  \xC2\xB7  MULTIPLAYER";
+        const float subtitleSize = 26.0f * scale;
+        const ImVec2 subtitleDim = font->CalcTextSizeA(subtitleSize, FLT_MAX, 0.0f, subtitle);
+        draw->AddText(font, subtitleSize, ImVec2((size.x - subtitleDim.x) * 0.5f, titleAt.y + titleDim.y + 6.0f * scale), colour(120, 200, 225), subtitle);
+
+        // Where we are.
+        int step = 0;
+        if (phase == Phase::Connecting || phase == Phase::Authenticating || phase == Phase::Downloading || phase == Phase::Starting) {
+            step = 1;
+        }
+        else if (phase == Phase::InGame) {
+            step = inWorld ? 3 : 2;
+        }
+        const char *steps[] = {"Starting the game", "Joining the server", "Loading Pandora", "Entering the world"};
+        const float textSize = 24.0f * scale;
+        const float left     = 90.0f * scale;
+        float y              = size.y - 300.0f * scale;
+        if (!_loadingError.empty()) {
+            draw->AddText(font, 30.0f * scale, ImVec2(left, y), colour(255, 110, 100), "Could not join the server");
+            draw->AddText(font, textSize, ImVec2(left, y + 44.0f * scale), colour(220, 230, 235), _loadingError.c_str());
+            draw->AddText(font, textSize * 0.85f, ImVec2(left, y + 84.0f * scale), colour(130, 160, 170), "The menu opens in a moment (F8).");
+        }
+        else {
+            const std::string joining = fmt::format("{}  \xC2\xB7  {}:{}", _nickname, _host, _port);
+            draw->AddText(font, textSize * 0.85f, ImVec2(left, y - 44.0f * scale), colour(130, 160, 170), joining.c_str());
+            for (int i = 0; i < 4; ++i) {
+                const ImVec2 dot(left + 8.0f * scale, y + 15.0f * scale + i * 40.0f * scale);
+                if (i < step) {
+                    draw->AddCircleFilled(dot, 7.0f * scale, colour(79, 227, 154));
+                }
+                else if (i == step) {
+                    const float pulse = 0.5f + 0.5f * std::sin(t * 5.0f);
+                    draw->AddCircleFilled(dot, (9.0f + 5.0f * pulse) * scale, colour(54, 208, 240, 0.18f));
+                    draw->AddCircleFilled(dot, 7.0f * scale, colour(54, 208, 240));
+                }
+                else {
+                    draw->AddCircle(dot, 6.0f * scale, colour(80, 100, 110), 24, 2.0f * scale);
+                }
+                draw->AddText(font, textSize, ImVec2(left + 30.0f * scale, y + i * 40.0f * scale), i <= step ? colour(230, 242, 246) : colour(100, 120, 130), steps[i]);
+            }
+        }
+
+        // Tips, one every few seconds.
+        static const char *kTips[] = {"F8 opens the AvatarMP menu: appearance, weapons, mounts, players.", "T opens the chat.",
+            "Call a direhorse from the Mounts tab of the F8 menu.", "Shots between players do damage: watch the health bars.", "Nothing you do here is written to your save."};
+        const char *tip     = kTips[static_cast<size_t>(t / 6.0f) % (sizeof(kTips) / sizeof(kTips[0]))];
+        const ImVec2 tipDim = font->CalcTextSizeA(textSize * 0.85f, FLT_MAX, 0.0f, tip);
+        draw->AddText(font, textSize * 0.85f, ImVec2(size.x - tipDim.x - left, size.y - 120.0f * scale), colour(150, 190, 205), tip);
+
+        // A thin bar along the bottom, sweeping while we wait.
+        const float barY = size.y - 6.0f * scale;
+        draw->AddRectFilled(ImVec2(0, barY), ImVec2(size.x, size.y), colour(255, 255, 255, 0.05f));
+        const float sweep = std::fmod(t * 0.45f, 1.4f) - 0.2f;
+        draw->AddRectFilledMultiColor(ImVec2(size.x * sweep, barY), ImVec2(size.x * (sweep + 0.2f), size.y), colour(54, 208, 240, 0.0f), colour(123, 108, 255, 0.9f), colour(123, 108, 255, 0.9f),
+            colour(54, 208, 240, 0.0f));
+        const std::string version = fmt::format("AvatarMP {}", AvatarMP::Version::rel);
+        draw->AddText(font, 16.0f * scale, ImVec2(left, size.y - 40.0f * scale), colour(80, 105, 115), version.c_str());
     }
 
     void Application::DrawNametags() {
@@ -1073,6 +1209,16 @@ namespace AvatarMP::Core {
     }
 
     void Application::Connect() {
+        {
+            Game::LocalPlayerState player;
+            const bool inWorld = Game::ReadLocalPlayer(player) && (player.position[0] != 0.0f || player.position[2] != 0.0f);
+            if (!inWorld) {
+                _loading   = true;
+                _loadingAt = GetTickCount64();
+                _inWorldAt = _fadeAt = _errorAt = 0;
+                _loadingError.clear();
+            }
+        }
         Framework::Integrations::Client::CurrentState state {};
         state.host     = _host;
         state.port     = _port;
@@ -1101,6 +1247,10 @@ namespace AvatarMP::Core {
     void Application::OnConnectionClosed() {
         const auto &reason = GetLastDisconnectionReason();
         _status            = reason.empty() ? "Disconnected." : fmt::format("Disconnected: {}", reason);
+        if (_loading && !_fadeAt) {
+            _loadingError = reason.empty() ? "The server closed the connection." : reason;
+            _errorAt      = GetTickCount64();
+        }
         Framework::Logging::GetLogger("AvatarMP")->info("Disconnected: {}", reason);
     }
 } // namespace AvatarMP::Core
