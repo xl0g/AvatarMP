@@ -1,6 +1,6 @@
 # State of the project
 
-Where AvatarMP stands, what the game puts in the way, and what comes next. Last reviewed 2026-11-13.
+Where AvatarMP stands, what the game puts in the way, and what comes next. Last reviewed 2026-11-18.
 
 ## The game
 
@@ -88,20 +88,44 @@ MafiaHub's CONTRIBUTING.md also requires written permission for a custom launche
 - **Collision** works in game (2026-11-16). Our push-out never ran (the local proxy path from remote_collision.md read null), so the game itself keeps the local player out of the remote character.
 - **Looks.** Each player's gender and 18 face sliders ride `PlayerEntity::look` and are set on their character's server customization component (`SetIsMale`, `SetFacialValue`, with the profile write `0x1410E1410` suppressed so the real save is untouched). Confirmed in game with `/bot look male|female`. Gear, hair and tattoos are not covered yet (docs/re/remote_appearance.md).
 
+### State on 2026-11-18
+
+Working in game (confirmed with the test bot):
+
+- **FiveM-like start.** A full-screen AvatarMP loading screen from launch; the photosensitivity notice and
+  the logo sequence are skipped (docs/re/boot_flow.md); the server (the launcher's pick, else the last
+  one) is joined at once and the world started from the main menu; the screen fades once our player is
+  in the world. A game build other than the one this build targets is reported plainly.
+- **Remote players** as native player characters with all their animations; each gets a copy of our
+  character with an empty inventory (docs/re/clone_character.md), so outfits change without freezes.
+- **PvP.** Guns (damage scaled by the server's `pvp_shot_scale`) and bows (the arrow's path checked
+  against characters, `pvp_arrow_damage`); health bars under names; death and respawn (one respawn in a
+  row is fine, a second one crashes: see below).
+- **Server-decided rules** (`server.json` "mod", sent as `GameRules`): PvP, damages, HUD, starting
+  loadout, time of day (`/time <h>`), ambient NPCs.
+- **Launcher**: a WebView2 server browser (`code/launcher/ui/index.html`) that updates the mod and
+  itself from the published build and starts the game joined to the chosen server
+  (`AvatarMP/connect.txt`). Not yet run on a real Windows PC (Wine has no WebView2).
+- **F8 menu**: tabbed (server, character, weapons, mounts, players, experimental, debug).
+
+Not working yet:
+
+- **Respawn twice**: each respawn makes a new character and parks the dead one; the second one crashes
+  in the game's pool allocator. Research: a native respawn of the same character (docs/re/respawn.md).
+- **Remote riders** are shown idle on their mount (default), or not seated at all ("Native riding" test
+  switch). Research: docs/re/mounts_v3.md.
+- **Our ikran** does not come when called (likely the story unlock, stat 0xDD). Research: mounts_v3.md.
+- **Play as a human**: on hold (a human NPC only animates with server move plans).
+- **Props**: the spawn function is known (docs/re/world_control.md), its owner object is not.
+- **Never tested with two real players**; publishing (R2, playit) is not set up yet.
+
 ## Next steps
 
-1. Analyse `afop.exe` in Ghidra (`tools/re/ghidra_import.sh`) and find the game's main loop and its entity and player classes, from strings and vtables.
-2. Done (2026-11-14): the client loads, draws over the game, connects to the server (F8 window) and chats (T). What it took:
-   - The server makes a `PlayerEntity` the viewer of each connection, as the Framework needs one to finish connecting. It also passes chat lines on to everyone, since the Framework leaves that to the mod.
-   - Window messages come on the game's window thread, while ImGui renders on the presenting (Streamline) thread. Mouse messages are therefore queued for the rendering thread.
-   - Most keys never reach the window as messages, so the keyboard is polled once a frame (`GetAsyncKeyState`) and typed through `ToUnicode`. A key's release always goes to ImGui, or the Enter that sends a line stays held.
-   - The game's DirectInput devices read as idle while the overlay has the input.
-   - The local player read through the chain of [docs/re/player.md](re/player.md) is confirmed in game: position and heading follow the character.
-3. Dump the unpacked executable (`dump.flag`, see [tools/re](../tools/re/README.md)) and import it into Ghidra with `tools/re/ghidra_import.sh`.
-4. Find the local player: its entity, position, rotation and the main update loop to drive the client from, instead of `Present`.
-5. Spawn a second Na'vi in the world: the entity or character spawn path, and a model.
-6. Sync two players: a player entity on the server, transform and animation replication, and remote characters driven like MafiaMP's remote humans.
-7. Expose the game to JavaScript resources: spawn, teleport, events.
+1. Native respawn (no new character per death); then riders seated and the ikran.
+2. Publish the beta (docs/BETA.md) and play with a second real player.
+3. Gameplay rules in server scripts instead of C++ (the Framework's scripting), as FiveM resources.
+4. World: props spawned by the server and owned by the nearest player; weather per area.
+5. Server-side checks of reported damage and movement.
 
 ## Sources
 
