@@ -44,8 +44,22 @@ namespace AvatarMP::Core {
 
     void Trace(const char *format, ...) {
         std::lock_guard lock(gTraceMutex);
+        // In the mod's folder, else (a folder Windows keeps read-only) in %TEMP%.
+        static std::string path;
+        if (path.empty()) {
+            path = gProjectPath + "\\trace.log";
+            FILE *probe = nullptr;
+            if (fopen_s(&probe, path.c_str(), "a") != 0 || !probe) {
+                char temp[MAX_PATH] {};
+                GetTempPathA(MAX_PATH, temp);
+                path = std::string(temp) + "avatarmp_trace.log";
+            }
+            else {
+                fclose(probe);
+            }
+        }
         FILE *file = nullptr;
-        if (fopen_s(&file, (gProjectPath + "\\trace.log").c_str(), "a") != 0 || !file) {
+        if (fopen_s(&file, path.c_str(), "a") != 0 || !file) {
             return;
         }
         SYSTEMTIME now;

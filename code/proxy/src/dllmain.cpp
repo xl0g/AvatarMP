@@ -25,8 +25,21 @@ namespace {
         return folder.substr(0, folder.find_last_of(L"\\/"));
     }
 
+    // Beside this DLL, else (a game folder Windows keeps read-only) in %TEMP%.
+    std::wstring LogPath() {
+        const std::wstring beside = ModuleFolder(gSelf) + L"\\avatarmp_proxy.log";
+        FILE *probe               = nullptr;
+        if (_wfopen_s(&probe, beside.c_str(), L"a") == 0 && probe) {
+            fclose(probe);
+            return beside;
+        }
+        wchar_t temp[MAX_PATH] {};
+        GetTempPathW(MAX_PATH, temp);
+        return std::wstring(temp) + L"avatarmp_proxy.log";
+    }
+
     void Log(const char *format, ...) {
-        static const std::wstring path = ModuleFolder(gSelf) + L"\\avatarmp_proxy.log";
+        static const std::wstring path = LogPath();
         FILE *file                     = nullptr;
         if (_wfopen_s(&file, path.c_str(), L"a") != 0 || !file) {
             return;

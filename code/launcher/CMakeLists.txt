@@ -22,3 +22,5 @@ target_include_directories(AvatarMPLauncher PRIVATE "${AVATARMP_WEBVIEW2_DIR}")
 target_compile_definitions(AvatarMPLauncher PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE AVATARMP_UPDATE_URL="${AVATARMP_UPDATE_URL}")
 target_link_libraries(AvatarMPLauncher PRIVATE "${AVATARMP_WEBVIEW2_DIR}/WebView2LoaderStatic.lib" winhttp bcrypt shell32 advapi32 ole32 user32 gdi32 dwmapi version shlwapi)
 set_target_properties(AvatarMPLauncher PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+# The game folder (Program Files) needs administrator rights to update and to run the mod.
+target_link_options(AvatarMPLauncher PRIVATE "/MANIFESTUAC:level='requireAdministrator'")
