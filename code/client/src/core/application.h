@@ -96,7 +96,7 @@ namespace AvatarMP::Core {
         // walked to our pose every server tick.
         bool _playHuman            = false;
         bool _humanShown           = false;
-        char _humanConfig[96]      = "human_resistance_sniper_masked";
+        char _humanConfig[96]      = "human_resistance_munition_expert_patroller_male1";
         // The appearance editor.
         void DrawLookEditor();
         bool _lookEditorVisible = false;

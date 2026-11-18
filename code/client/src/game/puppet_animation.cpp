@@ -349,7 +349,9 @@ namespace AvatarMP::Game {
             // gradually, so walk and correction do not take turns. Far off, it is put there at once.
             float target[3] {mine->position[0], mine->position[1], mine->position[2]};
             const float ex = target[0] - where[0], ey = target[1] - where[1], ez = target[2] - where[2];
-            if (ex * ex + ey * ey + ez * ez < 2.0f * 2.0f) {
+            // (Our own human puppet: exactly on our pose, which is exact here; easing it in fought the
+            // server's replicated position and stuttered.)
+            if (!gMotionOnly.load(std::memory_order_relaxed) && ex * ex + ey * ey + ez * ez < 2.0f * 2.0f) {
                 constexpr float kCorrection = 0.25f; // of the remaining gap, per update
                 target[0] = where[0] + ex * kCorrection;
                 target[1] = where[1] + ey * kCorrection;
