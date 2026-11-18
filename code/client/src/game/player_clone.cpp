@@ -818,6 +818,19 @@ namespace AvatarMP::Game {
                 // replicas are put on the player's pose here, every frame.
                 PlaceEntity(agent, pose.position, pose.heading);
             }
+            // A new replica settles for 2 s before its weapon, shots and animation are applied: a
+            // character made for a respawn crashed 70 ms after it was given them (2026-11-18).
+            {
+                std::lock_guard lock(gLookMutex);
+                static std::unordered_map<uintptr_t, ULONGLONG> firstSeen;
+                auto &at = firstSeen[agent];
+                if (!at) {
+                    at = GetTickCount64();
+                }
+                if (GetTickCount64() - at < 2000) {
+                    return;
+                }
+            }
             {
                 Shared::Entities::PlayerWeapon weapon;
                 {
