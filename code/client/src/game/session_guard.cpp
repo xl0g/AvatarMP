@@ -106,8 +106,28 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    namespace {
+        // "Is a save in progress" (0x1416B5650, the UI's save indicator; docs/re/boot_flow.md):
+        // never while a session blocks saving, so no autosave notice for stores that never happen.
+        using SaveInProgress_t                 = bool(__fastcall *)(uintptr_t);
+        SaveInProgress_t SaveInProgress_original = nullptr;
+
+        bool __fastcall SaveInProgress(uintptr_t storage) {
+            if (gBlocking.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            return SaveInProgress_original(storage);
+        }
+    } // namespace
+
     bool InitSessionGuard() {
         const auto base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        {
+            const auto busy = FindPattern("48 83 EC 28 83 B9 9C 00 00 00");
+            const bool ok   = busy == base + 0x16B5650 && MH_CreateHook(reinterpret_cast<void *>(busy), reinterpret_cast<LPVOID>(&SaveInProgress), reinterpret_cast<void **>(&SaveInProgress_original)) == MH_OK
+                            && MH_EnableHook(reinterpret_cast<void *>(busy)) == MH_OK;
+            Core::Trace("session: save indicator %p %s", reinterpret_cast<void *>(busy), ok ? "hooked" : "NOT hooked");
+        }
         const auto target = FindPattern("40 56 48 83 EC 30 48 63 01 48 8B F1");
         if (target != base + 0x9E7A50) {
             Core::Trace("session: PersistenceTick found at %p, expected %p: saving NOT guarded", reinterpret_cast<void *>(target), reinterpret_cast<void *>(base + 0x9E7A50));

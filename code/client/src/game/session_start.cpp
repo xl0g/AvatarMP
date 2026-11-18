@@ -144,7 +144,58 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The game's boot screens, skipped as FiveM goes straight in (docs/re/boot_flow.md): the
+        // notice (photosensitivity warning) marked as accepted, flag 0x1 of *(fe+0xC50), as its
+        // "continue" does; the logo sequence (intro object *(game+0xA8)+0x198, state +0x18) ended as
+        // the hold-to-skip input does, or removed before it starts.
+        using TimerStart_t           = void(__fastcall *)(uintptr_t);
+        TimerStart_t gIntroTimerStart = nullptr;
+        bool gBootSkipped             = false;
+
+        void SkipBoot() {
+            __try {
+                const uintptr_t module = *reinterpret_cast<const uintptr_t *>(gClientModuleGlobal);
+                const uintptr_t game   = module ? *reinterpret_cast<const uintptr_t *>(module + 0x128) : 0;
+                if (!game) {
+                    return;
+                }
+                if (const uintptr_t fe = *reinterpret_cast<const uintptr_t *>(game + 0xD0)) {
+                    if (const auto flags = *reinterpret_cast<uint32_t *const *>(fe + 0xC50); flags && !(*flags & 0x1u)) {
+                        *flags |= 0x1u;
+                        Core::Trace("boot: notice screen marked as accepted");
+                    }
+                }
+                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(game + 0xA8);
+                const uintptr_t intro  = holder ? *reinterpret_cast<const uintptr_t *>(holder + 0x198) : 0;
+                if (intro) {
+                    int &state = *reinterpret_cast<int *>(intro + 0x18);
+                    if (state == 0) {
+                        state = 5; // deleted by its owner this frame, as with -nointro
+                        Core::Trace("boot: logo sequence removed before it started");
+                    }
+                    else if (state == 1 && gIntroTimerStart) {
+                        gIntroTimerStart(intro + 0x20);
+                        state = 2;
+                        Core::Trace("boot: logo sequence skipped");
+                    }
+                }
+                // Done once the main menu or the world is reached.
+                const uintptr_t stages = *reinterpret_cast<const uintptr_t *>(game + 0xD8);
+                const uintptr_t stage  = stages ? *reinterpret_cast<const uintptr_t *>(stages) : 0;
+                const uintptr_t vtable = stage ? *reinterpret_cast<const uintptr_t *>(stage) : 0;
+                if (vtable == gBase + kMainMenuStageRva || vtable == gBase + kInGameStageRva || vtable == gBase + kLocalStageRva) {
+                    gBootSkipped = true;
+                    Core::Trace("boot: reached the menu, boot skipping done");
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
         void __fastcall ModuleUpdate(uintptr_t self) {
+            if (!gBootSkipped) {
+                SkipBoot();
+            }
             ModuleUpdate_original(self);
             Core::ProfileScope scope(Core::ProfileSlot::ModuleTick);
             PlayArrows(); // other players' arrows, on the main thread
@@ -156,7 +207,19 @@ namespace AvatarMP::Game {
     } // namespace
 
     bool InitSessionStart() {
+        // Called as early as the client loads (main.cpp), so the boot screens are skipped, and again
+        // from Application::PostInit.
+        static int done = 0; // 0 not yet, 1 ok, 2 failed
+        if (done) {
+            return done == 1;
+        }
         gBase = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        // The logo sequence's timer start (a protector stub: called, never hooked), from the call at
+        // its update +0xF7.
+        if (const auto introUpdate = FindPattern("40 53 48 83 EC 20 48 8B D9 8B 49 18 83"); introUpdate && *reinterpret_cast<const uint8_t *>(introUpdate + 0xF7) == 0xE8) {
+            gIntroTimerStart = reinterpret_cast<TimerStart_t>(introUpdate + 0xFC + *reinterpret_cast<const int32_t *>(introUpdate + 0xF8));
+        }
+        Core::Trace("boot: logo sequence timer start %p", reinterpret_cast<void *>(gIntroTimerStart));
         // RClient_Module* global, from GetClientGame: mov rax, [rip+disp32].
         if (const auto getGame = FindPattern("48 8B 05 ? ? ? ? 48 85 C0 74 08 48 8B 80 28")) {
             gClientModuleGlobal = getGame + 7 + *reinterpret_cast<const int32_t *>(getGame + 3);
@@ -171,12 +234,14 @@ namespace AvatarMP::Game {
             reinterpret_cast<void *>(gBase + 0x9ADB058), reinterpret_cast<void *>(gSelectProfile), reinterpret_cast<void *>(gBase + 0x3CD9DD0), reinterpret_cast<void *>(gGetProfileEntry), reinterpret_cast<void *>(update));
         if (gClientModuleGlobal != gBase + 0x9ADB058 || reinterpret_cast<uintptr_t>(gSelectProfile) != gBase + 0x3CD9DD0 || !gGetProfileEntry || update != gBase + 0x35FC1F0) {
             Core::Trace("start: not where expected, the world is not started from the mod");
+            done = 2;
             return false;
         }
         const auto status = MH_CreateHook(reinterpret_cast<void *>(update), reinterpret_cast<LPVOID>(&ModuleUpdate), reinterpret_cast<void **>(&ModuleUpdate_original));
         if (status == MH_OK) {
             MH_EnableHook(reinterpret_cast<void *>(update));
         }
+        done = status == MH_OK ? 1 : 2;
         return status == MH_OK;
     }
 

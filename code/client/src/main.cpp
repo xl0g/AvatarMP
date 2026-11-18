@@ -2,6 +2,7 @@
 
 #include "core/application.h"
 #include "core/trace.h"
+#include "game/session_start.h"
 
 #include <MinHook.h>
 #include <logging/logger.h>
@@ -24,6 +25,8 @@ extern "C" void __declspec(dllexport) InitClient(const wchar_t *projectPath) {
     MH_Initialize();
     hook::set_base();
     Trace("MinHook ready");
+    // At once, before the game shows its boot screens: they are skipped from its frame update.
+    AvatarMP::Game::InitSessionStart();
 
     InitFunction::RunAll();
     Trace("init functions done");
