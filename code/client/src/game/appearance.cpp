@@ -1011,9 +1011,15 @@ namespace AvatarMP::Game {
         Dressed &dressed = gDressed[agent];
         const bool sameBody = dressed.bodySet && dressed.body.isMale == look.isMale && std::memcmp(dressed.body.facial, look.facial, sizeof(look.facial)) == 0;
         if (gBodyUsable && !sameBody && (!clone || gToggleLooks.load())) {
+            if (clone) {
+                Core::Trace("look: character %p: body...", reinterpret_cast<void *>(agent));
+            }
             tSuppress     = true;
             const bool ok = SetBody(agent, &look);
             tSuppress     = false;
+            if (clone) {
+                Core::Trace("look: character %p: body done", reinterpret_cast<void *>(agent));
+            }
             report        = ok ? "body set" : "body CRASHED (caught)";
             dressed.body    = look;
             dressed.bodySet = ok;

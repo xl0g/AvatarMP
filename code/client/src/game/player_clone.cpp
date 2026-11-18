@@ -1279,7 +1279,10 @@ namespace AvatarMP::Game {
                 gPlayerOfIndex[it->index] = pose.playerId;
             }
             // Its player's look, once it is there (half a second on) and whenever it changes.
-            if (now - it->shownAt >= 500 && now - it->lookAt >= 500) {
+            // (A character made mid-game gets its look 3 s on: the second character froze the game
+            // half a second after it was made, 2026-11-18.)
+            const ULONGLONG lookDelay = it->index > 1 ? 3000 : 500;
+            if (now - it->shownAt >= lookDelay && now - it->lookAt >= 500) {
                 Look_t wanted;
                 {
                     std::lock_guard lock(gLookMutex);
@@ -1290,6 +1293,7 @@ namespace AvatarMP::Game {
                 if (wanted.known && !(wanted == it->look)) {
                     it->look   = wanted;
                     it->lookAt = now;
+                    Core::Trace("native: character %llu: giving player %llu's look...", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId));
                     Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
                         ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true).c_str());
                     // (RefreshWeapon: off. Putting its weapon away and giving it again around a change
