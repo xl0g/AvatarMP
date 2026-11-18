@@ -626,7 +626,7 @@ namespace AvatarMP::Core {
         SyncPlayers();
         GetImGUI()->PushWidget([this]() {
             Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_RIGHT_BOTTOM, fmt::format("AvatarMP {}", AvatarMP::Version::rel));
-            if (!_remotePlayers.empty()) {
+            if (_showDebugOverlay && !_remotePlayers.empty()) {
                 std::string list = "Players:";
                 for (const auto &line : _remotePlayers) {
                     list += "\n" + line;
@@ -635,7 +635,9 @@ namespace AvatarMP::Core {
             }
             // Test of docs/re/player.md: the local player as the game holds it.
             Game::LocalPlayerState player;
-            if (Game::ReadLocalPlayer(player)) {
+            if (!_showDebugOverlay) {
+            }
+            else if (Game::ReadLocalPlayer(player)) {
                 Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_LEFT_BOTTOM,
                     fmt::format("player {:#x}  x {:.2f}  y {:.2f}  z {:.2f}  heading {:.1f} deg", player.entity, player.position[0], player.position[1], player.position[2], player.heading * 57.2957795f));
             }
@@ -670,86 +672,253 @@ namespace AvatarMP::Core {
         }
     }
 
+    namespace {
+        // The menu's look: rounded, dark, with the mod's accent colour. Applied once.
+        void ApplyMenuStyle() {
+            static bool applied = false;
+            if (applied) {
+                return;
+            }
+            applied           = true;
+            ImGuiStyle &style = ImGui::GetStyle();
+            style.WindowRounding    = 8.0f;
+            style.FrameRounding     = 5.0f;
+            style.GrabRounding      = 5.0f;
+            style.TabRounding       = 5.0f;
+            style.ChildRounding     = 6.0f;
+            style.PopupRounding     = 6.0f;
+            style.ScrollbarRounding = 6.0f;
+            style.WindowPadding     = ImVec2(14.0f, 12.0f);
+            style.FramePadding      = ImVec2(9.0f, 5.0f);
+            style.ItemSpacing       = ImVec2(9.0f, 7.0f);
+            style.WindowBorderSize  = 1.0f;
+            ImVec4 *c                         = style.Colors;
+            const ImVec4 accent               = ImVec4(0.18f, 0.62f, 0.78f, 1.00f);
+            const ImVec4 accentHover          = ImVec4(0.26f, 0.72f, 0.88f, 1.00f);
+            const ImVec4 accentActive         = ImVec4(0.12f, 0.50f, 0.66f, 1.00f);
+            c[ImGuiCol_WindowBg]              = ImVec4(0.07f, 0.09f, 0.11f, 0.96f);
+            c[ImGuiCol_ChildBg]               = ImVec4(0.10f, 0.12f, 0.15f, 1.00f);
+            c[ImGuiCol_Border]                = ImVec4(0.20f, 0.30f, 0.36f, 0.70f);
+            c[ImGuiCol_TitleBg]               = ImVec4(0.06f, 0.08f, 0.10f, 1.00f);
+            c[ImGuiCol_TitleBgActive]         = ImVec4(0.08f, 0.20f, 0.26f, 1.00f);
+            c[ImGuiCol_FrameBg]               = ImVec4(0.13f, 0.17f, 0.20f, 1.00f);
+            c[ImGuiCol_FrameBgHovered]        = ImVec4(0.17f, 0.24f, 0.29f, 1.00f);
+            c[ImGuiCol_FrameBgActive]         = ImVec4(0.20f, 0.30f, 0.36f, 1.00f);
+            c[ImGuiCol_Button]                = accentActive;
+            c[ImGuiCol_ButtonHovered]         = accentHover;
+            c[ImGuiCol_ButtonActive]          = accent;
+            c[ImGuiCol_Header]                = ImVec4(0.12f, 0.36f, 0.46f, 0.80f);
+            c[ImGuiCol_HeaderHovered]         = accentHover;
+            c[ImGuiCol_HeaderActive]          = accent;
+            c[ImGuiCol_Tab]                   = ImVec4(0.10f, 0.16f, 0.20f, 1.00f);
+            c[ImGuiCol_TabHovered]            = accentHover;
+            c[ImGuiCol_TabSelected]           = accentActive;
+            c[ImGuiCol_CheckMark]             = accentHover;
+            c[ImGuiCol_SliderGrab]            = accent;
+            c[ImGuiCol_SliderGrabActive]      = accentHover;
+            c[ImGuiCol_Separator]             = ImVec4(0.20f, 0.30f, 0.36f, 0.70f);
+            c[ImGuiCol_TextDisabled]          = ImVec4(0.55f, 0.62f, 0.66f, 1.00f);
+        }
+
+        void Hint(const char *text) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", text);
+            ImGui::PopStyleColor();
+        }
+
+        bool WideButton(const char *label) {
+            return ImGui::Button(label, ImVec2(-FLT_MIN, 34.0f));
+        }
+    } // namespace
+
     void Application::DrawConnectWindow() {
-        if (!ImGui::Begin("AvatarMP", &_connectWindowVisible, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ApplyMenuStyle();
+        ImGui::SetNextWindowSize(ImVec2(520.0f, 470.0f), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("AvatarMP", &_connectWindowVisible, ImGuiWindowFlags_NoCollapse)) {
             ImGui::End();
             return;
         }
-        const bool offline = GetConnectionPhase() == Framework::Integrations::Client::ConnectionPhase::Disconnected;
-        ImGui::BeginDisabled(!offline);
-        ImGui::InputText("Server", _host, sizeof(_host));
-        ImGui::InputInt("Port", &_port);
-        ImGui::InputText("Nickname", _nickname, sizeof(_nickname));
-        ImGui::EndDisabled();
-        // Test: the NPC config other players appear as (docs/re/npc_configs.txt).
-        if (ImGui::InputText("Remote NPC", _npcConfig, sizeof(_npcConfig))) {
-            Game::SetNpcConfig(_npcConfig);
-        }
-        if (ImGui::Checkbox("Exact position", &_exactPlacement)) {
-            Game::SetExactPlacement(_exactPlacement);
-        }
-        if (ImGui::Checkbox("Drive animation", &_driveAnimation)) {
-            Game::SetPuppetAnimation(_driveAnimation);
-        }
-        // Play as a human: the NPC config used for us (needs reconnecting the puppet to change).
-        if (ImGui::Checkbox("Play as human", &_playHuman)) {
-            Game::SetNpcConfig(_playHuman ? _humanConfig : _npcConfig);
-        }
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(260.0f);
-        if (ImGui::InputText("##humanconfig", _humanConfig, sizeof(_humanConfig)) && _playHuman) {
-            Game::SetNpcConfig(_humanConfig);
-        }
-        // Remote players as the game's own player character (docs/re/remote_player.md), or as
-        // NPCs (the "Remote NPC" config).
-        ImGui::Checkbox("Players as player characters", &_nativePlayers);
-        // Test switches: what remote characters get.
-        bool weapons = Game::gToggleWeapons.load(), riding = Game::gToggleRiding.load(), looks = Game::gToggleLooks.load();
-        if (ImGui::Checkbox("Their weapons", &weapons)) {
-            Game::gToggleWeapons = weapons;
-        }
-        ImGui::SameLine();
-        if (ImGui::Checkbox("Their riding", &riding)) {
-            Game::gToggleRiding = riding;
-        }
-        ImGui::SameLine();
-        if (ImGui::Checkbox("Their body", &looks)) {
-            Game::gToggleLooks = looks;
-        }
-        bool features = Game::gToggleFeatures.load(), gear = Game::gToggleGear.load();
-        if (ImGui::Checkbox("Their hair & tattoos", &features)) {
-            Game::gToggleFeatures = features;
-        }
-        ImGui::SameLine();
-        if (ImGui::Checkbox("Their gear", &gear)) {
-            Game::gToggleGear = gear;
-        }
-        // Our mount, spawned beside us and mounted at once.
-        if (ImGui::Button("Ikran")) {
-            Game::RequestSummon(0);
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Direhorse")) {
-            Game::RequestSummon(1);
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Appearance...")) {
-            _lookEditorVisible = true;
-            _lookEditorFilled  = false;
+        const auto phase   = GetConnectionPhase();
+        const bool offline = phase == Framework::Integrations::Client::ConnectionPhase::Disconnected;
+        const bool online  = phase == Framework::Integrations::Client::ConnectionPhase::InGame;
+
+        // Header: who we are and where.
+        {
+            const ImVec4 colour = online ? ImVec4(0.30f, 0.85f, 0.45f, 1.0f) : (offline ? ImVec4(0.85f, 0.35f, 0.30f, 1.0f) : ImVec4(0.95f, 0.75f, 0.25f, 1.0f));
+            // A status dot (drawn: the font may not have the glyph).
+            const ImVec2 at       = ImGui::GetCursorScreenPos();
+            const float radius    = 5.0f;
+            const float lineHeight = ImGui::GetTextLineHeight();
+            ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + radius, at.y + lineHeight * 0.5f), radius, ImGui::GetColorU32(colour));
+            ImGui::Dummy(ImVec2(radius * 2.0f + 2.0f, lineHeight));
+            ImGui::SameLine();
+            ImGui::TextColored(colour, "%s", online ? "Online" : (offline ? "Offline" : "Connecting..."));
+            ImGui::SameLine();
+            ImGui::TextDisabled("|  %s  |  %s:%d  |  v%s", _nickname, _host, _port, AvatarMP::Version::rel);
+            ImGui::Separator();
         }
 
-        if (offline) {
-            if (ImGui::Button("Connect")) {
-                Connect();
+        if (ImGui::BeginTabBar("menu")) {
+            // --- Server ---
+            if (ImGui::BeginTabItem("Server")) {
+                ImGui::SeparatorText("Connection");
+                ImGui::BeginDisabled(!offline);
+                ImGui::InputText("Address", _host, sizeof(_host));
+                ImGui::InputInt("Port", &_port);
+                ImGui::InputText("Nickname", _nickname, sizeof(_nickname));
+                ImGui::EndDisabled();
+                ImGui::Spacing();
+                if (offline) {
+                    if (WideButton("Connect")) {
+                        Connect();
+                    }
+                }
+                else if (WideButton("Disconnect")) {
+                    (void)GetNetworkingEngine()->GetNetworkClient()->Disconnect();
+                }
+                if (!_status.empty()) {
+                    ImGui::Spacing();
+                    ImGui::TextWrapped("%s", _status.c_str());
+                }
+                ImGui::SeparatorText("Shortcuts");
+                Hint("F8: show / hide this menu\nT: chat\n/bot stand: a still bot to test with\n/bot follow: the bot follows you (3 s behind)\n/bot off: remove the bot");
+                ImGui::EndTabItem();
             }
+
+            // --- Character ---
+            if (ImGui::BeginTabItem("Character")) {
+                ImGui::SeparatorText("Appearance");
+                Hint("Body, face, hair, tattoos, outfits and gear. Other players see your look; nothing is written to your save.");
+                ImGui::Spacing();
+                if (WideButton("Open the appearance editor")) {
+                    _lookEditorVisible = true;
+                    _lookEditorFilled  = false;
+                }
+                ImGui::EndTabItem();
+            }
+
+            // --- Weapons ---
+            if (ImGui::BeginTabItem("Weapons")) {
+                const auto armory = Game::GetArmory();
+                ImGui::SeparatorText("Ammo");
+                if (WideButton("Refill all ammo")) {
+                    std::vector<std::pair<std::string, int>> give;
+                    for (const auto &item : armory) {
+                        if (item.kind == 3) {
+                            give.emplace_back(std::string(reinterpret_cast<const char *>(item.guid), 16), -1); // -1: ammo
+                        }
+                    }
+                    Game::GiveToMe(give);
+                }
+                Hint("On entering the world you get a longbow, assault rifle, shotgun, precision rifle, heavy bow and short bow, with all ammo. The first three are equipped; swap them in the game's weapons menu.");
+                ImGui::SeparatorText("Armory");
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                ImGui::InputTextWithHint("##weaponfilter", "Search weapons or ammo...", _weaponFilter, sizeof(_weaponFilter));
+                const std::string weaponFilter = _weaponFilter;
+                if (ImGui::BeginChild("armory", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders)) {
+                    if (armory.empty()) {
+                        Hint("The list appears once you are in the world.");
+                    }
+                    for (size_t i = 0; i < armory.size(); ++i) {
+                        const auto &item = armory[i];
+                        if (item.kind == 3 && weaponFilter.empty()) {
+                            continue; // ammo only when searched
+                        }
+                        const std::string text = fmt::format("{}  ({})", item.uiName, item.group);
+                        if (!weaponFilter.empty() && text.find(weaponFilter) == std::string::npos && item.name.find(weaponFilter) == std::string::npos) {
+                            continue;
+                        }
+                        if (ImGui::SmallButton(fmt::format("Take##w{}", i).c_str())) {
+                            Game::GiveToMe({{std::string(reinterpret_cast<const char *>(item.guid), 16), 1}});
+                        }
+                        ImGui::SameLine();
+                        ImGui::TextUnformatted(text.c_str());
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+
+            // --- Mounts ---
+            if (ImGui::BeginTabItem("Mounts")) {
+                ImGui::SeparatorText("Call a mount");
+                Hint("The mount appears next to you and you get on at once. Other players see you riding it.");
+                ImGui::Spacing();
+                if (WideButton("Direhorse")) {
+                    Game::RequestSummon(1);
+                }
+                if (WideButton("Ikran")) {
+                    Game::RequestSummon(0);
+                }
+                Hint("Ikran: still unstable (it may fly off without you).");
+                ImGui::EndTabItem();
+            }
+
+            // --- Players ---
+            if (ImGui::BeginTabItem("Players")) {
+                ImGui::SeparatorText("In the world");
+                if (_remotePlayers.empty()) {
+                    Hint(online ? "Nobody else yet." : "Connect to see the players.");
+                }
+                for (const auto &line : _remotePlayers) {
+                    ImGui::BulletText("%s", line.c_str());
+                }
+                ImGui::SeparatorText("What you see of others");
+                bool weapons = Game::gToggleWeapons.load(), riding = Game::gToggleRiding.load(), looks = Game::gToggleLooks.load();
+                bool features = Game::gToggleFeatures.load(), gear = Game::gToggleGear.load();
+                if (ImGui::Checkbox("Their weapons", &weapons)) {
+                    Game::gToggleWeapons = weapons;
+                }
+                if (ImGui::Checkbox("Their body and outfits", &looks)) {
+                    Game::gToggleLooks = looks;
+                }
+                if (ImGui::Checkbox("Their hair and tattoos", &features)) {
+                    Game::gToggleFeatures = features;
+                }
+                if (ImGui::Checkbox("Their gear", &gear)) {
+                    Game::gToggleGear = gear;
+                }
+                if (ImGui::Checkbox("Their mount (experimental)", &riding)) {
+                    Game::gToggleRiding = riding;
+                }
+                ImGui::SeparatorText("PvP");
+                Hint("Shots between players deal damage (30% of normal). Arrows hit by their path.");
+                ImGui::EndTabItem();
+            }
+
+            // --- Experimental ---
+            if (ImGui::BeginTabItem("Experimental")) {
+                ImGui::SeparatorText("Play as a human (on hold)");
+                Hint("Your Na'vi is hidden and a human follows you. Not playable yet: animation and sync need more work.");
+                if (ImGui::Checkbox("Play as a human", &_playHuman)) {
+                    Game::SetNpcConfig(_playHuman ? _humanConfig : _npcConfig);
+                }
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::InputText("##humanconfig", _humanConfig, sizeof(_humanConfig)) && _playHuman) {
+                    Game::SetNpcConfig(_humanConfig);
+                }
+                ImGui::EndTabItem();
+            }
+
+            // --- Debug ---
+            if (ImGui::BeginTabItem("Debug")) {
+                ImGui::SeparatorText("Display");
+                ImGui::Checkbox("Debug info on screen (position, players)", &_showDebugOverlay);
+                ImGui::SeparatorText("Remote players");
+                ImGui::Checkbox("Native player characters (else NPCs)", &_nativePlayers);
+                if (ImGui::InputText("Players' NPC", _npcConfig, sizeof(_npcConfig))) {
+                    Game::SetNpcConfig(_npcConfig);
+                }
+                if (ImGui::Checkbox("Exact position", &_exactPlacement)) {
+                    Game::SetExactPlacement(_exactPlacement);
+                }
+                if (ImGui::Checkbox("Drive animation", &_driveAnimation)) {
+                    Game::SetPuppetAnimation(_driveAnimation);
+                }
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
         }
-        else if (ImGui::Button("Disconnect")) {
-            (void)GetNetworkingEngine()->GetNetworkClient()->Disconnect();
-        }
-        if (!_status.empty()) {
-            ImGui::TextWrapped("%s", _status.c_str());
-        }
-        ImGui::TextDisabled("F8: show/hide this window. T: chat.");
         ImGui::End();
     }
 
@@ -782,35 +951,7 @@ namespace AvatarMP::Core {
             }
         }
         // Weapons and ammo, given (not worn) for the session.
-        if (ImGui::CollapsingHeader("Weapons")) {
-            const auto armory = Game::GetArmory();
-            if (ImGui::Button("Refill all ammo")) {
-                std::vector<std::pair<std::string, int>> give;
-                for (const auto &item : armory) {
-                    if (item.kind == 3) {
-                        give.emplace_back(std::string(reinterpret_cast<const char *>(item.guid), 16), -1); // -1: ammo
-                    }
-                }
-                Game::GiveToMe(give);
-            }
-            ImGui::InputText("Weapon filter", _weaponFilter, sizeof(_weaponFilter));
-            const std::string weaponFilter = _weaponFilter;
-            if (ImGui::BeginChild("armory", ImVec2(0.0f, 200.0f), true)) {
-                for (size_t i = 0; i < armory.size(); ++i) {
-                    const auto &item       = armory[i];
-                    const std::string text = fmt::format("[{}] {} ({})", item.group, item.uiName, item.name);
-                    if (!weaponFilter.empty() && text.find(weaponFilter) == std::string::npos) {
-                        continue;
-                    }
-                    if (ImGui::SmallButton(fmt::format("Give##w{}", i).c_str())) {
-                        Game::GiveToMe({{std::string(reinterpret_cast<const char *>(item.guid), 16), 1}});
-                    }
-                    ImGui::SameLine();
-                    ImGui::TextUnformatted(text.c_str());
-                }
-            }
-            ImGui::EndChild();
-        }
+        // (Weapons and ammo: the menu's "Armes" tab.)
         ImGui::InputText("Filter", _lookFilter, sizeof(_lookFilter));
         const std::string filter = _lookFilter;
         // One choice per slot: features (hair, tattoos...) are slots 0x10..0x1F, gear below.

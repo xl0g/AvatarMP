@@ -85,6 +85,7 @@ namespace AvatarMP::Core {
         std::unique_ptr<Framework::Input::WindowInput> _input = std::make_unique<Framework::Input::WindowInput>();
 
         bool _connectWindowVisible = true;
+        bool _showDebugOverlay     = false;
         char _host[128]            = "127.0.0.1";
         int _port                  = 27015;
         char _nickname[64]         = "Player";
