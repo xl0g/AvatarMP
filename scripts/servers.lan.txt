@@ -1,0 +1,2 @@
+# Server list for a LAN test (AVATARMP_SERVERS_FILE=scripts/servers.lan.txt): this PC's address.
+192.168.1.46|27015|192.168.1.46:27016|AvatarMP (LAN)|Test server on the local network.|LAN,Test

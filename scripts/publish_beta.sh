@@ -9,12 +9,25 @@
 # AVATARMP_R2_REMOTE      rclone destination, e.g. r2:avatarmp-beta (see docs/BETA.md)
 # AVATARMP_UPDATE_URL     public URL of that bucket, e.g. https://pub-xxxx.r2.dev (baked into the launcher)
 # AVATARMP_PUBLIC_SERVER  "host port" the testers connect to, e.g. "abc.ply.gg 12345"
+#
+# A local folder as AVATARMP_R2_REMOTE (a path starting with /) publishes there without rclone, e.g.
+# for a LAN test served by `python3 -m http.server` (see docs/BETA.md, "Testing on the LAN").
+# AVATARMP_SERVERS_FILE overrides scripts/servers.txt.
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-remote=${AVATARMP_R2_REMOTE:?set AVATARMP_R2_REMOTE (rclone remote:bucket)}
+remote=${AVATARMP_R2_REMOTE:?set AVATARMP_R2_REMOTE (rclone remote:bucket, or a local folder)}
 url=${AVATARMP_UPDATE_URL:?set AVATARMP_UPDATE_URL (public bucket URL)}
 server=${AVATARMP_PUBLIC_SERVER:?set AVATARMP_PUBLIC_SERVER (\"host port\")}
-command -v rclone >/dev/null || { echo "rclone is needed (sudo pacman -S rclone)" >&2; exit 1; }
+servers_file=${AVATARMP_SERVERS_FILE:-$repo/scripts/servers.txt}
+if [[ $remote == /* ]]; then
+    mkdir -p "$remote/files"
+    put()      { cp "$1" "$2"; }
+    list_put() { ls "$remote/files/" 2>/dev/null || true; }
+else
+    command -v rclone >/dev/null || { echo "rclone is needed (sudo pacman -S rclone)" >&2; exit 1; }
+    put()      { rclone copyto "$1" "$2" --s3-no-check-bucket "${@:3}"; }
+    list_put() { rclone lsf "$remote/files/" 2>/dev/null || true; }
+fi
 bin=$repo/builds/build-prod-64/bin
 runtime=(msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids vcruntime140 vcruntime140_1 concrt140)
 
@@ -56,12 +69,12 @@ manifest=$stage.manifest
 } > "$manifest"
 
 # Content-addressed: a file is uploaded only when its hash is new.
-existing=$(rclone lsf "$remote/files/" 2>/dev/null || true)
+existing=$(list_put)
 uploaded=0
 # The launcher goes up content-addressed too (testers' launchers fetch files/<its hash>).
 launcherSum=$(sha256sum "$bin/AvatarMPLauncher.exe" | cut -d' ' -f1)
 if ! grep -qx "$launcherSum" <<<"$existing"; then
-    rclone copyto "$bin/AvatarMPLauncher.exe" "$remote/files/$launcherSum" --s3-no-check-bucket
+    put "$bin/AvatarMPLauncher.exe" "$remote/files/$launcherSum"
     existing+=$'\n'"$launcherSum"
     uploaded=$((uploaded + 1))
     echo "uploaded AvatarMPLauncher.exe"
@@ -69,19 +82,19 @@ fi
 while read -r kind sum size path; do
     [[ $kind == file ]] || continue
     if ! grep -qx "$sum" <<<"$existing"; then
-        rclone copyto "$stage/$path" "$remote/files/$sum" --s3-no-check-bucket
+        put "$stage/$path" "$remote/files/$sum"
         existing+=$'\n'"$sum"
         uploaded=$((uploaded + 1))
         echo "uploaded $path"
     fi
 done < "$manifest"
-rclone copyto "$bin/AvatarMPLauncher.exe" "$remote/AvatarMPLauncher.exe" --s3-no-check-bucket
+put "$bin/AvatarMPLauncher.exe" "$remote/AvatarMPLauncher.exe"
 # The launcher's server list (scripts/servers.txt); without one it shows the manifest's server.
-if [[ -f "$repo/scripts/servers.txt" ]]; then
-    grep -v '^[[:space:]]*\(#\|$\)' "$repo/scripts/servers.txt" > "$stage.servers" || true
-    rclone copyto "$stage.servers" "$remote/servers.txt" --s3-no-check-bucket --header-upload "Cache-Control: no-cache"
+if [[ -f "$servers_file" ]]; then
+    grep -v '^[[:space:]]*\(#\|$\)' "$servers_file" > "$stage.servers" || true
+    put "$stage.servers" "$remote/servers.txt" --header-upload "Cache-Control: no-cache"
     rm -f "$stage.servers"
 fi
-rclone copyto "$manifest" "$remote/manifest.txt" --s3-no-check-bucket --header-upload "Cache-Control: no-cache"
+put "$manifest" "$remote/manifest.txt" --header-upload "Cache-Control: no-cache"
 rm -f "$manifest"
 echo "Published $version: $uploaded new file(s). Launcher: $url/AvatarMPLauncher.exe"
