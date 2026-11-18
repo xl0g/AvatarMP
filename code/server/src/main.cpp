@@ -5,6 +5,8 @@
 #include "shared/version.h"
 
 #include <logging/logger.h>
+#include <nlohmann/json.hpp>
+#include <utils/config_schema.h>
 
 int main(int argc, char **argv) {
     Framework::Integrations::Server::InstanceOptions opts;
@@ -22,6 +24,18 @@ int main(int argc, char **argv) {
     opts.rpcIdentifierSalt = AVATARMP_RPC_IDENTIFIER_SALT;
 #endif
     opts.enableSignals = true;
+    // The session's rules (server.json "mod"), sent to every player (Shared::RPC::GameRules).
+    using Framework::Utils::ConfigField;
+    using Framework::Utils::ConfigFieldType;
+    opts.modConfigSchema = {
+        ConfigField {"pvp", ConfigFieldType::Bool, true, false, false, {}, "Shots and arrows hurt other players"},
+        ConfigField {"pvp_shot_scale", ConfigFieldType::Number, 0.3, false, false, {}, "Share of a gun's normal damage between players"},
+        ConfigField {"pvp_arrow_damage", ConfigFieldType::Number, 20.0, false, false, {}, "Health an arrow takes from another player"},
+        ConfigField {"hud", ConfigFieldType::Bool, true, false, false, {}, "The game's HUD shown"},
+        ConfigField {"loadout", ConfigFieldType::Json,
+            nlohmann::json::array({"weapon_item_longbow_v1", "weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1", "weapon_item_precisionrifle_v1", "weapon_item_heavybow_base", "weapon_item_shortbow_base"}), false, false, {},
+            "Weapon items given on entering the world (the first three are equipped); every ammo comes with them"},
+    };
 
     opts.argc = argc;
     opts.argv = argv;

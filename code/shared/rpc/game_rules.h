@@ -1,0 +1,44 @@
+#pragma once
+
+#include <networking/rpc/rpc.h>
+
+#include <cstdint>
+#include <string>
+
+namespace AvatarMP::Shared::RPC {
+    // The server's rules for a session (server.json "mod" object), sent to each player once in the
+    // world and whenever they change: the server decides, as on FiveM. Server -> client.
+    struct GameRules {
+        static constexpr auto kIdentifier  = FW_RPC_IDENTIFIER("AvatarMP::GameRules");
+        static constexpr uint32_t kMaxText = 4096;
+
+        uint8_t pvp         = 1;     // shots and arrows hurt other players
+        float shotScale     = 0.3f;  // share of a gun's normal damage between players
+        float arrowDamage   = 20.0f; // health an arrow takes from another player
+        uint8_t hud         = 1;     // the game's HUD shown
+        std::string loadout;         // weapon item names given on entering the world, one per line
+
+        void Serialize(MafiaNet::BitStream *bs, bool write) {
+            bs->Serialize(write, pvp);
+            bs->Serialize(write, shotScale);
+            bs->Serialize(write, arrowDamage);
+            bs->Serialize(write, hud);
+            uint32_t size = static_cast<uint32_t>(loadout.size());
+            bs->Serialize(write, size);
+            if (write) {
+                bs->AlignWriteToByteBoundary();
+                bs->WriteAlignedBytes(reinterpret_cast<const unsigned char *>(loadout.data()), size);
+                return;
+            }
+            if (size > kMaxText) {
+                loadout.clear();
+                return;
+            }
+            loadout.resize(size);
+            bs->AlignReadToByteBoundary();
+            if (!bs->ReadAlignedBytes(reinterpret_cast<unsigned char *>(loadout.data()), size)) {
+                loadout.clear();
+            }
+        }
+    };
+} // namespace AvatarMP::Shared::RPC

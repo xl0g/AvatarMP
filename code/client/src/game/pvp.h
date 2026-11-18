@@ -9,6 +9,9 @@ namespace AvatarMP::Game {
     // shooter's game lets its player hurt other players' characters, reads what they lost and sends
     // it; the victim's game takes it off its own player. Characters mirror their player's health.
     bool InitPvp();
+    // The server's rules (Shared::RPC::GameRules): PvP on, the share of gun damage between players,
+    // an arrow's damage.
+    void SetPvpRules(bool on, float shotScale, float arrowDamage);
 
     // Game's server thread, every tick. localAgent: our server agent. characters: (player id,
     // their character's server agent, the health they report; negative when unknown).

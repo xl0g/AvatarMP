@@ -6,6 +6,7 @@
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
+#include "shared/rpc/game_rules.h"
 
 #include <core_modules.h>
 #include <http/webserver.h>
@@ -152,6 +153,7 @@ namespace AvatarMP {
         UpdateBot();
         LogPlayerPositions();
         UpdateInfo();
+        SendRules();
     }
 
     void Server::UpdateBot() {
@@ -442,6 +444,47 @@ namespace AvatarMP {
         else {
             Say("/bot follow | stand | record | stop | play | off | look [male|female]");
         }
+    }
+
+    void Server::SendRules() {
+        static double last = 0.0;
+        const double now   = Seconds();
+        auto *net          = GetNetworkingEngine()->GetNetworkServer();
+        auto *replication  = Replication(*this);
+        if (!net || !replication || now - last < 1.0) {
+            return;
+        }
+        last = now;
+        const auto config = GetModConfig();
+        Shared::RPC::GameRules rules;
+        rules.pvp         = config.Get<bool>("pvp") ? 1 : 0;
+        rules.shotScale   = static_cast<float>(config.Get<double>("pvp_shot_scale"));
+        rules.arrowDamage = static_cast<float>(config.Get<double>("pvp_arrow_damage"));
+        rules.hud         = config.Get<bool>("hud") ? 1 : 0;
+        for (const auto &item : config.Get<nlohmann::json>("loadout")) {
+            if (item.is_string()) {
+                rules.loadout += item.get<std::string>() + "\n";
+            }
+        }
+        std::vector<uint64_t> present;
+        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+            auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
+            if (!player || player->GetNetworkID() == _botId || player->ownerGUID == MafiaNet::UNASSIGNED_PEER_GUID) {
+                return;
+            }
+            const uint64_t id = player->GetNetworkID();
+            present.push_back(id);
+            // Once in the world (a position sent).
+            if (player->position != glm::vec3(0.0f) && std::find(_rulesSent.begin(), _rulesSent.end(), id) == _rulesSent.end()) {
+                net->SendRPC(rules, MafiaNet::ToGuid(player->ownerGUID));
+                _rulesSent.push_back(id);
+                Framework::Logging::GetLogger("AvatarMP")->info("Rules sent to {} (pvp {}, shot scale {:.2f}, arrow {:.0f}, hud {})", player->nickname, rules.pvp, rules.shotScale, rules.arrowDamage, rules.hud);
+            }
+        });
+        // Players gone: forgotten.
+        _rulesSent.erase(std::remove_if(_rulesSent.begin(), _rulesSent.end(), [&](uint64_t id) {
+            return std::find(present.begin(), present.end(), id) == present.end();
+        }), _rulesSent.end());
     }
 
     void Server::UpdateInfo() {

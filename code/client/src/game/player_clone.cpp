@@ -593,6 +593,9 @@ namespace AvatarMP::Game {
         std::vector<Clone> gClones;
         // Our own game client is in the world (state 11), seen on the server thread.
         std::atomic_bool gLocalInWorld {false};
+        // The server's starting loadout (GameRules), under gLookMutex.
+        std::vector<std::string> gServerLoadout;
+        std::atomic_bool gServerLoadoutKnown {false};
         bool gBroken = false;
         ULONGLONG gLastAttempt = 0;
 
@@ -1144,10 +1147,20 @@ namespace AvatarMP::Game {
                     if (agent != givenTo && GetTickCount64() - seenAt > 5000) {
                         const auto armory = GetArmory();
                         if (!armory.empty()) {
-                            static const char *kLoadout[] = {"weapon_item_longbow_v1", "weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1", "weapon_item_precisionrifle_v1",
-                                "weapon_item_heavybow_base", "weapon_item_shortbow_base"}; // the first three go to the three weapon slots
+                            // The server's (GameRules), or this default if none came within 15 s.
+                            std::vector<std::string> loadout;
+                            {
+                                std::lock_guard lock(gLookMutex);
+                                loadout = gServerLoadout;
+                            }
+                            if (!gServerLoadoutKnown.load() && GetTickCount64() - seenAt < 15000) {
+                                goto noLoadoutYet;
+                            }
+                            if (!gServerLoadoutKnown.load()) {
+                                loadout = {"weapon_item_longbow_v1", "weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1"};
+                            }
                             std::vector<std::pair<std::string, int>> starter;
-                            for (const auto *name : kLoadout) {
+                            for (const auto &name : loadout) {
                                 for (const auto &item : armory) {
                                     if (item.name == name) {
                                         starter.emplace_back(std::string(reinterpret_cast<const char *>(item.guid), 16), 1);
@@ -1167,6 +1180,7 @@ namespace AvatarMP::Game {
                             gToGive.insert(gToGive.end(), starter.begin(), starter.end());
                         }
                     }
+                noLoadoutYet:;
                 }
                 std::vector<std::pair<std::string, int>> give;
                 {
@@ -1403,6 +1417,14 @@ namespace AvatarMP::Game {
         for (auto &[id, mount] : mounts) {
             gRemoteMounts[id] = mount;
         }
+    }
+
+    void SetServerLoadout(std::vector<std::string> items) {
+        {
+            std::lock_guard lock(gLookMutex);
+            gServerLoadout = std::move(items);
+        }
+        gServerLoadoutKnown = true;
     }
 
     bool IsLocalInWorld() {

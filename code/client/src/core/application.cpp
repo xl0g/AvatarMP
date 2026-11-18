@@ -14,6 +14,7 @@
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
+#include "shared/rpc/game_rules.h"
 #include "game/pvp.h"
 
 #include <external/imgui/widgets/nametag.h>
@@ -128,6 +129,25 @@ namespace AvatarMP::Core {
         Game::InitPvp();
         Game::InitHumanCamera();
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
+            // The server's rules for the session.
+            net->RegisterRPC<Shared::RPC::GameRules>([this](const Shared::RPC::GameRules &rules, MafiaNet::Packet *) {
+                Game::SetPvpRules(rules.pvp != 0, rules.shotScale, rules.arrowDamage);
+                std::vector<std::string> loadout;
+                std::string line;
+                for (const char c : rules.loadout) {
+                    if (c == '\n') {
+                        if (!line.empty()) {
+                            loadout.push_back(line);
+                        }
+                        line.clear();
+                    }
+                    else {
+                        line += c;
+                    }
+                }
+                Game::SetServerLoadout(std::move(loadout));
+                _serverHud = rules.hud != 0;
+            });
             net->RegisterRPC<Shared::RPC::Damage>([](const Shared::RPC::Damage &payload, MafiaNet::Packet *) {
                 if (payload.amount > 0.0f) {
                     Game::QueueDamageTaken(payload.amount);

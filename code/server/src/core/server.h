@@ -92,5 +92,8 @@ namespace AvatarMP {
         void UpdateInfo();
         std::mutex _infoMutex;
         std::vector<std::string> _infoPlayers;
+        // The session's rules, sent once to each player in the world (Shared::RPC::GameRules).
+        void SendRules();
+        std::vector<uint64_t> _rulesSent;
     };
 } // namespace AvatarMP

@@ -73,7 +73,12 @@ namespace AvatarMP::Game {
         std::mutex gAgentsMutex;
         std::vector<uintptr_t> gCharacterAgents;
 
+        std::atomic_bool gPvpOn {true}; // the server's rules (SetPvpRules)
+
         bool IsPvpPair(uintptr_t a, uintptr_t b) {
+            if (!gPvpOn.load(std::memory_order_relaxed)) {
+                return false;
+            }
             const uintptr_t local = gLocalAgent.load();
             if (!local || a == b || (a != local && b != local)) {
                 return false;
@@ -306,7 +311,7 @@ namespace AvatarMP::Game {
         // Our arrows and other players' characters (the game's own hit there crashed): when a cast of
         // our client's projectile ends on the world (no character hit), its path from our player to
         // that point is checked against the characters; one within reach is hit, once per arrow.
-        constexpr float kArrowDamage = 20.0f;
+        std::atomic<float> gArrowDamage {20.0f}; // the server's rules (SetPvpRules)
         constexpr float kArrowReach  = 0.7f;
         std::atomic<uintptr_t> gArrowsDone[16] {};
         std::atomic<int> gArrowsNext {0};
@@ -366,6 +371,9 @@ namespace AvatarMP::Game {
         }
 
         void CheckArrowHit(uintptr_t projectile, uintptr_t results, uintptr_t outIndex) {
+            if (!gPvpOn.load(std::memory_order_relaxed)) {
+                return;
+            }
             float distance        = 0.0f;
             const uint64_t victim = FindArrowVictim(projectile, results, outIndex, &distance);
             if (!victim) {
@@ -377,9 +385,9 @@ namespace AvatarMP::Game {
                 }
             }
             gArrowsDone[gArrowsNext.fetch_add(1) % 16].store(projectile);
-            Core::Trace("pvp: our arrow passed %.2f m from player %llu's character: hit for %.0f", distance, static_cast<unsigned long long>(victim), kArrowDamage);
+            Core::Trace("pvp: our arrow passed %.2f m from player %llu's character: hit for %.0f", distance, static_cast<unsigned long long>(victim), gArrowDamage.load());
             std::lock_guard lock(gMutex);
-            gDealt.emplace_back(victim, kArrowDamage);
+            gDealt.emplace_back(victim, gArrowDamage.load());
             gHitAt[victim] = GetTickCount64();
         }
 
@@ -466,7 +474,7 @@ namespace AvatarMP::Game {
 
         // The amount of a hitscan hit (0x140909700, or 0x140909650 for another kind of weapon),
         // stored at event+0x64: scaled while HitDamage runs for our shot on another player's character.
-        constexpr float kShotScale = 0.3f;
+        std::atomic<float> gShotScale {0.3f}; // the server's rules (SetPvpRules)
         thread_local bool tScaleShot = false;
         // (Stack arguments passed through: without them the amount came out 0.)
         using Amount_t      = float(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, float, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
@@ -479,9 +487,9 @@ namespace AvatarMP::Game {
             float value = Amount_original(a, b, c, d, e, f, g, h);
             if (tScaleShot) {
                 if (gAmountTraces.fetch_add(1) < 10) {
-                    Core::Trace("pvp: shot damage %.1f scaled to %.1f", value, value * kShotScale);
+                    Core::Trace("pvp: shot damage %.1f scaled to %.1f", value, value * gShotScale.load());
                 }
-                value *= kShotScale;
+                value *= gShotScale.load();
             }
             return value;
         }
@@ -490,9 +498,9 @@ namespace AvatarMP::Game {
             float value = AmountB_original(a, b, c, d, e, f, g, h);
             if (tScaleShot) {
                 if (gAmountTraces.fetch_add(1) < 10) {
-                    Core::Trace("pvp: shot damage (b) %.1f scaled to %.1f", value, value * kShotScale);
+                    Core::Trace("pvp: shot damage (b) %.1f scaled to %.1f", value, value * gShotScale.load());
                 }
-                value *= kShotScale;
+                value *= gShotScale.load();
             }
             return value;
         }
@@ -900,6 +908,13 @@ namespace AvatarMP::Game {
         gClientPlayerIds[slot].store(0, std::memory_order_relaxed);
         gClientCharacters[slot].store(replica, std::memory_order_relaxed);
         gClientPlayerIds[slot].store(playerId, std::memory_order_relaxed);
+    }
+
+    void SetPvpRules(bool on, float shotScale, float arrowDamage) {
+        gPvpOn       = on;
+        gShotScale   = shotScale > 0.0f && shotScale <= 10.0f ? shotScale : 0.3f;
+        gArrowDamage = arrowDamage >= 0.0f && arrowDamage <= 1000.0f ? arrowDamage : 20.0f;
+        Core::Trace("pvp: rules from the server: %s, shot scale %.2f, arrow damage %.0f", on ? "on" : "off", gShotScale.load(), gArrowDamage.load());
     }
 
     bool HasDied(uintptr_t agent) {
