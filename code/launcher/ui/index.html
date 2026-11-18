@@ -297,6 +297,13 @@
           <label>Game folder</label>
           <div class="row"><input class="input" id="gamePath" readonly><button class="ghost" id="chooseFolder">Browse</button></div>
         </div>
+        <div class="field">
+          <label>Start the game</label>
+          <div class="row">
+            <button class="ghost" id="launchDirect">Directly (afop.exe)</button>
+            <button class="ghost" id="launchUplay">Through Ubisoft Connect</button>
+          </div>
+        </div>
         <div class="field" style="margin-bottom:0">
           <label>Build</label>
           <div class="row"><input class="input" id="buildInfo" readonly></div>
@@ -409,6 +416,9 @@
     if (document.activeElement !== $("nickname")) $("nickname").value = state.nickname || "";
     $("gamePath").value = state.game || "Not found";
     $("buildInfo").value = state.version || "";
+    const direct = (state.launchMode || "direct") === "direct";
+    $("launchDirect").style.background = direct ? "rgba(54, 208, 240, 0.18)" : "";
+    $("launchUplay").style.background = direct ? "" : "rgba(54, 208, 240, 0.18)";
     $("meName").textContent = state.nickname || "Player";
     $("meInitial").textContent = (state.nickname || "?").trim().charAt(0).toUpperCase() || "?";
 
@@ -418,6 +428,7 @@
       const step = state.phase === "ingame" ? 3 : state.gameStarted ? 2 : 1;
       ["step1", "step2", "step3"].forEach((id, i) => { $(id).className = i + 1 < step ? "done" : i + 1 === step ? "now" : ""; });
       $("launchTitle").textContent = state.phase === "ingame" ? "Playing on " + (state.joining || "the server") : "Launching Avatar: Frontiers of Pandora";
+      $("step1").textContent = (state.launchMode || "direct") === "direct" ? "Starting" : "Ubisoft Connect";
       $("launchText").textContent = state.phase === "ingame" ? "Have fun on Pandora. This window comes back when the game closes." : "Joining " + (state.joining || "the server") + " as " + (state.nickname || "Player") + "...";
     }
   }
@@ -426,6 +437,8 @@
   $("refresh").addEventListener("click", () => send({ type: "refresh" }));
   $("chooseFolder").addEventListener("click", () => send({ type: "chooseFolder" }));
   $("back").addEventListener("click", () => { send({ type: "back" }); if (!host) { state.phase = "ready"; render(); } });
+  $("launchDirect").addEventListener("click", () => { send({ type: "launchMode", value: "direct" }); if (!host) { state.launchMode = "direct"; render(); } });
+  $("launchUplay").addEventListener("click", () => { send({ type: "launchMode", value: "uplay" }); if (!host) { state.launchMode = "uplay"; render(); } });
   $("nickname").addEventListener("change", () => send({ type: "nickname", value: $("nickname").value.trim() }));
 
   if (host) {

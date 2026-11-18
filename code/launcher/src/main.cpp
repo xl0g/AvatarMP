@@ -416,7 +416,8 @@ namespace {
     }
 
     std::string StateJson() {
-        const std::string nickname = Setting("nickname");
+        const std::string nickname   = Setting("nickname");
+        const std::string launchMode = Setting("launch") == "uplay" ? "uplay" : "direct";
         std::lock_guard lock(gState.mutex);
         std::string json = "{";
         json += "\"phase\":" + JsonString(gState.phase);
@@ -426,6 +427,7 @@ namespace {
         json += ",\"progress\":" + std::string(progress);
         json += ",\"version\":" + JsonString(gState.version);
         json += ",\"nickname\":" + JsonString(nickname);
+        json += ",\"launchMode\":" + JsonString(launchMode);
         json += ",\"game\":" + JsonString(Narrow(gGame.wstring()));
         json += ",\"joining\":" + JsonString(gState.joining);
         json += std::string(",\"gameStarted\":") + (gState.gameStarted ? "true" : "false");
@@ -779,12 +781,23 @@ namespace {
             gState.gameStarted = GameRunning();
         }
         Log("connect to " + name + " (" + host + ":" + std::to_string(port) + ") as " + nickname);
-        const std::wstring launch = std::wstring(L"uplay://launch/") + kUbisoftGameId + L"/0";
-        if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", launch.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
-            Set("ready", "Ubisoft Connect did not answer. Start the game yourself: it will join " + name + ".");
-            return;
+        // launch=direct (the default): afop.exe started here; launch=uplay: through Ubisoft Connect.
+        if (Setting("launch") == "uplay") {
+            const std::wstring launch = std::wstring(L"uplay://launch/") + kUbisoftGameId + L"/0";
+            if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", launch.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+                Set("ready", "Ubisoft Connect did not answer. Start the game yourself: it will join " + name + ".");
+                return;
+            }
+            Set("launching", "Starting the game through Ubisoft Connect...");
         }
-        Set("launching", "Starting the game through Ubisoft Connect...");
+        else {
+            const std::wstring exe = (gGame / L"afop.exe").wstring();
+            if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, gGame.wstring().c_str(), SW_SHOWNORMAL)) <= 32) {
+                Set("ready", "The game could not be started. Start afop.exe yourself: it will join " + name + ".");
+                return;
+            }
+            Set("launching", "Starting the game...");
+        }
         std::thread(WatchGame).detach();
     }
 
@@ -851,6 +864,10 @@ namespace {
             if (!gUpdating && ChooseGameFolder()) {
                 StartUpdate();
             }
+            Refresh();
+        }
+        else if (type == "launchMode") {
+            SetSetting("launch", JsonField(json, "value") == "uplay" ? "uplay" : "direct");
             Refresh();
         }
         else if (type == "back") {
