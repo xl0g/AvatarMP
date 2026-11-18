@@ -65,6 +65,10 @@ namespace AvatarMP::Game {
     // The server's world rules (Shared::RPC::GameRules): time of day for everyone (negative: the
     // game's own), held there or not, and the game's ambient NPCs. Applied on the game's server.
     void SetWorldRules(float hour, bool frozen, bool ambient);
+    // Quests (docs/re/freeroam_start.md 3), on the next server tick: all listed in AvatarMP/quests.txt;
+    // the running ones skipped the game's own way (session only).
+    void RequestQuestDump();
+    void RequestQuestSkip();
     // The game's HUD hidden (client).
     void SetHudHidden(bool hidden);
 

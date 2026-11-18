@@ -96,5 +96,7 @@ namespace AvatarMP {
         void SendRules();
         std::vector<uint64_t> _rulesSent;
         float _timeHour = -1.0f; // /time: overrides server.json's time_hour
+        bool _spawnSet  = false; // /setspawn: overrides server.json's spawn
+        float _spawn[4] {};
     };
 } // namespace AvatarMP

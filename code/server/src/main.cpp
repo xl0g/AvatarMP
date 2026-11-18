@@ -35,6 +35,7 @@ int main(int argc, char **argv) {
         ConfigField {"time_hour", ConfigFieldType::Number, -1.0, false, false, {}, "World time of day for everyone (0-24); negative leaves each game its own"},
         ConfigField {"time_frozen", ConfigFieldType::Bool, false, false, false, {}, "Time stopped at time_hour"},
         ConfigField {"ambient_npcs", ConfigFieldType::Bool, true, false, false, {}, "The game's ambient NPCs"},
+        ConfigField {"spawn", ConfigFieldType::Json, nlohmann::json::array(), false, false, {}, "[x, y, z, heading]: where players are put on entering the world; empty: where their game puts them"},
         ConfigField {"loadout", ConfigFieldType::Json,
             nlohmann::json::array({"weapon_item_longbow_v1", "weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1", "weapon_item_precisionrifle_v1", "weapon_item_heavybow_base", "weapon_item_shortbow_base"}), false, false, {},
             "Weapon items given on entering the world (the first three are equipped); every ammo comes with them"},

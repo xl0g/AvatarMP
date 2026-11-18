@@ -172,6 +172,7 @@ namespace AvatarMP::Core {
                 _serverHud = rules.hud != 0;
                 Game::SetHudHidden(!_serverHud);
                 Game::SetWorldRules(rules.timeHour, rules.timeFrozen != 0, rules.ambient != 0);
+                Game::SetServerSpawn(rules.hasSpawn != 0, rules.spawn);
             });
             net->RegisterRPC<Shared::RPC::Damage>([](const Shared::RPC::Damage &payload, MafiaNet::Packet *) {
                 if (payload.amount > 0.0f) {
@@ -1144,6 +1145,15 @@ namespace AvatarMP::Core {
                 }
                 if (ImGui::Checkbox("Drive animation", &_driveAnimation)) {
                     Game::SetPuppetAnimation(_driveAnimation);
+                }
+                ImGui::SeparatorText("Story (this session only)");
+                Hint("For a save still in the prologue: list the quests (AvatarMP/quests.txt), skip the running ones the game's own way, then /tp to a player in the open world. Saving stays blocked.");
+                if (ImGui::Button("List quests")) {
+                    Game::RequestQuestDump();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Skip running quests")) {
+                    Game::RequestQuestSkip();
                 }
                 ImGui::EndTabItem();
             }

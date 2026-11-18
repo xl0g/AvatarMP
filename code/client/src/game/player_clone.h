@@ -44,6 +44,8 @@ namespace AvatarMP::Game {
     bool IsLocalInWorld();
     // From the server: 1 teleport to position/heading, 2 heal, 3 revive (or heal when alive).
     void QueueLocalAction(int kind, const float *position, float heading);
+    // The server's spawn point (x, y, z, heading): our player is put there on entering the world.
+    void SetServerSpawn(bool has, const float *spawn);
     // The weapons the server gives on entering the world (GameRules), by item name.
     void SetServerLoadout(std::vector<std::string> items);
     void GiveToMe(const std::vector<std::pair<std::string, int>> &items);

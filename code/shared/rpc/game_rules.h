@@ -19,6 +19,8 @@ namespace AvatarMP::Shared::RPC {
         float timeHour      = -1.0f; // the world's time of day (0..24), negative: left to each game
         uint8_t timeFrozen  = 0;     // time stopped at timeHour
         uint8_t ambient     = 1;     // the game's ambient NPCs
+        uint8_t hasSpawn    = 0;     // players are put at spawn on entering the world
+        float spawn[4] {};           // x, y, z, heading
         std::string loadout;         // weapon item names given on entering the world, one per line
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
@@ -29,6 +31,10 @@ namespace AvatarMP::Shared::RPC {
             bs->Serialize(write, timeHour);
             bs->Serialize(write, timeFrozen);
             bs->Serialize(write, ambient);
+            bs->Serialize(write, hasSpawn);
+            for (float &value : spawn) {
+                bs->Serialize(write, value);
+            }
             uint32_t size = static_cast<uint32_t>(loadout.size());
             bs->Serialize(write, size);
             if (write) {

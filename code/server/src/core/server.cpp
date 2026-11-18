@@ -464,6 +464,33 @@ namespace AvatarMP {
             net->SendRPC(action, MafiaNet::ToGuid(target->ownerGUID));
             return;
         }
+        // /setspawn: where players are put on entering the world, here (until the server restarts;
+        // server.json "spawn" keeps one); /setspawn off: where their game puts them.
+        if (command == "setspawn") {
+            if (!args.empty() && args[0] == "off") {
+                _spawnSet = false;
+                Say("Spawn point removed.");
+                return;
+            }
+            Shared::Entities::PlayerEntity *sender = nullptr;
+            Replication(*this)->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+                auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
+                if (player && player->GetNetworkID() == senderNetworkId) {
+                    sender = player;
+                }
+            });
+            if (sender) {
+                const glm::quat &q = sender->rotation;
+                _spawn[0]          = sender->position.x;
+                _spawn[1]          = sender->position.y;
+                _spawn[2]          = sender->position.z;
+                _spawn[3]          = std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+                _spawnSet          = true;
+                Say(fmt::format("Spawn point set at {:.0f} {:.0f} {:.0f}: players entering the world come here.", _spawn[0], _spawn[1], _spawn[2]));
+                Framework::Logging::GetLogger("AvatarMP")->info("Spawn point: [{:.2f}, {:.2f}, {:.2f}, {:.3f}] (put it in server.json \"spawn\" to keep it)", _spawn[0], _spawn[1], _spawn[2], _spawn[3]);
+            }
+            return;
+        }
         // /time <hour>: the world's time for everyone, held there; /time off: each game its own.
         if (command == "time") {
             if (!args.empty() && args[0] != "off") {
@@ -552,6 +579,16 @@ namespace AvatarMP {
         rules.timeHour    = _timeHour >= 0.0f ? _timeHour : static_cast<float>(config.Get<double>("time_hour"));
         rules.timeFrozen  = (_timeHour >= 0.0f || config.Get<bool>("time_frozen")) ? 1 : 0;
         rules.ambient     = config.Get<bool>("ambient_npcs") ? 1 : 0;
+        if (_spawnSet) {
+            rules.hasSpawn = 1;
+            std::copy(std::begin(_spawn), std::end(_spawn), std::begin(rules.spawn));
+        }
+        else if (const auto spawn = config.Get<nlohmann::json>("spawn"); spawn.is_array() && spawn.size() >= 3) {
+            rules.hasSpawn = 1;
+            for (size_t i = 0; i < 4 && i < spawn.size(); ++i) {
+                rules.spawn[i] = spawn[i].is_number() ? spawn[i].get<float>() : 0.0f;
+            }
+        }
         for (const auto &item : config.Get<nlohmann::json>("loadout")) {
             if (item.is_string()) {
                 rules.loadout += item.get<std::string>() + "\n";

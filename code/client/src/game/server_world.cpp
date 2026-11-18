@@ -1011,11 +1011,78 @@ namespace AvatarMP::Game {
             }
         }
 
+        // --- Quests (docs/re/freeroam_start.md 3): listed, and the running ones skipped the game's own
+        // way (SkipQuest 0x140F46540), for a player still in the prologue. Session only: saving is
+        // blocked. QS = *(world+0x3D8), quest DB = *(world+0x190) (entries +0x10 stride 0x18, the
+        // state at +0x10 of each; count +0x18; state +0x60 UID, +0x1D0 data); instance by UID 0x140EB9E90.
+        std::atomic_bool gQuestDump {false}, gQuestSkip {false};
+
+        int QuestsWork(uintptr_t world, bool skip, FILE *out) {
+            int skipped = 0;
+            // Prologues checked in place (SkipQuest, instance by UID).
+            if (std::memcmp(reinterpret_cast<const void *>(gBase + 0xF46540), "\x48\x89\x5C\x24\x18\x57\x48\x83\xEC\x20\x49\x8B\xD8\xE8", 14) != 0
+                || std::memcmp(reinterpret_cast<const void *>(gBase + 0xEB9E90), "\x48\x89\x5C\x24\x08\x48\x89\x7C\x24\x10\x44\x8B\x49\x38", 14) != 0) {
+                return -3;
+            }
+            __try {
+                const uintptr_t qs  = *reinterpret_cast<const uintptr_t *>(world + 0x3D8);
+                const uintptr_t qdb = *reinterpret_cast<const uintptr_t *>(world + 0x190);
+                if (!qs || !qdb) {
+                    return -1;
+                }
+                using Instance_t   = uintptr_t(__fastcall *)(uintptr_t, const uint8_t *);
+                using SkipQuest_t  = void(__fastcall *)(uintptr_t, const uint8_t *, const int *);
+                const auto instance = reinterpret_cast<Instance_t>(gBase + 0xEB9E90);
+                const auto skipOne  = reinterpret_cast<SkipQuest_t>(gBase + 0xF46540);
+                const uintptr_t arr = *reinterpret_cast<const uintptr_t *>(qdb + 0x10);
+                const uint32_t n    = *reinterpret_cast<const uint32_t *>(qdb + 0x18);
+                for (uint32_t i = 0; arr && i < n && i < 20000; ++i) {
+                    const uintptr_t state = *reinterpret_cast<const uintptr_t *>(arr + i * 0x18 + 0x10);
+                    if (!state) {
+                        continue;
+                    }
+                    const auto uid      = reinterpret_cast<const uint8_t *>(state + 0x60);
+                    const uintptr_t ins = instance(qs, uid);
+                    const int running   = ins ? *reinterpret_cast<const int *>(ins + 0x60) : -1;
+                    if (out) {
+                        std::fprintf(out, "%5u %016llx%016llx data %p blocking %u instance %p state %d\n", i, *reinterpret_cast<const unsigned long long *>(uid), *reinterpret_cast<const unsigned long long *>(uid + 8),
+                            reinterpret_cast<void *>(*reinterpret_cast<const uintptr_t *>(state + 0x1D0)), *reinterpret_cast<const uint8_t *>(state + 0x1F9), reinterpret_cast<void *>(ins), running);
+                    }
+                    // Running (an instance not already being skipped) and not blocking a skip.
+                    if (skip && ins && running != 2 && !*reinterpret_cast<const uint8_t *>(state + 0x1F9)) {
+                        const int all = -1;
+                        skipOne(qs, uid, &all);
+                        ++skipped;
+                    }
+                }
+                return skipped;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -2;
+            }
+        }
+
+        void ProcessQuestRequests(uintptr_t world) {
+            if (gQuestDump.exchange(false)) {
+                const std::string path = Core::gProjectPath + "\\quests.txt";
+                FILE *out              = nullptr;
+                if (fopen_s(&out, path.c_str(), "w") == 0 && out) {
+                    const int result = QuestsWork(world, false, out);
+                    std::fclose(out);
+                    Core::Trace("quests: listed in %s (%d)", path.c_str(), result);
+                }
+            }
+            if (gQuestSkip.exchange(false)) {
+                Core::Trace("quests: %d running quest(s) skipped", QuestsWork(world, true, nullptr));
+            }
+        }
+
         void ApplyWorldRules() {
             const uintptr_t world = PlayingWorld();
             if (!world) {
                 return;
             }
+            ProcessQuestRequests(world);
             const int version = gRuleVersion.load();
             if (version != gAppliedVersion) {
                 gAppliedVersion = version;
@@ -1340,5 +1407,12 @@ namespace AvatarMP::Game {
             Core::Trace("hud: stack flag checks %s", ok ? "hooked" : "NOT hooked");
         }
         gHideHud = hidden;
+    }
+    void RequestQuestDump() {
+        gQuestDump = true;
+    }
+
+    void RequestQuestSkip() {
+        gQuestSkip = true;
     }
 } // namespace AvatarMP::Game

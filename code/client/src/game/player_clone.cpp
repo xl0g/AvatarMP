@@ -570,6 +570,8 @@ namespace AvatarMP::Game {
         };
         std::mutex gActionMutex;
         std::vector<LocalAction> gActions;
+        bool gHasSpawn = false; // the server's spawn point (GameRules), under gActionMutex
+        float gSpawn[4] {};
 
         // --- Looks (appearance.cpp) ---
         using Look_t = Shared::Entities::PlayerLook;
@@ -1129,6 +1131,30 @@ namespace AvatarMP::Game {
                     }
                 noLoadoutYet:;
                 }
+                // The server's spawn point, once per world entry: put there through the game's own
+                // player teleport (a story position such as the prologue does not hold the player).
+                {
+                    static uintptr_t spawnedFor = 0;
+                    static ULONGLONG spawnSeen  = 0;
+                    static uintptr_t spawnAgent = 0;
+                    if (agent != spawnAgent) {
+                        spawnAgent = agent;
+                        spawnSeen  = GetTickCount64();
+                    }
+                    float spawn[4] {};
+                    bool hasSpawn = false;
+                    {
+                        std::lock_guard lock(gActionMutex);
+                        hasSpawn = gHasSpawn;
+                        std::memcpy(spawn, gSpawn, sizeof(spawn));
+                    }
+                    if (hasSpawn && agent != spawnedFor && GetTickCount64() - spawnSeen > 4000) {
+                        spawnedFor = agent;
+                        Core::Trace("native: put at the server's spawn point %.1f %.1f %.1f", spawn[0], spawn[1], spawn[2]);
+                        std::lock_guard lock(gActionMutex);
+                        gActions.push_back({1, {spawn[0], spawn[1], spawn[2]}, spawn[3]});
+                    }
+                }
                 std::vector<std::pair<std::string, int>> give;
                 {
                     std::lock_guard lock(gLookMutex);
@@ -1379,6 +1405,12 @@ namespace AvatarMP::Game {
             gServerLoadout = std::move(items);
         }
         gServerLoadoutKnown = true;
+    }
+
+    void SetServerSpawn(bool has, const float *spawn) {
+        std::lock_guard lock(gActionMutex);
+        gHasSpawn = has;
+        std::memcpy(gSpawn, spawn, sizeof(gSpawn));
     }
 
     void QueueLocalAction(int kind, const float *position, float heading) {
