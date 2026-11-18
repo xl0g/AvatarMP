@@ -8,6 +8,9 @@
 #include "shared/rpc/damage.h"
 
 #include <core_modules.h>
+#include <http/webserver.h>
+#include <httplib.h>
+#include <nlohmann/json.hpp>
 #include <logging/logger.h>
 #include <networking/network_server.h>
 #include <networking/rpc/chat_message.h>
@@ -24,6 +27,22 @@
 
 namespace AvatarMP {
     void Server::PostInit() {
+        // The launcher's server list asks each server who is on (GET /avatarmp).
+        if (auto *web = GetWebserver()) {
+            const int maxPlayers = GetOptions().maxPlayers;
+            web->RegisterRequest("/avatarmp", [this, maxPlayers](const httplib::Request &, httplib::Response &res) {
+                nlohmann::json root;
+                {
+                    std::lock_guard lock(_infoMutex);
+                    root["players"] = _infoPlayers.size();
+                    root["names"]   = _infoPlayers;
+                }
+                root["max_players"] = maxPlayers;
+                res.set_header("Access-Control-Allow-Origin", "*");
+                res.set_content(root.dump(), "application/json");
+                res.status = 200;
+            });
+        }
         // Each player's animation variables go to everyone else, as they are (lossy and in order:
         // a newer one replaces a lost one, and all of them come twice a second).
         if (auto *net = GetNetworkingEngine()->GetNetworkServer()) {
@@ -132,6 +151,7 @@ namespace AvatarMP {
     void Server::PostUpdate() {
         UpdateBot();
         LogPlayerPositions();
+        UpdateInfo();
     }
 
     void Server::UpdateBot() {
@@ -422,6 +442,25 @@ namespace AvatarMP {
         else {
             Say("/bot follow | stand | record | stop | play | off | look [male|female]");
         }
+    }
+
+    void Server::UpdateInfo() {
+        static double last = 0.0;
+        const double now   = Seconds();
+        auto *replication  = Replication(*this);
+        if (!replication || now - last < 2.0) {
+            return;
+        }
+        last = now;
+        std::vector<std::string> names;
+        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+            auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
+            if (player && player->GetNetworkID() != _botId) {
+                names.push_back(player->nickname);
+            }
+        });
+        std::lock_guard lock(_infoMutex);
+        _infoPlayers = std::move(names);
     }
 
     void Server::LogPlayerPositions() {

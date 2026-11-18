@@ -11,6 +11,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -86,5 +87,10 @@ namespace AvatarMP {
         double _playStartedAt      = 0.0;
 
         void LogPlayerPositions();
+        // For the launcher's server list (GET /avatarmp on the HTTP API port): who is playing,
+        // refreshed on the server's thread.
+        void UpdateInfo();
+        std::mutex _infoMutex;
+        std::vector<std::string> _infoPlayers;
     };
 } // namespace AvatarMP

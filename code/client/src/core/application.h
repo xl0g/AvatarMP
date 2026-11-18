@@ -86,6 +86,7 @@ namespace AvatarMP::Core {
 
         bool _connectWindowVisible = true;
         bool _showDebugOverlay     = false;
+        bool _autoConnect          = false; // the launcher's connect.txt: join on the first update
         char _host[128]            = "127.0.0.1";
         int _port                  = 27015;
         char _nickname[64]         = "Player";

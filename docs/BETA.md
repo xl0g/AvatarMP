@@ -1,6 +1,13 @@
 # Beta: publishing builds to testers
 
-![launcher](launcher.png)
+![launcher](launcher.png) ![connecting](launcher_connecting.png)
+
+The launcher is a server browser, as FiveM's: "Connect" on a server starts the game through Ubisoft
+Connect, and the mod joins that server by itself (the launcher writes `AvatarMP/connect.txt`: host,
+port, nickname; the mod reads it once at start). The window shows the launch, then "Playing", and
+comes back when the game closes. It needs the Microsoft Edge WebView2 Runtime (in Windows 10/11; on
+Linux/Proton testers would need it in the prefix). The page is `code/launcher/ui/index.html`, built
+into the exe; opened in a browser it shows sample data (`#launching` for the launch screen).
 
 Testers run `AvatarMPLauncher.exe`. It downloads what changed since their last run from Cloudflare R2,
 puts it in their game folder (found through Ubisoft Connect, or asked once), writes the server to
@@ -33,6 +40,11 @@ export AVATARMP_R2_REMOTE=r2:avatarmp-beta
 export AVATARMP_UPDATE_URL=https://pub-xxxx.r2.dev
 export AVATARMP_PUBLIC_SERVER="abc-def.gl.at.ply.gg 12345"
 ```
+
+### 4. The server list
+Edit `scripts/servers.txt` (one server per line: `host|port|api|name|description|tags`). For live
+players and ping, add a playit.gg **TCP** tunnel to the server's HTTP API port **27016** and put its
+address in the `api` field; the server answers `GET /avatarmp` (players, names, max).
 
 ## Publishing a build
 ```bash

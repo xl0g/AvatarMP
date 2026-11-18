@@ -79,6 +79,33 @@ namespace AvatarMP::Core {
             }
             std::fclose(file);
         }
+        // The server picked in the launcher (AvatarMP/connect.txt: "host port nickname"): joined
+        // at once, as FiveM does; the file is used once.
+        {
+            const std::string connectFile = gProjectPath + "\\connect.txt";
+            if (FILE *file = std::fopen(connectFile.c_str(), "r")) {
+                char line[512] {};
+                if (std::fgets(line, sizeof(line), file)) {
+                    char host[128] {};
+                    int port = 0, used = 0;
+                    if (std::sscanf(line, "%127s %d %n", host, &port, &used) >= 2 && port > 0) {
+                        std::snprintf(_host, sizeof(_host), "%s", host);
+                        _port = port;
+                        std::string nickname = line + used;
+                        while (!nickname.empty() && (nickname.back() == '\n' || nickname.back() == '\r' || nickname.back() == ' ')) {
+                            nickname.pop_back();
+                        }
+                        if (!nickname.empty()) {
+                            std::snprintf(_nickname, sizeof(_nickname), "%s", nickname.c_str());
+                        }
+                        _autoConnect          = true;
+                        _connectWindowVisible = false;
+                    }
+                }
+                std::fclose(file);
+                std::remove(connectFile.c_str());
+            }
+        }
         Shared::Entities::RegisterEntities();
         ClientPlayer::Register();
         Game::InitLocalPlayer();
@@ -623,6 +650,10 @@ namespace AvatarMP::Core {
     }
 
     void Application::PostUpdate() {
+        if (_autoConnect && GetConnectionPhase() == Framework::Integrations::Client::ConnectionPhase::Disconnected) {
+            _autoConnect = false;
+            Connect();
+        }
         SyncPlayers();
         GetImGUI()->PushWidget([this]() {
             Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_RIGHT_BOTTOM, fmt::format("AvatarMP {}", AvatarMP::Version::rel));

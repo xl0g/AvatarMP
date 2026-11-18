@@ -1,0 +1,2 @@
+// The launcher's page, shown in its WebView2 (main.cpp, kUiResource).
+101 RCDATA "../ui/index.html"

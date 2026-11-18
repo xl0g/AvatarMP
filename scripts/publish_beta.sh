@@ -22,6 +22,7 @@ if [[ ${1:-} != --no-build ]]; then
     for target in AvatarMPClient AvatarMPProxy; do
         "$repo/scripts/build_windows_container.sh" "$target" Release
     done
+    "$repo/scripts/fetch_webview2.sh"
     FW_CMAKE_ARGS="${FW_CMAKE_ARGS:-} -DAVATARMP_UPDATE_URL=$url" "$repo/scripts/build_windows_container.sh" AvatarMPLauncher Release
 fi
 [[ -f "$repo/_external/redist/msvcp140.dll" ]] || { echo "Run scripts/deploy_game.sh once first (it fetches the C++ runtime)" >&2; exit 1; }
@@ -75,6 +76,12 @@ while read -r kind sum size path; do
     fi
 done < "$manifest"
 rclone copyto "$bin/AvatarMPLauncher.exe" "$remote/AvatarMPLauncher.exe" --s3-no-check-bucket
+# The launcher's server list (scripts/servers.txt); without one it shows the manifest's server.
+if [[ -f "$repo/scripts/servers.txt" ]]; then
+    grep -v '^[[:space:]]*\(#\|$\)' "$repo/scripts/servers.txt" > "$stage.servers" || true
+    rclone copyto "$stage.servers" "$remote/servers.txt" --s3-no-check-bucket --header-upload "Cache-Control: no-cache"
+    rm -f "$stage.servers"
+fi
 rclone copyto "$manifest" "$remote/manifest.txt" --s3-no-check-bucket --header-upload "Cache-Control: no-cache"
 rm -f "$manifest"
 echo "Published $version: $uploaded new file(s). Launcher: $url/AvatarMPLauncher.exe"

@@ -1,32 +1,40 @@
-// AvatarMP launcher: brings a tester's game folder up to date with the published build, updates
-// itself, writes the server to connect to, then starts the game through Ubisoft Connect.
+// AvatarMP launcher: a server browser (ui/index.html in a WebView2) that keeps the tester's game
+// folder up to date with the published build, updates itself, and on "Connect" starts the game
+// through Ubisoft Connect with the chosen server, which the mod joins at once (AvatarMP/connect.txt).
 //
 // The update server holds (scripts/publish_beta.sh):
 //   manifest.txt      "version <text>", "server <host> <port>", "launcher <sha256> <size>",
 //                     "note <text>" lines (what changed), then "file <sha256> <size> <path>" per
 //                     file, paths relative to the game folder (where afop.exe is)
+//   servers.txt       one server per line: "host|port|api host:port or empty|name|description|tag,tag"
 //   files/<sha256>    each file's content, named by its hash: never changes once written
 // Files whose hash already matches are left alone; the others are downloaded, checked and put in
 // place. When the published launcher differs from this one, it replaces itself and restarts: testers
-// keep the first AvatarMPLauncher.exe they were given. launcher.ini beside the launcher may set url=
-// (the update server) and game= (the game folder).
+// keep the first AvatarMPLauncher.exe they were given. launcher.ini beside the launcher keeps url=
+// (the update server), game= (the game folder) and nickname=; launcher.log says what it did.
 //
-// --snapshot <file.bmp> draws the window with sample content into a picture and exits (no network).
+// --update-only: the update without a window (exit 0 ready, 3 launcher replaced, 1 failed).
 
 #include <windows.h>
 
-#include <bcrypt.h>
-#include <commctrl.h>
+#include <dwmapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
+#include <tlhelp32.h>
 #include <winhttp.h>
+#include <wrl.h>
+
+#include <bcrypt.h>
+
+#include "WebView2.h"
 
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#include <functional>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -35,9 +43,12 @@
 #include <vector>
 
 namespace fs = std::filesystem;
+using Microsoft::WRL::Callback;
+using Microsoft::WRL::ComPtr;
 
 namespace {
     constexpr const wchar_t *kUbisoftGameId = L"4740"; // Avatar: Frontiers of Pandora in Ubisoft Connect
+    constexpr int kUiResource               = 101;   // ui/index.html (launcher.rc)
 
     // ------------------------------------------------------------------------------------------
     // Text, settings, files
@@ -61,6 +72,57 @@ namespace {
         std::string out(size, '\0');
         WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr);
         return out;
+    }
+
+    std::string JsonString(const std::string &text) {
+        std::string out = "\"";
+        for (const unsigned char c : text) {
+            switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char escaped[8];
+                    std::snprintf(escaped, sizeof(escaped), "\\u%04x", c);
+                    out += escaped;
+                }
+                else {
+                    out += static_cast<char>(c);
+                }
+            }
+        }
+        return out + "\"";
+    }
+
+    // The value of a key in a flat JSON object (the page's messages, a server's answer), as text.
+    std::string JsonField(const std::string &json, const std::string &key) {
+        const auto at = json.find("\"" + key + "\"");
+        if (at == std::string::npos) {
+            return {};
+        }
+        auto colon = json.find(':', at);
+        if (colon == std::string::npos) {
+            return {};
+        }
+        ++colon;
+        while (colon < json.size() && json[colon] == ' ') {
+            ++colon;
+        }
+        if (colon < json.size() && json[colon] == '"') {
+            std::string out;
+            for (size_t i = colon + 1; i < json.size() && json[i] != '"'; ++i) {
+                if (json[i] == '\\' && i + 1 < json.size()) {
+                    ++i;
+                }
+                out += json[i];
+            }
+            return out;
+        }
+        const auto end = json.find_first_of(",}", colon);
+        return json.substr(colon, end - colon);
     }
 
     fs::path ExePath() {
@@ -107,8 +169,23 @@ namespace {
         return !folder.empty() && fs::exists(folder / L"afop.exe", error);
     }
 
+    bool GameRunning() {
+        HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        PROCESSENTRY32W entry {};
+        entry.dwSize = sizeof(entry);
+        bool found   = false;
+        for (BOOL more = Process32FirstW(snapshot, &entry); more && !found; more = Process32NextW(snapshot, &entry)) {
+            found = _wcsicmp(entry.szExeFile, L"afop.exe") == 0;
+        }
+        CloseHandle(snapshot);
+        return found;
+    }
+
     // GET over HTTP(S). With a file, the body is written there (progress reported), else returned.
-    bool Download(const std::string &url, std::string *body, const fs::path *file, const std::function<void(uint64_t)> &progress) {
+    bool Download(const std::string &url, std::string *body, const fs::path *file, const std::function<void(uint64_t)> &progress, DWORD timeoutMs = 0) {
         const std::wstring wide = Wide(url);
         URL_COMPONENTS parts {};
         parts.dwStructSize     = sizeof(parts);
@@ -120,7 +197,10 @@ namespace {
         if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &parts)) {
             return false;
         }
-        HINTERNET session    = WinHttpOpen(L"AvatarMPLauncher/2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET session = WinHttpOpen(L"AvatarMPLauncher/3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (session && timeoutMs) {
+            WinHttpSetTimeouts(session, static_cast<int>(timeoutMs), static_cast<int>(timeoutMs), static_cast<int>(timeoutMs), static_cast<int>(timeoutMs));
+        }
         HINTERNET connection = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
         HINTERNET request    = connection ? WinHttpOpenRequest(connection, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
         bool ok              = request && WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(request, nullptr);
@@ -243,41 +323,55 @@ namespace {
         return manifest;
     }
 
-    std::wstring Megabytes(uint64_t bytes) {
-        wchar_t text[32];
-        swprintf(text, 32, L"%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    std::string Megabytes(uint64_t bytes) {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
         return text;
     }
 
     // ------------------------------------------------------------------------------------------
-    // State shared by the update thread and the window
+    // State shown by the page
     // ------------------------------------------------------------------------------------------
 
-    enum class Phase { Checking, Updating, Ready, Failed, NoGame };
+    struct Server {
+        std::string host;
+        int port = 0;
+        std::string api; // "host:port" of its HTTP API, or empty
+        std::string name, description;
+        std::vector<std::string> tags;
+        int online = -1; // -1 unknown, 0 down, 1 up
+        int players = 0, max = 16, ping = -1;
+    };
 
     struct State {
         std::mutex mutex;
-        Phase phase = Phase::Checking;
-        std::wstring status = L"Checking for updates...";
-        std::wstring version;
-        std::wstring server;
-        std::vector<std::wstring> notes;
-        double progress = 0.0; // 0..1
+        std::string phase  = "checking"; // checking, updating, ready, failed, nogame, launching, ingame
+        std::string status = "Checking for updates...";
+        double progress    = 0.0;
+        std::string version;
+        std::vector<std::string> notes;
+        std::vector<Server> servers;
+        std::string joining;
+        bool gameStarted = false;
     };
     State gState;
+
     HWND gWindow = nullptr;
-    constexpr UINT kRefresh   = WM_APP + 1;
-    constexpr UINT kRestart   = WM_APP + 2;
+    ComPtr<ICoreWebView2Controller> gController;
+    ComPtr<ICoreWebView2> gWebView;
+    constexpr UINT kRefresh = WM_APP + 1;
+    constexpr UINT kRestart = WM_APP + 2;
 
     fs::path gGame;
     fs::path gIni;
     std::map<std::string, std::string> gSettings;
+    std::mutex gSettingsMutex;
     std::string gBase;
     Manifest gManifest;
     std::wstring gNewLauncher; // set when the launcher replaced itself
+    std::atomic_bool gUpdating {false};
 
-    // launcher.log beside the launcher: what it did, for support.
-    void Log(const std::wstring &line) {
+    void Log(const std::string &line) {
         static std::mutex mutex;
         std::lock_guard lock(mutex);
         std::ofstream out(ExePath().parent_path() / L"launcher.log", std::ios::app);
@@ -285,27 +379,186 @@ namespace {
         GetLocalTime(&now);
         char stamp[32];
         std::snprintf(stamp, sizeof(stamp), "[%02u:%02u:%02u] ", now.wHour, now.wMinute, now.wSecond);
-        out << stamp << Narrow(line) << '\n';
+        out << stamp << line << '\n';
     }
 
-    void Set(Phase phase, const std::wstring &status, double progress = -1.0) {
+    std::string Setting(const std::string &key) {
+        std::lock_guard lock(gSettingsMutex);
+        const auto it = gSettings.find(key);
+        return it == gSettings.end() ? std::string() : it->second;
+    }
+
+    void SetSetting(const std::string &key, const std::string &value) {
+        std::lock_guard lock(gSettingsMutex);
+        gSettings[key] = value;
+        WriteSettings(gIni, gSettings);
+    }
+
+    void Refresh() {
+        if (gWindow) {
+            PostMessageW(gWindow, kRefresh, 0, 0);
+        }
+    }
+
+    void Set(const std::string &phase, const std::string &status, double progress = -1.0) {
         {
             std::lock_guard lock(gState.mutex);
-            if (gState.status != status && phase != Phase::Updating) {
+            if (gState.status != status && phase != "updating") {
                 Log(status);
             }
-        }
-        {
-            std::lock_guard lock(gState.mutex);
             gState.phase  = phase;
             gState.status = status;
             if (progress >= 0.0) {
                 gState.progress = progress;
             }
         }
-        if (gWindow) {
-            PostMessageW(gWindow, kRefresh, 0, 0);
+        Refresh();
+    }
+
+    std::string StateJson() {
+        const std::string nickname = Setting("nickname");
+        std::lock_guard lock(gState.mutex);
+        std::string json = "{";
+        json += "\"phase\":" + JsonString(gState.phase);
+        json += ",\"status\":" + JsonString(gState.status);
+        char progress[32];
+        std::snprintf(progress, sizeof(progress), "%.4f", gState.progress);
+        json += ",\"progress\":" + std::string(progress);
+        json += ",\"version\":" + JsonString(gState.version);
+        json += ",\"nickname\":" + JsonString(nickname);
+        json += ",\"game\":" + JsonString(Narrow(gGame.wstring()));
+        json += ",\"joining\":" + JsonString(gState.joining);
+        json += std::string(",\"gameStarted\":") + (gState.gameStarted ? "true" : "false");
+        json += ",\"notes\":[";
+        for (size_t i = 0; i < gState.notes.size(); ++i) {
+            json += (i ? "," : "") + JsonString(gState.notes[i]);
         }
+        json += "],\"servers\":[";
+        for (size_t i = 0; i < gState.servers.size(); ++i) {
+            const Server &s = gState.servers[i];
+            json += i ? ",{" : "{";
+            json += "\"host\":" + JsonString(s.host) + ",\"port\":" + std::to_string(s.port) + ",\"name\":" + JsonString(s.name) + ",\"description\":" + JsonString(s.description);
+            json += ",\"tags\":[";
+            for (size_t t = 0; t < s.tags.size(); ++t) {
+                json += (t ? "," : "") + JsonString(s.tags[t]);
+            }
+            json += "]";
+            json += std::string(",\"online\":") + (s.online < 0 ? "null" : (s.online ? "true" : "false"));
+            json += ",\"players\":" + std::to_string(s.players) + ",\"max\":" + std::to_string(s.max);
+            json += ",\"ping\":" + (s.ping < 0 ? std::string("null") : std::to_string(s.ping)) + "}";
+        }
+        json += "]}";
+        return json;
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Servers
+    // ------------------------------------------------------------------------------------------
+
+    std::vector<Server> ParseServers(const std::string &text) {
+        std::vector<Server> servers;
+        std::istringstream in(text);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (line.empty() || line[0] == '#') {
+                continue;
+            }
+            std::vector<std::string> fields;
+            std::istringstream parts(line);
+            std::string field;
+            while (std::getline(parts, field, '|')) {
+                fields.push_back(field);
+            }
+            if (fields.size() < 4) {
+                continue;
+            }
+            Server server;
+            server.host = fields[0];
+            server.port = std::atoi(fields[1].c_str());
+            server.api  = fields[2];
+            server.name = fields[3];
+            if (fields.size() > 4) {
+                server.description = fields[4];
+            }
+            if (fields.size() > 5) {
+                std::istringstream tags(fields[5]);
+                std::string tag;
+                while (std::getline(tags, tag, ',')) {
+                    if (!tag.empty()) {
+                        server.tags.push_back(tag);
+                    }
+                }
+            }
+            if (!server.host.empty() && server.port > 0) {
+                servers.push_back(server);
+            }
+        }
+        return servers;
+    }
+
+    // Each server's HTTP API (GET /avatarmp): online, players and a ping (the request's time).
+    void QueryServers() {
+        std::vector<Server> servers;
+        {
+            std::lock_guard lock(gState.mutex);
+            servers = gState.servers;
+        }
+        for (auto &server : servers) {
+            if (server.api.empty()) {
+                continue;
+            }
+            std::string body;
+            const ULONGLONG start = GetTickCount64();
+            const bool ok         = Download("http://" + server.api + "/avatarmp?t=" + std::to_string(start), &body, nullptr, nullptr, 3000);
+            server.online         = ok ? 1 : 0;
+            server.ping           = ok ? static_cast<int>(GetTickCount64() - start) : -1;
+            if (ok) {
+                server.players = std::atoi(JsonField(body, "players").c_str());
+                if (const int max = std::atoi(JsonField(body, "max_players").c_str()); max > 0) {
+                    server.max = max;
+                }
+            }
+        }
+        {
+            std::lock_guard lock(gState.mutex);
+            for (auto &shown : gState.servers) {
+                for (const auto &queried : servers) {
+                    if (shown.host == queried.host && shown.port == queried.port) {
+                        shown.online  = queried.online;
+                        shown.players = queried.players;
+                        shown.max     = queried.max;
+                        shown.ping    = queried.ping;
+                    }
+                }
+            }
+        }
+        Refresh();
+    }
+
+    void LoadServers() {
+        std::string text;
+        std::vector<Server> servers;
+        if (Download(gBase + "/servers.txt?t=" + std::to_string(GetTickCount64()), &text, nullptr, nullptr, 8000)) {
+            servers = ParseServers(text);
+        }
+        // Without a published list: the build's own server, if any.
+        if (servers.empty() && !gManifest.host.empty()) {
+            Server server;
+            server.host        = gManifest.host;
+            server.port        = gManifest.port;
+            server.name        = "AvatarMP";
+            server.description = "The beta server";
+            servers.push_back(server);
+        }
+        {
+            std::lock_guard lock(gState.mutex);
+            gState.servers = servers;
+        }
+        Refresh();
+        QueryServers();
     }
 
     // ------------------------------------------------------------------------------------------
@@ -318,10 +571,10 @@ namespace {
         if (published.sha.size() != 64 || Sha256(ExePath()) == published.sha) {
             return false;
         }
-        Set(Phase::Updating, L"Updating the launcher...", 0.0);
-        const fs::path self      = ExePath();
-        const fs::path fresh     = fs::path(self.wstring() + L".new");
-        const fs::path previous  = fs::path(self.wstring() + L".old");
+        Set("updating", "Updating the launcher...", 0.0);
+        const fs::path self     = ExePath();
+        const fs::path fresh    = fs::path(self.wstring() + L".new");
+        const fs::path previous = fs::path(self.wstring() + L".old");
         std::error_code error;
         bool ok = false;
         for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
@@ -341,7 +594,7 @@ namespace {
             return false;
         }
         gNewLauncher = self.wstring();
-        Log(L"launcher updated to " + Wide(published.sha.substr(0, 12)) + L", restarting");
+        Log("launcher updated to " + published.sha.substr(0, 12) + ", restarting");
         if (gWindow) {
             PostMessageW(gWindow, kRestart, 0, 0);
         }
@@ -349,46 +602,49 @@ namespace {
     }
 
     void UpdateThread() {
+        gUpdating = true;
         std::string text;
         // The time in the query keeps any cache from handing out an old manifest.
         if (!Download(gBase + "/manifest.txt?t=" + std::to_string(GetTickCount64()), &text, nullptr, nullptr)) {
-            Set(Phase::Failed, L"Cannot reach the update server. Check your connection and try again.");
+            Set("failed", "Cannot reach the update server. Check your connection, then refresh.");
+            gUpdating = false;
             return;
         }
         gManifest = Parse(text);
         if (gManifest.files.empty()) {
-            Set(Phase::Failed, L"The published build is empty or unreadable.");
+            Set("failed", "The published build is empty or unreadable.");
+            gUpdating = false;
             return;
         }
         {
             std::lock_guard lock(gState.mutex);
-            gState.version = Wide(gManifest.version);
-            gState.server  = gManifest.host.empty() ? L"" : Wide(gManifest.host) + L":" + std::to_wstring(gManifest.port);
-            gState.notes.clear();
-            for (const auto &note : gManifest.notes) {
-                gState.notes.push_back(Wide(note));
-            }
+            gState.version = gManifest.version;
+            gState.notes   = gManifest.notes;
         }
         if (UpdateLauncher()) {
             return; // restarting
         }
+        if (gWindow) {
+            std::thread(LoadServers).detach();
+        }
         if (!HasGame(gGame)) {
-            Set(Phase::NoGame, L"Avatar: Frontiers of Pandora was not found. Choose its folder (the one with afop.exe).");
+            Set("nogame", "Avatar: Frontiers of Pandora was not found. Choose its folder in Settings.");
+            gUpdating = false;
             return;
         }
 
-        Set(Phase::Checking, L"Checking your files...", 0.0);
+        Set("checking", "Checking your files...", 0.0);
         std::vector<const Entry *> needed;
         uint64_t total = 0;
         for (size_t i = 0; i < gManifest.files.size(); ++i) {
-            const Entry &entry     = gManifest.files[i];
-            const fs::path target  = gGame / fs::path(Wide(entry.path));
+            const Entry &entry    = gManifest.files[i];
+            const fs::path target = gGame / fs::path(Wide(entry.path));
             std::error_code error;
             if (!(fs::exists(target, error) && fs::file_size(target, error) == entry.size && Sha256(target) == entry.sha)) {
                 needed.push_back(&entry);
                 total += entry.size;
             }
-            Set(Phase::Checking, L"Checking your files...", static_cast<double>(i + 1) / static_cast<double>(gManifest.files.size()));
+            Set("checking", "Checking your files...", static_cast<double>(i + 1) / static_cast<double>(gManifest.files.size()));
         }
 
         uint64_t done = 0;
@@ -398,162 +654,138 @@ namespace {
             const fs::path temporary = fs::path(target.wstring() + L".download");
             std::error_code error;
             fs::create_directories(target.parent_path(), error);
-            const std::wstring label = L"Downloading " + std::to_wstring(i + 1) + L"/" + std::to_wstring(needed.size()) + L"  " + fs::path(Wide(entry->path)).filename().wstring() + L"  (" +
-                                       Megabytes(done) + L" / " + Megabytes(total) + L")";
-            Set(Phase::Updating, label, total ? static_cast<double>(done) / static_cast<double>(total) : 0.0);
+            const std::string label = "Downloading " + std::to_string(i + 1) + "/" + std::to_string(needed.size()) + "  " + Narrow(fs::path(Wide(entry->path)).filename().wstring()) + "  (" +
+                                      Megabytes(done) + " / " + Megabytes(total) + ")";
+            Set("updating", label, total ? static_cast<double>(done) / static_cast<double>(total) : 0.0);
             bool ok = false;
             for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
                 uint64_t received = 0;
                 ok = Download(gBase + "/files/" + entry->sha, nullptr, &temporary, [&](uint64_t bytes) {
                     received += bytes;
-                    std::lock_guard lock(gState.mutex);
-                    gState.progress = total ? static_cast<double>(done + received) / static_cast<double>(total) : 0.0;
-                    PostMessageW(gWindow, kRefresh, 0, 0);
+                    {
+                        std::lock_guard lock(gState.mutex);
+                        gState.progress = total ? static_cast<double>(done + received) / static_cast<double>(total) : 0.0;
+                    }
+                    Refresh();
                 }) && Sha256(temporary) == entry->sha;
             }
             if (!ok) {
                 fs::remove(temporary, error);
-                Set(Phase::Failed, L"Download failed for " + Wide(entry->path) + L". Try again.");
+                Set("failed", "Download failed for " + entry->path + ". Refresh to try again.");
+                gUpdating = false;
                 return;
             }
             // A file in use (the game still running) cannot be replaced.
             if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                 fs::remove(temporary, error);
-                Set(Phase::Failed, L"Cannot replace " + Wide(entry->path) + L": close the game, then try again.");
+                Set("failed", "Cannot replace " + entry->path + ": close the game, then refresh.");
+                gUpdating = false;
                 return;
             }
             done += entry->size;
-            Log(L"updated " + Wide(entry->path));
+            Log("updated " + entry->path);
         }
+        Set("ready", needed.empty() ? "Up to date. Ready to play." : "Updated. Ready to play.", 1.0);
+        gUpdating = false;
+    }
 
-        // The server to connect to, read by the mod for its connect window.
-        if (!gManifest.host.empty()) {
-            std::error_code error;
-            fs::create_directories(gGame / L"AvatarMP", error);
-            std::ofstream out(gGame / L"AvatarMP" / L"server.txt", std::ios::trunc);
-            out << gManifest.host << ' ' << gManifest.port << '\n';
+    void StartUpdate() {
+        if (gUpdating.exchange(true)) {
+            return;
         }
-        Set(Phase::Ready, needed.empty() ? L"Up to date. Ready to play." : L"Updated. Ready to play.", 1.0);
+        Set("checking", "Checking for updates...", 0.0);
+        std::thread(UpdateThread).detach();
     }
 
     // ------------------------------------------------------------------------------------------
-    // Window (drawn by hand: dark, one accent colour)
+    // Playing
     // ------------------------------------------------------------------------------------------
 
-    constexpr int kWidth = 780, kHeight = 480;
-    const COLORREF kBackground = RGB(14, 20, 26), kPanel = RGB(22, 31, 39), kText = RGB(226, 234, 238), kDim = RGB(132, 150, 160);
-    const COLORREF kAccent = RGB(46, 160, 200), kAccentDark = RGB(28, 112, 146), kGood = RGB(80, 210, 120), kBad = RGB(224, 92, 80);
-
-    HFONT gTitleFont, gTextFont, gSmallFont, gButtonFont;
-    RECT gPlayButton {kWidth - 250, kHeight - 92, kWidth - 30, kHeight - 36};
-    RECT gFolderLink {30, kHeight - 30, 300, kHeight - 10};
-    bool gHoverPlay = false;
-
-    HFONT Font(int size, int weight) {
-        return CreateFontW(-size, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    // Waits for the game to start, then to close, and shows the browser again.
+    void WatchGame() {
+        bool seen = false;
+        for (int second = 0;; ++second) {
+            Sleep(1000);
+            {
+                std::lock_guard lock(gState.mutex);
+                if (gState.phase != "launching" && gState.phase != "ingame") {
+                    return; // back to the browser by hand
+                }
+            }
+            const bool running = GameRunning();
+            if (running && !seen) {
+                seen = true;
+                {
+                    std::lock_guard lock(gState.mutex);
+                    gState.gameStarted = true;
+                }
+                Set("launching", "The game is starting...");
+                // The mod joins on its own; give it time before calling it "in game".
+                std::thread([] {
+                    Sleep(25000);
+                    {
+                        std::lock_guard lock(gState.mutex);
+                        if (gState.phase == "launching") {
+                            gState.phase  = "ingame";
+                            gState.status = "Playing.";
+                        }
+                    }
+                    Refresh();
+                }).detach();
+            }
+            if (seen && !running) {
+                Set("ready", "Welcome back.", 1.0);
+                if (gWindow) {
+                    ShowWindow(gWindow, SW_RESTORE);
+                    SetForegroundWindow(gWindow);
+                }
+                return;
+            }
+            if (!seen && second > 120) {
+                Set("ready", "The game did not start. Is Ubisoft Connect running?", 1.0);
+                return;
+            }
+        }
     }
 
-    void Fill(HDC dc, const RECT &rect, COLORREF colour) {
-        HBRUSH brush = CreateSolidBrush(colour);
-        FillRect(dc, &rect, brush);
-        DeleteObject(brush);
-    }
-
-    void RoundFill(HDC dc, const RECT &rect, COLORREF colour, int radius) {
-        HBRUSH brush = CreateSolidBrush(colour);
-        HPEN pen     = CreatePen(PS_SOLID, 1, colour);
-        HGDIOBJ oldBrush = SelectObject(dc, brush), oldPen = SelectObject(dc, pen);
-        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
-        SelectObject(dc, oldBrush);
-        SelectObject(dc, oldPen);
-        DeleteObject(brush);
-        DeleteObject(pen);
-    }
-
-    void Text(HDC dc, const std::wstring &text, RECT rect, HFONT font, COLORREF colour, UINT format) {
-        SelectObject(dc, font);
-        SetTextColor(dc, colour);
-        DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &rect, format);
-    }
-
-    bool PlayEnabled() {
-        std::lock_guard lock(gState.mutex);
-        return gState.phase == Phase::Ready || gState.phase == Phase::Failed || gState.phase == Phase::NoGame;
-    }
-
-    void Paint(HDC target) {
-        // Drawn off-screen first: no flicker.
-        HDC dc          = CreateCompatibleDC(target);
-        HBITMAP bitmap  = CreateCompatibleBitmap(target, kWidth, kHeight);
-        HGDIOBJ old     = SelectObject(dc, bitmap);
-        SetBkMode(dc, TRANSPARENT);
-
-        Phase phase;
-        std::wstring status, version, server;
-        std::vector<std::wstring> notes;
-        double progress;
+    void Connect(const std::string &host, int port, const std::string &name) {
         {
             std::lock_guard lock(gState.mutex);
-            phase    = gState.phase;
-            status   = gState.status;
-            version  = gState.version;
-            server   = gState.server;
-            notes    = gState.notes;
-            progress = gState.progress;
-        }
-
-        Fill(dc, RECT {0, 0, kWidth, kHeight}, kBackground);
-        // Header band with an accent line.
-        Fill(dc, RECT {0, 0, kWidth, 96}, RGB(10, 15, 20));
-        Fill(dc, RECT {0, 96, kWidth, 99}, kAccent);
-        Text(dc, L"AvatarMP", RECT {30, 18, kWidth - 30, 66}, gTitleFont, kText, DT_LEFT | DT_SINGLELINE);
-        Text(dc, L"Avatar: Frontiers of Pandora multiplayer  \u2014  closed beta", RECT {32, 62, kWidth - 30, 90}, gTextFont, kDim, DT_LEFT | DT_SINGLELINE);
-        Text(dc, version.empty() ? L"" : L"Build " + version, RECT {kWidth - 330, 30, kWidth - 30, 54}, gSmallFont, kDim, DT_RIGHT | DT_SINGLELINE);
-        Text(dc, server.empty() ? L"" : L"Server " + server, RECT {kWidth - 330, 54, kWidth - 30, 78}, gSmallFont, kDim, DT_RIGHT | DT_SINGLELINE);
-
-        // What's new.
-        RECT panel {30, 122, kWidth - 30, kHeight - 150};
-        RoundFill(dc, panel, kPanel, 14);
-        Text(dc, L"WHAT'S NEW", RECT {50, 136, kWidth - 50, 160}, gSmallFont, kAccent, DT_LEFT | DT_SINGLELINE);
-        int y = 166;
-        if (notes.empty()) {
-            Text(dc, phase == Phase::Checking ? L"Loading..." : L"No notes for this build.", RECT {50, y, kWidth - 50, y + 24}, gTextFont, kDim, DT_LEFT | DT_SINGLELINE);
-        }
-        for (const auto &note : notes) {
-            if (y > panel.bottom - 30) {
-                break;
-            }
-            Text(dc, L"\u2022  " + note, RECT {50, y, kWidth - 50, y + 24}, gTextFont, kText, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-            y += 26;
-        }
-
-        // Status and progress.
-        const COLORREF statusColour = phase == Phase::Ready ? kGood : (phase == Phase::Failed || phase == Phase::NoGame ? kBad : kText);
-        Text(dc, status, RECT {30, kHeight - 136, kWidth - 270, kHeight - 92}, gTextFont, statusColour, DT_LEFT | DT_WORDBREAK);
-        RECT bar {30, kHeight - 78, kWidth - 270, kHeight - 64};
-        RoundFill(dc, bar, kPanel, 8);
-        if (progress > 0.0) {
-            RECT filled = bar;
-            filled.right = bar.left + static_cast<LONG>((bar.right - bar.left) * (progress > 1.0 ? 1.0 : progress));
-            if (filled.right - filled.left >= 8) {
-                RoundFill(dc, filled, phase == Phase::Ready ? kGood : kAccent, 8);
+            if (gState.phase != "ready") {
+                return;
             }
         }
-
-        // Play.
-        const bool enabled = PlayEnabled();
-        const std::wstring label = phase == Phase::Failed ? L"RETRY" : (phase == Phase::NoGame ? L"CHOOSE FOLDER" : L"PLAY");
-        RoundFill(dc, gPlayButton, !enabled ? RGB(40, 52, 60) : (gHoverPlay ? kAccent : kAccentDark), 12);
-        Text(dc, label, gPlayButton, gButtonFont, enabled ? RGB(255, 255, 255) : kDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-        // Footer.
-        Text(dc, L"Game folder...", gFolderLink, gSmallFont, kAccent, DT_LEFT | DT_SINGLELINE);
-        Text(dc, gGame.empty() ? L"" : gGame.wstring(), RECT {150, kHeight - 30, kWidth - 30, kHeight - 10}, gSmallFont, kDim, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
-
-        BitBlt(target, 0, 0, kWidth, kHeight, dc, 0, 0, SRCCOPY);
-        SelectObject(dc, old);
-        DeleteObject(bitmap);
-        DeleteDC(dc);
+        if (host.empty() || port <= 0 || !HasGame(gGame)) {
+            return;
+        }
+        std::string nickname = Setting("nickname");
+        if (nickname.empty()) {
+            nickname = "Player";
+        }
+        // The mod reads it on start and joins at once.
+        std::error_code error;
+        fs::create_directories(gGame / L"AvatarMP", error);
+        {
+            std::ofstream out(gGame / L"AvatarMP" / L"connect.txt", std::ios::trunc);
+            out << host << ' ' << port << ' ' << nickname << '\n';
+        }
+        {
+            std::ofstream out(gGame / L"AvatarMP" / L"server.txt", std::ios::trunc);
+            out << host << ' ' << port << '\n';
+        }
+        {
+            std::lock_guard lock(gState.mutex);
+            gState.joining     = name;
+            gState.gameStarted = GameRunning();
+        }
+        Log("connect to " + name + " (" + host + ":" + std::to_string(port) + ") as " + nickname);
+        const std::wstring launch = std::wstring(L"uplay://launch/") + kUbisoftGameId + L"/0";
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", launch.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+            Set("ready", "Ubisoft Connect did not answer. Start the game yourself: it will join " + name + ".");
+            return;
+        }
+        Set("launching", "Starting the game through Ubisoft Connect...");
+        std::thread(WatchGame).detach();
     }
 
     bool ChooseGameFolder() {
@@ -569,9 +801,8 @@ namespace {
                 PWSTR path = nullptr;
                 if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
                     if (HasGame(fs::path(path))) {
-                        gGame              = fs::path(path);
-                        gSettings["game"]  = Narrow(gGame.wstring());
-                        WriteSettings(gIni, gSettings);
+                        gGame = fs::path(path);
+                        SetSetting("game", Narrow(gGame.wstring()));
                         chosen = true;
                     }
                     else {
@@ -586,53 +817,149 @@ namespace {
         return chosen;
     }
 
-    void StartUpdate() {
-        Set(Phase::Checking, L"Checking for updates...", 0.0);
-        std::thread(UpdateThread).detach();
-    }
-
-    void Play() {
-        Phase phase;
-        {
-            std::lock_guard lock(gState.mutex);
-            phase = gState.phase;
+    // A message from the page: {"type": ..., ...}.
+    void OnPageMessage(const std::string &json) {
+        const std::string type = JsonField(json, "type");
+        if (type == "ready") {
+            Refresh();
         }
-        if (phase == Phase::NoGame) {
-            if (ChooseGameFolder()) {
+        else if (type == "connect") {
+            Connect(JsonField(json, "host"), std::atoi(JsonField(json, "port").c_str()), JsonField(json, "name"));
+        }
+        else if (type == "refresh") {
+            std::string phase;
+            {
+                std::lock_guard lock(gState.mutex);
+                phase = gState.phase;
+            }
+            if (phase == "failed" || phase == "nogame") {
                 StartUpdate();
             }
-            return;
+            else {
+                std::thread(LoadServers).detach();
+            }
         }
-        if (phase == Phase::Failed) {
-            StartUpdate();
-            return;
+        else if (type == "nickname") {
+            std::string name = JsonField(json, "value");
+            if (name.size() > 32) {
+                name.resize(32);
+            }
+            SetSetting("nickname", name);
+            Refresh();
         }
-        const std::wstring launch = std::wstring(L"uplay://launch/") + kUbisoftGameId + L"/0";
-        if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", launch.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
-            MessageBoxW(gWindow, L"Ubisoft Connect did not answer. Start the game yourself: AvatarMP is up to date.", L"AvatarMP", MB_OK | MB_ICONINFORMATION);
-            return;
+        else if (type == "chooseFolder") {
+            if (!gUpdating && ChooseGameFolder()) {
+                StartUpdate();
+            }
+            Refresh();
         }
-        Set(Phase::Ready, L"Starting the game through Ubisoft Connect...", 1.0);
-        SetTimer(gWindow, 1, 4000, nullptr);
+        else if (type == "back") {
+            Set("ready", "Ready to play.", 1.0);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Window and WebView2
+    // ------------------------------------------------------------------------------------------
+
+    std::wstring PageHtml() {
+        HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(kUiResource), MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+        HGLOBAL data   = resource ? LoadResource(nullptr, resource) : nullptr;
+        if (!data) {
+            return L"<html><body style='background:#000;color:#fff'>The launcher's page is missing.</body></html>";
+        }
+        const char *bytes = static_cast<const char *>(LockResource(data));
+        return Wide(std::string(bytes, SizeofResource(nullptr, resource)));
+    }
+
+    void ResizeView() {
+        if (gController) {
+            RECT bounds;
+            GetClientRect(gWindow, &bounds);
+            gController->put_Bounds(bounds);
+        }
+    }
+
+    void CreateWebView() {
+        wchar_t local[MAX_PATH] {};
+        SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, local);
+        const std::wstring userData = std::wstring(local) + L"\\AvatarMP\\WebView2";
+        const HRESULT result = CreateCoreWebView2EnvironmentWithOptions(nullptr, userData.c_str(), nullptr,
+            Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([](HRESULT status, ICoreWebView2Environment *environment) -> HRESULT {
+                if (FAILED(status) || !environment) {
+                    return S_OK;
+                }
+                environment->CreateCoreWebView2Controller(gWindow, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([](HRESULT status, ICoreWebView2Controller *controller) -> HRESULT {
+                    if (FAILED(status) || !controller) {
+                        return S_OK;
+                    }
+                    gController = controller;
+                    gController->get_CoreWebView2(&gWebView);
+                    ComPtr<ICoreWebView2Settings> settings;
+                    if (SUCCEEDED(gWebView->get_Settings(&settings))) {
+                        settings->put_AreDevToolsEnabled(FALSE);
+                        settings->put_AreDefaultContextMenusEnabled(FALSE);
+                        settings->put_IsZoomControlEnabled(FALSE);
+                        settings->put_IsStatusBarEnabled(FALSE);
+                    }
+                    ComPtr<ICoreWebView2Controller2> controller2;
+                    if (SUCCEEDED(gController.As(&controller2))) {
+                        controller2->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR {255, 7, 11, 16});
+                    }
+                    EventRegistrationToken token;
+                    gWebView->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>([](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
+                        LPWSTR message = nullptr;
+                        if (SUCCEEDED(args->TryGetWebMessageAsString(&message)) && message) {
+                            OnPageMessage(Narrow(message));
+                            CoTaskMemFree(message);
+                        }
+                        return S_OK;
+                    }).Get(), &token);
+                    // Links open in the browser, not here.
+                    gWebView->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>([](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                        LPWSTR uri = nullptr;
+                        if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
+                            ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
+                            CoTaskMemFree(uri);
+                        }
+                        args->put_Handled(TRUE);
+                        return S_OK;
+                    }).Get(), &token);
+                    ResizeView();
+                    gWebView->NavigateToString(PageHtml().c_str());
+                    return S_OK;
+                }).Get());
+                return S_OK;
+            }).Get());
+        if (FAILED(result)) {
+            Log("WebView2 is missing");
+            if (MessageBoxW(gWindow, L"AvatarMP needs the Microsoft Edge WebView2 Runtime (included in Windows 10 and 11).\n\nOpen the download page?", L"AvatarMP", MB_YESNO | MB_ICONWARNING) == IDYES) {
+                ShellExecuteW(nullptr, L"open", L"https://developer.microsoft.com/microsoft-edge/webview2/", nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            PostQuitMessage(1);
+        }
     }
 
     LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
         switch (message) {
-        case WM_PAINT: {
-            PAINTSTRUCT paint;
-            HDC dc = BeginPaint(window, &paint);
-            Paint(dc);
-            EndPaint(window, &paint);
+        case WM_SIZE:
+            ResizeView();
+            return 0;
+        case WM_GETMINMAXINFO: {
+            auto *info             = reinterpret_cast<MINMAXINFO *>(lparam);
+            info->ptMinTrackSize.x = 960;
+            info->ptMinTrackSize.y = 600;
             return 0;
         }
-        case WM_ERASEBKGND:
-            return 1;
         case kRefresh:
-            InvalidateRect(window, nullptr, FALSE);
+            if (gWebView) {
+                gWebView->PostWebMessageAsString(Wide(StateJson()).c_str());
+            }
             return 0;
         case kRestart: {
             // The new launcher takes over.
-            STARTUPINFOW startup {sizeof(startup)};
+            STARTUPINFOW startup {};
+            startup.cb = sizeof(startup);
             PROCESS_INFORMATION process {};
             std::wstring command = L"\"" + gNewLauncher + L"\" --updated";
             if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
@@ -641,120 +968,20 @@ namespace {
                 DestroyWindow(window);
             }
             else {
-                Set(Phase::Failed, L"The launcher was updated: start it again.");
+                Set("failed", "The launcher was updated: start it again.");
             }
             return 0;
         }
-        case WM_MOUSEMOVE: {
-            const POINT at {LOWORD(lparam), HIWORD(lparam)};
-            const bool hover = PtInRect(&gPlayButton, at) && PlayEnabled();
-            const bool link  = PtInRect(&gFolderLink, at);
-            SetCursor(LoadCursorW(nullptr, hover || link ? IDC_HAND : IDC_ARROW));
-            if (hover != gHoverPlay) {
-                gHoverPlay = hover;
-                InvalidateRect(window, nullptr, FALSE);
-            }
-            TRACKMOUSEEVENT track {sizeof(track), TME_LEAVE, window, 0};
-            TrackMouseEvent(&track);
-            return 0;
-        }
-        case WM_MOUSELEAVE:
-            if (gHoverPlay) {
-                gHoverPlay = false;
-                InvalidateRect(window, nullptr, FALSE);
-            }
-            return 0;
-        case WM_LBUTTONUP: {
-            const POINT at {LOWORD(lparam), HIWORD(lparam)};
-            if (PtInRect(&gPlayButton, at) && PlayEnabled()) {
-                Play();
-            }
-            else if (PtInRect(&gFolderLink, at)) {
-                Phase phase;
-                {
-                    std::lock_guard lock(gState.mutex);
-                    phase = gState.phase;
-                }
-                if (phase != Phase::Updating && phase != Phase::Checking && ChooseGameFolder()) {
-                    StartUpdate();
-                }
-            }
-            return 0;
-        }
-        case WM_SETCURSOR:
-            if (LOWORD(lparam) == HTCLIENT) {
-                return TRUE; // set in WM_MOUSEMOVE
-            }
-            break;
-        case WM_TIMER:
-            DestroyWindow(window);
-            return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
             return 0;
         }
         return DefWindowProcW(window, message, wparam, lparam);
     }
-
-    // --snapshot: the window with sample content, saved as a 24-bit BMP.
-    void Snapshot(const fs::path &file) {
-        {
-            std::lock_guard lock(gState.mutex);
-            gState.phase    = Phase::Updating;
-            gState.status   = L"Downloading 2/3  AvatarMPClient.dll  (14.3 MB / 21.0 MB)";
-            gState.version  = L"9f37fe5 2026-11-18T02:40Z";
-            gState.server   = L"abc-def.gl.at.ply.gg:12345";
-            gState.progress = 0.68;
-            gState.notes    = {L"PvP: guns and bows now damage other players", L"Health bars under player names", L"Other players see your outfit",
-                L"Starting loadout: six weapons and all ammo", L"New tabbed F8 menu", L"Fixed a freeze when a player respawns"};
-        }
-        gGame = L"C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games\\AFOP";
-        HDC screen     = GetDC(nullptr);
-        HDC dc         = CreateCompatibleDC(screen);
-        BITMAPINFO info {};
-        info.bmiHeader.biSize        = sizeof(info.bmiHeader);
-        info.bmiHeader.biWidth       = kWidth;
-        info.bmiHeader.biHeight      = kHeight;
-        info.bmiHeader.biPlanes      = 1;
-        info.bmiHeader.biBitCount    = 24;
-        info.bmiHeader.biCompression = BI_RGB;
-        void *bits     = nullptr;
-        HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-        HGDIOBJ old    = SelectObject(dc, bitmap);
-        Paint(dc);
-        GdiFlush();
-        const DWORD stride = ((kWidth * 3 + 3) & ~3u);
-        const DWORD size   = stride * kHeight;
-        BITMAPFILEHEADER header {};
-        header.bfType    = 0x4D42;
-        header.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-        header.bfSize    = header.bfOffBits + size;
-        std::ofstream out(file, std::ios::binary | std::ios::trunc);
-        out.write(reinterpret_cast<const char *>(&header), sizeof(header));
-        out.write(reinterpret_cast<const char *>(&info.bmiHeader), sizeof(info.bmiHeader));
-        out.write(static_cast<const char *>(bits), size);
-        SelectObject(dc, old);
-        DeleteObject(bitmap);
-        DeleteDC(dc);
-        ReleaseDC(nullptr, screen);
-    }
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    gTitleFont  = Font(40, FW_BOLD);
-    gTextFont   = Font(17, FW_NORMAL);
-    gSmallFont  = Font(14, FW_SEMIBOLD);
-    gButtonFont = Font(22, FW_BOLD);
-
-    int argc     = 0;
-    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    for (int i = 1; i + 1 < argc; ++i) {
-        if (std::wstring(argv[i]) == L"--snapshot") {
-            Snapshot(argv[i + 1]);
-            return 0;
-        }
-    }
 
     // Left over from the last self-update.
     {
@@ -786,10 +1013,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             }
         }
     }
+    if (!gSettings.count("nickname")) {
+        wchar_t user[64] {};
+        DWORD size = 64;
+        GetUserNameW(user, &size);
+        gSettings["nickname"] = Narrow(user);
+    }
     WriteSettings(gIni, gSettings);
 
-    // --update-only: the update without a window (tests, scripts); exit code 0 ready, 3 launcher
-    // replaced (run it again), 1 failed.
+    int argc       = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; i < argc; ++i) {
         if (std::wstring(argv[i]) == L"--update-only") {
             if (gBase.empty()) {
@@ -800,7 +1033,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 return 3;
             }
             std::lock_guard lock(gState.mutex);
-            return gState.phase == Phase::Ready ? 0 : 1;
+            return gState.phase == "ready" ? 0 : 1;
         }
     }
 
@@ -810,17 +1043,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     type.lpszClassName = L"AvatarMPLauncher";
     type.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
     type.hIcon         = LoadIconW(instance, MAKEINTRESOURCEW(1));
+    type.hbrBackground = CreateSolidBrush(RGB(7, 11, 16));
     RegisterClassW(&type);
-    RECT frame {0, 0, kWidth, kHeight};
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    AdjustWindowRect(&frame, style, FALSE);
-    const int width = frame.right - frame.left, height = frame.bottom - frame.top;
-    gWindow = CreateWindowW(L"AvatarMPLauncher", L"AvatarMP", style, (GetSystemMetrics(SM_CXSCREEN) - width) / 2, (GetSystemMetrics(SM_CYSCREEN) - height) / 2, width, height, nullptr, nullptr, instance, nullptr);
+    const int width = 1120, height = 700;
+    gWindow = CreateWindowW(L"AvatarMPLauncher", L"AvatarMP", WS_OVERLAPPEDWINDOW, (GetSystemMetrics(SM_CXSCREEN) - width) / 2, (GetSystemMetrics(SM_CYSCREEN) - height) / 2, width, height, nullptr, nullptr, instance, nullptr);
+    // A dark title bar (Windows 10 2004+ / 11).
+    const BOOL dark = TRUE;
+    DwmSetWindowAttribute(gWindow, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
     ShowWindow(gWindow, show);
     UpdateWindow(gWindow);
+    CreateWebView();
 
     if (gBase.empty()) {
-        Set(Phase::Failed, L"No update server set (url= in launcher.ini).");
+        Set("failed", "No update server set (url= in launcher.ini).");
     }
     else {
         StartUpdate();

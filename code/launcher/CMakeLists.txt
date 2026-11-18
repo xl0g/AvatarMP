@@ -1,8 +1,15 @@
-# AvatarMPLauncher.exe: keeps a tester's copy of AvatarMP up to date from the update server (files on
-# Cloudflare R2, see scripts/publish_beta.sh), then starts the game through Ubisoft Connect. Plain
-# Win32, no Framework: it only downloads and copies files.
+# AvatarMPLauncher.exe: a server browser that keeps a tester's copy of AvatarMP up to date from the
+# update server (files on Cloudflare R2, see scripts/publish_beta.sh), updates itself, and starts the
+# game through Ubisoft Connect joined to the chosen server. Win32 + WebView2 (ui/index.html), no
+# Framework. The WebView2 SDK comes from scripts/fetch_webview2.sh (into _external/webview2).
 set(AVATARMP_UPDATE_URL "" CACHE STRING "Base URL of the published files (manifest.txt and files/)")
-add_executable(AvatarMPLauncher WIN32 src/main.cpp)
+set(AVATARMP_WEBVIEW2_DIR "${CMAKE_SOURCE_DIR}/_external/webview2" CACHE PATH "WebView2 SDK (WebView2.h, WebView2LoaderStatic.lib)")
+if(NOT EXISTS "${AVATARMP_WEBVIEW2_DIR}/WebView2.h")
+    message(FATAL_ERROR "WebView2 SDK not found in ${AVATARMP_WEBVIEW2_DIR}: run scripts/fetch_webview2.sh")
+endif()
+add_executable(AvatarMPLauncher WIN32 src/main.cpp src/launcher.rc)
+set_source_files_properties(src/launcher.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ui/index.html")
+target_include_directories(AvatarMPLauncher PRIVATE "${AVATARMP_WEBVIEW2_DIR}")
 target_compile_definitions(AvatarMPLauncher PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE AVATARMP_UPDATE_URL="${AVATARMP_UPDATE_URL}")
-target_link_libraries(AvatarMPLauncher PRIVATE winhttp bcrypt shell32 advapi32 ole32 user32 gdi32)
+target_link_libraries(AvatarMPLauncher PRIVATE "${AVATARMP_WEBVIEW2_DIR}/WebView2LoaderStatic.lib" winhttp bcrypt shell32 advapi32 ole32 user32 gdi32 dwmapi version shlwapi)
 set_target_properties(AvatarMPLauncher PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")

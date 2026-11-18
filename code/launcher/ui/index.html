@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AvatarMP</title>
+<style>
+  :root {
+    --bg: #070b10;
+    --bg2: #0b1218;
+    --panel: rgba(18, 28, 36, 0.78);
+    --panel-solid: #111b23;
+    --line: rgba(120, 220, 255, 0.10);
+    --text: #e6f1f5;
+    --dim: #86a0ad;
+    --faint: #4d6370;
+    --accent: #36d0f0;
+    --accent2: #7b6cff;
+    --glow: rgba(54, 208, 240, 0.35);
+    --good: #4fe39a;
+    --warn: #ffc65c;
+    --bad: #ff6b6b;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+  /* Bioluminescent backdrop */
+  .backdrop {
+    position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    background:
+      radial-gradient(900px 500px at 85% -10%, rgba(123, 108, 255, 0.22), transparent 60%),
+      radial-gradient(800px 600px at -10% 110%, rgba(54, 208, 240, 0.20), transparent 60%),
+      radial-gradient(500px 300px at 60% 120%, rgba(79, 227, 154, 0.10), transparent 60%),
+      linear-gradient(180deg, #071018 0%, #05080c 100%);
+  }
+  .spores { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+  .spores i {
+    position: absolute; width: 3px; height: 3px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 8px 2px var(--glow); opacity: 0;
+    animation: drift linear infinite;
+  }
+  @keyframes drift {
+    0% { transform: translateY(0) translateX(0); opacity: 0; }
+    15% { opacity: .8; }
+    85% { opacity: .6; }
+    100% { transform: translateY(-260px) translateX(40px); opacity: 0; }
+  }
+
+  .app { position: relative; z-index: 1; display: grid; grid-template-columns: 236px 1fr; height: 100%; }
+
+  /* Sidebar */
+  .side {
+    background: linear-gradient(180deg, rgba(8, 14, 20, 0.92), rgba(6, 10, 14, 0.92));
+    border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; padding: 26px 18px 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 26px; }
+  .brand .mark {
+    width: 40px; height: 40px; border-radius: 12px; position: relative;
+    background: conic-gradient(from 200deg, var(--accent), var(--accent2), var(--accent));
+    box-shadow: 0 0 24px var(--glow);
+  }
+  .brand .mark::after {
+    content: ""; position: absolute; inset: 3px; border-radius: 10px; background: #0a131a;
+  }
+  .brand .mark b {
+    position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
+    font-weight: 800; font-size: 18px; color: var(--accent); text-shadow: 0 0 10px var(--glow);
+  }
+  .brand h1 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: .3px; }
+  .brand small { display: block; color: var(--dim); font-size: 11px; letter-spacing: 1.6px; text-transform: uppercase; margin-top: 2px; }
+
+  .nav button {
+    width: 100%; display: flex; align-items: center; gap: 12px;
+    background: transparent; border: 0; color: var(--dim); font: inherit; font-weight: 600;
+    padding: 11px 14px; border-radius: 10px; cursor: pointer; text-align: left; margin-bottom: 4px;
+    transition: background .15s, color .15s;
+  }
+  .nav button svg { width: 18px; height: 18px; flex: none; }
+  .nav button:hover { background: rgba(255, 255, 255, 0.04); color: var(--text); }
+  .nav button.on {
+    color: var(--text);
+    background: linear-gradient(90deg, rgba(54, 208, 240, 0.16), rgba(54, 208, 240, 0.02));
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .side .spacer { flex: 1; }
+  .me {
+    display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 12px;
+    background: var(--panel); border: 1px solid var(--line);
+  }
+  .me .avatar {
+    width: 34px; height: 34px; border-radius: 50%; flex: none;
+    background: linear-gradient(135deg, var(--accent), var(--accent2)); display: grid; place-items: center;
+    font-weight: 800; color: #04121a;
+  }
+  .me .who { min-width: 0; }
+  .me .who b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .me .who span { color: var(--dim); font-size: 12px; }
+
+  /* Main */
+  .main { display: flex; flex-direction: column; min-width: 0; }
+  .top { display: flex; align-items: center; gap: 14px; padding: 24px 30px 12px; }
+  .top h2 { margin: 0; font-size: 26px; font-weight: 800; }
+  .top .sub { color: var(--dim); margin-top: 2px; }
+  .top .grow { flex: 1; }
+  .search {
+    display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 0 12px; height: 38px; width: 260px;
+  }
+  .search input { background: transparent; border: 0; outline: 0; color: var(--text); font: inherit; width: 100%; }
+  .search svg { width: 16px; height: 16px; color: var(--dim); }
+  .icon-btn {
+    height: 38px; width: 38px; display: grid; place-items: center; border-radius: 10px; cursor: pointer;
+    background: var(--panel); border: 1px solid var(--line); color: var(--dim);
+  }
+  .icon-btn:hover { color: var(--text); border-color: rgba(54, 208, 240, 0.35); }
+  .icon-btn svg { width: 16px; height: 16px; }
+
+  .view { flex: 1; overflow: auto; padding: 8px 30px 24px; display: none; }
+  .view.on { display: block; }
+  .view::-webkit-scrollbar { width: 10px; }
+  .view::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.08); border-radius: 10px; }
+
+  /* Server list */
+  .head-row, .server {
+    display: grid; grid-template-columns: 1fr 150px 90px 150px; align-items: center; gap: 16px;
+  }
+  .head-row { color: var(--faint); font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; padding: 6px 20px 10px; }
+  .server {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 16px 20px; margin-bottom: 10px; backdrop-filter: blur(8px);
+    transition: border-color .15s, transform .15s, box-shadow .15s;
+  }
+  .server:hover { border-color: rgba(54, 208, 240, 0.40); box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(54, 208, 240, 0.12); transform: translateY(-1px); }
+  .server .name { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--faint); }
+  .dot.up { background: var(--good); box-shadow: 0 0 10px rgba(79, 227, 154, 0.7); }
+  .dot.down { background: var(--bad); }
+  .server .desc { color: var(--dim); margin: 4px 0 8px 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tags { margin-left: 19px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .tag {
+    font-size: 11px; font-weight: 600; color: var(--accent); padding: 3px 8px; border-radius: 6px;
+    background: rgba(54, 208, 240, 0.08); border: 1px solid rgba(54, 208, 240, 0.18);
+  }
+  .players b { font-size: 15px; }
+  .players span { color: var(--dim); }
+  .bar { height: 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); margin-top: 7px; overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--accent), var(--accent2)); }
+  .ping { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .ping.good { color: var(--good); } .ping.mid { color: var(--warn); } .ping.bad { color: var(--bad); }
+
+  .connect {
+    height: 42px; border: 0; border-radius: 11px; cursor: pointer; font: inherit; font-weight: 800; letter-spacing: 1px;
+    color: #03121a; background: linear-gradient(135deg, #5fe6ff, #36c3f0 50%, #6f82ff);
+    box-shadow: 0 6px 22px rgba(54, 208, 240, 0.35); transition: filter .15s, transform .1s, box-shadow .15s;
+  }
+  .connect:hover { filter: brightness(1.08); box-shadow: 0 8px 30px rgba(54, 208, 240, 0.5); }
+  .connect:active { transform: translateY(1px); }
+  .connect:disabled { cursor: default; filter: grayscale(1) brightness(.55); box-shadow: none; }
+  .empty { color: var(--dim); text-align: center; padding: 60px 0; }
+
+  /* News */
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 24px; margin-bottom: 14px; }
+  .card h3 { margin: 0 0 4px; font-size: 18px; }
+  .card .meta { color: var(--dim); font-size: 12px; margin-bottom: 14px; }
+  .card ul { margin: 0; padding: 0; list-style: none; }
+  .card li { padding: 7px 0 7px 22px; position: relative; color: #cfe2ea; }
+  .card li::before { content: ""; position: absolute; left: 4px; top: 14px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--glow); }
+
+  /* Settings */
+  .field { margin-bottom: 18px; }
+  .field label { display: block; color: var(--dim); font-size: 12px; letter-spacing: 1.2px; text-transform: uppercase; margin-bottom: 8px; }
+  .field .row { display: flex; gap: 10px; }
+  .input {
+    flex: 1; height: 42px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-solid);
+    color: var(--text); font: inherit; padding: 0 14px; outline: 0;
+  }
+  .input:focus { border-color: rgba(54, 208, 240, 0.5); box-shadow: 0 0 0 3px rgba(54, 208, 240, 0.12); }
+  .ghost {
+    height: 42px; padding: 0 18px; border-radius: 10px; cursor: pointer; font: inherit; font-weight: 700;
+    background: transparent; color: var(--text); border: 1px solid rgba(54, 208, 240, 0.35);
+  }
+  .ghost:hover { background: rgba(54, 208, 240, 0.08); }
+
+  /* Status bar */
+  .status {
+    display: flex; align-items: center; gap: 16px; padding: 12px 30px; border-top: 1px solid var(--line);
+    background: rgba(5, 9, 13, 0.85);
+  }
+  .status .text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+  .status .text b { color: var(--text); font-weight: 600; }
+  .status .prog { width: 260px; height: 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); overflow: hidden; }
+  .status .prog i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .2s; }
+  .status .ver { color: var(--faint); font-size: 12px; }
+  .status.ready .text b { color: var(--good); }
+  .status.failed .text b { color: var(--bad); }
+
+  /* Launch overlay */
+  .overlay {
+    position: fixed; inset: 0; z-index: 10; display: none; place-items: center;
+    background:
+      radial-gradient(600px 420px at 50% 42%, rgba(30, 90, 120, 0.35), transparent 70%),
+      rgba(4, 8, 12, 0.97);
+    backdrop-filter: blur(6px);
+  }
+  .overlay.on { display: grid; animation: fade .25s ease-out; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  .launch { text-align: center; width: 520px; }
+  .rings { position: relative; width: 150px; height: 150px; margin: 0 auto 30px; }
+  .rings i {
+    position: absolute; inset: 0; border-radius: 50%; border: 2px solid transparent;
+    border-top-color: var(--accent); border-right-color: rgba(54, 208, 240, 0.3);
+    animation: spin 1.4s linear infinite; filter: drop-shadow(0 0 6px var(--glow));
+  }
+  .rings i:nth-child(2) { inset: 18px; border-top-color: var(--accent2); animation-duration: 2s; animation-direction: reverse; }
+  .rings i:nth-child(3) { inset: 36px; border-top-color: var(--good); animation-duration: 2.6s; }
+  .rings b { position: absolute; inset: 0; display: grid; place-items: center; font-size: 26px; font-weight: 800; color: var(--accent); text-shadow: 0 0 14px var(--glow); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .launch h3 { margin: 0 0 8px; font-size: 24px; }
+  .launch p { color: var(--dim); margin: 0 0 26px; }
+  .steps { display: flex; justify-content: center; gap: 10px; margin-bottom: 30px; }
+  .steps span { font-size: 12px; color: var(--faint); padding: 6px 12px; border-radius: 20px; border: 1px solid var(--line); }
+  .steps span.done { color: var(--good); border-color: rgba(79, 227, 154, 0.35); }
+  .steps span.now { color: var(--accent); border-color: rgba(54, 208, 240, 0.45); box-shadow: 0 0 14px rgba(54, 208, 240, 0.2); }
+</style>
+</head>
+<body>
+<div class="backdrop"></div>
+<div class="spores" id="spores"></div>
+
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <div class="mark"><b>A</b></div>
+      <div><h1>AvatarMP</h1><small>Closed beta</small></div>
+    </div>
+    <nav class="nav">
+      <button class="on" data-view="servers">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1" fill="currentColor"/><circle cx="7" cy="17" r="1" fill="currentColor"/></svg>
+        Servers
+      </button>
+      <button data-view="news">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h13a3 3 0 0 1 3 3v11H7a3 3 0 0 1-3-3z"/><path d="M8 9h8M8 13h8"/></svg>
+        What's new
+      </button>
+      <button data-view="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        Settings
+      </button>
+    </nav>
+    <div class="spacer"></div>
+    <div class="me">
+      <div class="avatar" id="meInitial">?</div>
+      <div class="who"><b id="meName">Player</b><span>Ready to explore Pandora</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="top">
+      <div>
+        <h2 id="title">Servers</h2>
+        <div class="sub" id="subtitle">Pick a server and jump straight into Pandora.</div>
+      </div>
+      <div class="grow"></div>
+      <div class="search" id="searchBox">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search" placeholder="Search servers">
+      </div>
+      <div class="icon-btn" id="refresh" title="Refresh">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+      </div>
+    </div>
+
+    <section class="view on" id="view-servers">
+      <div class="head-row"><span>Server</span><span>Players</span><span>Ping</span><span></span></div>
+      <div id="servers"></div>
+    </section>
+
+    <section class="view" id="view-news">
+      <div id="news"></div>
+    </section>
+
+    <section class="view" id="view-settings">
+      <div class="card">
+        <div class="field">
+          <label>Nickname</label>
+          <div class="row"><input class="input" id="nickname" maxlength="32" spellcheck="false"></div>
+        </div>
+        <div class="field">
+          <label>Game folder</label>
+          <div class="row"><input class="input" id="gamePath" readonly><button class="ghost" id="chooseFolder">Browse</button></div>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label>Build</label>
+          <div class="row"><input class="input" id="buildInfo" readonly></div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="status" id="statusBar">
+      <div class="text" id="statusText"><b>Starting...</b></div>
+      <div class="prog"><i id="progress"></i></div>
+      <div class="ver" id="version"></div>
+    </footer>
+  </main>
+</div>
+
+<div class="overlay" id="overlay">
+  <div class="launch">
+    <div class="rings"><i></i><i></i><i></i><b>A</b></div>
+    <h3 id="launchTitle">Launching Avatar: Frontiers of Pandora</h3>
+    <p id="launchText">Joining server...</p>
+    <div class="steps">
+      <span id="step1">Ubisoft Connect</span>
+      <span id="step2">Game</span>
+      <span id="step3">Joining</span>
+    </div>
+    <button class="ghost" id="back">Back to servers</button>
+  </div>
+</div>
+
+<script>
+  // Talks to the launcher (AvatarMPLauncher.exe, WebView2). Opened as a plain page it shows sample data.
+  const host = window.chrome && window.chrome.webview ? window.chrome.webview : null;
+  const send = (message) => host && host.postMessage(JSON.stringify(message));
+  const $ = (id) => document.getElementById(id);
+  let state = { phase: "checking", status: "Starting...", progress: 0, servers: [], notes: [], nickname: "", game: "", version: "" };
+
+  // Spores
+  for (let i = 0; i < 26; i++) {
+    const s = document.createElement("i");
+    s.style.left = Math.random() * 100 + "%";
+    s.style.top = 40 + Math.random() * 70 + "%";
+    s.style.animationDuration = 9 + Math.random() * 12 + "s";
+    s.style.animationDelay = -Math.random() * 20 + "s";
+    if (Math.random() < 0.35) s.style.background = "#7b6cff";
+    $("spores").appendChild(s);
+  }
+
+  // Navigation
+  const titles = {
+    servers: ["Servers", "Pick a server and jump straight into Pandora."],
+    news: ["What's new", "Changes in the latest build."],
+    settings: ["Settings", "Your name in game, and where the game is."],
+  };
+  document.querySelectorAll(".nav button").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll(".nav button").forEach((x) => x.classList.toggle("on", x === b));
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + b.dataset.view));
+    $("title").textContent = titles[b.dataset.view][0];
+    $("subtitle").textContent = titles[b.dataset.view][1];
+    $("searchBox").style.visibility = $("refresh").style.visibility = b.dataset.view === "servers" ? "visible" : "hidden";
+  }));
+
+  const escape = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function renderServers() {
+    const filter = $("search").value.trim().toLowerCase();
+    const ready = state.phase === "ready";
+    const list = state.servers.filter((s) => !filter || (s.name + " " + (s.description || "") + " " + (s.tags || []).join(" ")).toLowerCase().includes(filter));
+    if (!list.length) {
+      $("servers").innerHTML = `<div class="empty">${state.servers.length ? "No server matches your search." : "Looking for servers..."}</div>`;
+      return;
+    }
+    $("servers").innerHTML = list.map((s) => {
+      const up = s.online === true, down = s.online === false;
+      const max = s.max || 16, players = s.players ?? 0;
+      const ping = s.ping == null ? "—" : s.ping + " ms";
+      const pingClass = s.ping == null ? "" : s.ping < 80 ? "good" : s.ping < 160 ? "mid" : "bad";
+      const label = !ready ? (state.phase === "failed" ? "UNAVAILABLE" : "UPDATING") : down ? "OFFLINE" : "CONNECT";
+      return `<div class="server">
+        <div>
+          <div class="name"><span class="dot ${up ? "up" : down ? "down" : ""}"></span>${escape(s.name)}</div>
+          <div class="desc">${escape(s.description || "")}</div>
+          <div class="tags">${(s.tags || []).map((t) => `<span class="tag">${escape(t)}</span>`).join("")}</div>
+        </div>
+        <div class="players"><b>${up ? players : "—"}</b> <span>/ ${max}</span><div class="bar"><i style="width:${up ? Math.min(100, players / max * 100) : 0}%"></i></div></div>
+        <div class="ping ${pingClass}">${ping}</div>
+        <button class="connect" data-host="${escape(s.host)}" data-port="${s.port}" data-name="${escape(s.name)}" ${!ready || down ? "disabled" : ""}>${label}</button>
+      </div>`;
+    }).join("");
+    document.querySelectorAll(".connect").forEach((b) => b.addEventListener("click", () => {
+      send({ type: "connect", host: b.dataset.host, port: Number(b.dataset.port), name: b.dataset.name });
+      if (!host) { state.phase = "launching"; state.joining = b.dataset.name; render(); }
+    }));
+  }
+
+  function renderNews() {
+    $("news").innerHTML = `<div class="card"><h3>Build ${escape(state.version || "—")}</h3><div class="meta">Closed beta</div>
+      <ul>${(state.notes.length ? state.notes : ["No notes for this build."]).map((n) => `<li>${escape(n)}</li>`).join("")}</ul></div>`;
+  }
+
+  function render() {
+    renderServers();
+    renderNews();
+    const bar = $("statusBar");
+    bar.classList.toggle("ready", state.phase === "ready");
+    bar.classList.toggle("failed", state.phase === "failed" || state.phase === "nogame");
+    $("statusText").innerHTML = `<b>${escape(state.status)}</b>`;
+    $("progress").style.width = Math.round((state.progress || 0) * 100) + "%";
+    $("version").textContent = state.version ? "Build " + state.version : "";
+    if (document.activeElement !== $("nickname")) $("nickname").value = state.nickname || "";
+    $("gamePath").value = state.game || "Not found";
+    $("buildInfo").value = state.version || "";
+    $("meName").textContent = state.nickname || "Player";
+    $("meInitial").textContent = (state.nickname || "?").trim().charAt(0).toUpperCase() || "?";
+
+    const launching = state.phase === "launching" || state.phase === "ingame";
+    $("overlay").classList.toggle("on", launching);
+    if (launching) {
+      const step = state.phase === "ingame" ? 3 : state.gameStarted ? 2 : 1;
+      ["step1", "step2", "step3"].forEach((id, i) => { $(id).className = i + 1 < step ? "done" : i + 1 === step ? "now" : ""; });
+      $("launchTitle").textContent = state.phase === "ingame" ? "Playing on " + (state.joining || "the server") : "Launching Avatar: Frontiers of Pandora";
+      $("launchText").textContent = state.phase === "ingame" ? "Have fun on Pandora. This window comes back when the game closes." : "Joining " + (state.joining || "the server") + " as " + (state.nickname || "Player") + "...";
+    }
+  }
+
+  $("search").addEventListener("input", renderServers);
+  $("refresh").addEventListener("click", () => send({ type: "refresh" }));
+  $("chooseFolder").addEventListener("click", () => send({ type: "chooseFolder" }));
+  $("back").addEventListener("click", () => { send({ type: "back" }); if (!host) { state.phase = "ready"; render(); } });
+  $("nickname").addEventListener("change", () => send({ type: "nickname", value: $("nickname").value.trim() }));
+
+  if (host) {
+    host.addEventListener("message", (e) => { state = Object.assign(state, typeof e.data === "string" ? JSON.parse(e.data) : e.data); render(); });
+    send({ type: "ready" });
+  } else {
+    state = {
+      phase: "ready", status: "Up to date. Ready to play.", progress: 1, version: "da1cef5 2026-11-18", nickname: "xl0g",
+      game: "C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games\\AFOP",
+      notes: ["PvP: guns and bows damage other players", "Health bars under player names", "Other players see your outfit", "Starting loadout: six weapons and all ammo", "New tabbed F8 menu"],
+      servers: [
+        { name: "AvatarMP Official #1", description: "Freeroam, PvP on. Hosted by xl0g.", tags: ["Freeroam", "PvP", "EU"], host: "a.ply.gg", port: 1, online: true, players: 7, max: 16, ping: 34 },
+        { name: "Kinglor Roleplay", description: "Na'vi clans, hunting and trading. Whitelist.", tags: ["Roleplay", "FR"], host: "b.ply.gg", port: 1, online: true, players: 12, max: 16, ping: 58 },
+        { name: "Dev test", description: "Nightly builds, things break here.", tags: ["Test"], host: "c.ply.gg", port: 1, online: false, players: 0, max: 8, ping: null },
+      ],
+    };
+    if (location.hash === "#launching") { state.phase = "launching"; state.gameStarted = true; state.joining = "AvatarMP Official #1"; }
+    render();
+  }
+</script>
+</body>
+</html>
