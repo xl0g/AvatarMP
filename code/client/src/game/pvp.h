@@ -38,6 +38,9 @@ namespace AvatarMP::Game {
     bool HasDied(uintptr_t agent);
     // That character was brought back to life (its death forgotten).
     void ForgetDeath(uintptr_t agent);
+    // Game's server thread: health back to the agent's maximum; whether it is dead.
+    bool HealFully(uintptr_t agent);
+    bool IsDeadAgent(uintptr_t agent);
     // Whether that player's character is dead here (its body is then left where it fell).
     bool IsDeadHere(uint64_t playerId);
     // Damage we take from another player, applied on the next server tick.

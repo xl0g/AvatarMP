@@ -15,6 +15,7 @@
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
 #include "shared/rpc/game_rules.h"
+#include "shared/rpc/player_action.h"
 #include "shared/constants.h"
 #include "game/pvp.h"
 
@@ -145,6 +146,12 @@ namespace AvatarMP::Core {
         Game::InitPvp();
         Game::InitHumanCamera();
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
+            // Done to our own character by the server's commands (/tp, /heal, /revive).
+            net->RegisterRPC<Shared::RPC::PlayerAction>([](const Shared::RPC::PlayerAction &action, MafiaNet::Packet *) {
+                if (action.kind >= 1 && action.kind <= 3) {
+                    Game::QueueLocalAction(action.kind, action.position, action.heading);
+                }
+            });
             // The server's rules for the session.
             net->RegisterRPC<Shared::RPC::GameRules>([this](const Shared::RPC::GameRules &rules, MafiaNet::Packet *) {
                 Game::SetPvpRules(rules.pvp != 0, rules.shotScale, rules.arrowDamage);

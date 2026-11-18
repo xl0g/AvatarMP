@@ -558,6 +558,15 @@ namespace AvatarMP::Game {
             }
         }
 
+        // --- Actions on our own character from the server (/tp, /heal, /revive) ---
+        struct LocalAction {
+            int kind;
+            float position[3];
+            float heading;
+        };
+        std::mutex gActionMutex;
+        std::vector<LocalAction> gActions;
+
         // --- Looks (appearance.cpp) ---
         using Look_t = Shared::Entities::PlayerLook;
         std::mutex gLookMutex;
@@ -1022,6 +1031,24 @@ namespace AvatarMP::Game {
                     ProcessPvp(agent, characters);
                 }
                 SummonPending(agent);
+                {
+                    std::vector<LocalAction> actions;
+                    {
+                        std::lock_guard lock(gActionMutex);
+                        actions.swap(gActions);
+                    }
+                    for (const auto &action : actions) {
+                        // A teleport (and a revive) goes through the game's own player teleport: our
+                        // real client acknowledges it as for any respawn.
+                        if (action.kind == 1 || (action.kind == 3 && IsDeadAgent(agent))) {
+                            Core::Trace("native: %s to %.1f %.1f %.1f: %s", action.kind == 1 ? "teleported" : "revived", action.position[0], action.position[1], action.position[2],
+                                StartRespawn(agent, action.position, action.heading) ? "started" : "FAILED");
+                        }
+                        else {
+                            Core::Trace("native: healed: %s", HealFully(agent) ? "yes" : "FAILED");
+                        }
+                    }
+                }
                 Shared::Entities::PlayerWeapon weapon;
                 if (ReadWeapon(agent, weapon)) {
                     std::lock_guard lock(gLookMutex);
@@ -1347,6 +1374,11 @@ namespace AvatarMP::Game {
             gServerLoadout = std::move(items);
         }
         gServerLoadoutKnown = true;
+    }
+
+    void QueueLocalAction(int kind, const float *position, float heading) {
+        std::lock_guard lock(gActionMutex);
+        gActions.push_back({kind, {position[0], position[1], position[2]}, heading});
     }
 
     bool IsLocalInWorld() {

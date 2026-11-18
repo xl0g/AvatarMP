@@ -7,6 +7,7 @@
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
 #include "shared/rpc/game_rules.h"
+#include "shared/rpc/player_action.h"
 
 #include <core_modules.h>
 #include <http/webserver.h>
@@ -20,6 +21,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <iterator>
 #include <cmath>
@@ -388,7 +390,80 @@ namespace AvatarMP {
         Framework::Logging::GetLogger("Chat")->info("Server: {}", text);
     }
 
-    void Server::OnChatCommand(uint64_t, const std::string &, const std::string &command, const std::vector<std::string> &args) {
+    void Server::OnChatCommand(uint64_t senderNetworkId, const std::string &, const std::string &command, const std::vector<std::string> &args) {
+        // /tp <name>, /heal [name], /revive <name>: done to a player's own character by their game.
+        if (command == "tp" || command == "heal" || command == "revive") {
+            auto *net         = GetNetworkingEngine()->GetNetworkServer();
+            auto *replication = Replication(*this);
+            if (!net || !replication) {
+                return;
+            }
+            const auto lower = [](std::string text) {
+                std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+                return text;
+            };
+            Shared::Entities::PlayerEntity *sender = nullptr, *named = nullptr;
+            const std::string wanted = args.empty() ? "" : lower(args[0]);
+            replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+                auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
+                if (!player) {
+                    return;
+                }
+                if (player->GetNetworkID() == senderNetworkId) {
+                    sender = player;
+                }
+                // A name, or its start.
+                if (!wanted.empty() && !named && lower(player->nickname).rfind(wanted, 0) == 0) {
+                    named = player;
+                }
+            });
+            if (!sender) {
+                return;
+            }
+            if (!wanted.empty() && !named) {
+                Say(fmt::format("No player named {}.", args[0]));
+                return;
+            }
+            const auto headingOf = [](const glm::quat &q) {
+                return std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+            };
+            Shared::RPC::PlayerAction action;
+            Shared::Entities::PlayerEntity *target = nullptr;
+            if (command == "tp") {
+                if (!named || named == sender) {
+                    Say("/tp <name>: to that player.");
+                    return;
+                }
+                target      = sender;
+                action.kind = Shared::RPC::PlayerAction::Teleport;
+                // A step behind them.
+                const float heading = headingOf(named->rotation);
+                action.position[0]  = named->position.x - 2.0f * std::sin(heading);
+                action.position[1]  = named->position.y;
+                action.position[2]  = named->position.z - 2.0f * std::cos(heading);
+                action.heading      = heading;
+                Say(fmt::format("{} goes to {}.", sender->nickname, named->nickname));
+            }
+            else {
+                target      = named ? named : sender;
+                action.kind = command == "heal" ? Shared::RPC::PlayerAction::Heal : Shared::RPC::PlayerAction::Revive;
+                action.position[0] = target->position.x;
+                action.position[1] = target->position.y;
+                action.position[2] = target->position.z;
+                action.heading     = headingOf(target->rotation);
+                Say(fmt::format("{} {} {}.", sender->nickname, command == "heal" ? "heals" : "revives", target->nickname));
+            }
+            // The bot has no game: its health is kept here.
+            if (target->GetNetworkID() == _botId) {
+                _botHealth = target->maxHealth > 0.0f ? target->maxHealth : 100.0f;
+                _botDiedAt = 0.0;
+                return;
+            }
+            net->SendRPC(action, MafiaNet::ToGuid(target->ownerGUID));
+            return;
+        }
         // /time <hour>: the world's time for everyone, held there; /time off: each game its own.
         if (command == "time") {
             if (!args.empty() && args[0] != "off") {
@@ -455,7 +530,7 @@ namespace AvatarMP {
             Say(_botLook < 0 ? "The bot looks like you." : fmt::format("The bot is {} with a random face.", how));
         }
         else {
-            Say("/bot follow | stand | record | stop | play | off | look [male|female]");
+            Say("/bot follow | stand | record | stop | play | off | look [male|female]   -   also /tp <name>, /heal [name], /revive <name>, /time <hour>|off");
         }
     }
 

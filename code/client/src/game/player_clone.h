@@ -42,6 +42,8 @@ namespace AvatarMP::Game {
     // Items (16-byte item type GUIDs, counts) put in our own inventory on the next server tick.
     // Whether our own player is in the world (the game's client in its in-game state).
     bool IsLocalInWorld();
+    // From the server: 1 teleport to position/heading, 2 heal, 3 revive (or heal when alive).
+    void QueueLocalAction(int kind, const float *position, float heading);
     // The weapons the server gives on entering the world (GameRules), by item name.
     void SetServerLoadout(std::vector<std::string> items);
     void GiveToMe(const std::vector<std::pair<std::string, int>> &items);

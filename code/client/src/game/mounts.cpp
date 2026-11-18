@@ -487,6 +487,20 @@ namespace AvatarMP::Game {
             return HasAbility_original(self, id);
         }
 
+        // CanCallMount(agent, int* type, u8 force) 0x14210BC80: also refuses in some areas ("unavailable
+        // in this area"): allowed everywhere for the session.
+        using CanCallMount_t                  = bool(__fastcall *)(uintptr_t, int *, uint8_t);
+        CanCallMount_t CanCallMount_original  = nullptr;
+
+        bool __fastcall CanCallMount(uintptr_t agent, int *type, uint8_t force) {
+            const bool allowed = CanCallMount_original(agent, type, force);
+            static int traces  = 0;
+            if (!allowed && traces++ < 5) {
+                Core::Trace("mount: the game refused a mount call here (type %d): allowed anyway", type ? *type : -1);
+            }
+            return true;
+        }
+
         // The game's own call (BansheeCallRequest 0x140B3D340, as the whistle's request): a 0x40-byte
         // request, kind at +0x28.
         using CallRequest_t          = void(__fastcall *)(uintptr_t, void *);
@@ -748,6 +762,10 @@ namespace AvatarMP::Game {
             const bool unlockOk = PrologueIs(perm, "\x48\x83\xEC\x38\x48\x8B\x41\x08\x0F\x57\xC0", 11) && PrologueIs(ability, "\x40\x55\x48\x8B\xEC\x48\x83\xEC\x30\x48\x8B\x41\x08", 13)
                                   && MH_CreateHook(reinterpret_cast<void *>(perm), reinterpret_cast<LPVOID>(&HasPerm), reinterpret_cast<void **>(&HasPerm_original)) == MH_OK
                                   && MH_CreateHook(reinterpret_cast<void *>(ability), reinterpret_cast<LPVOID>(&HasAbility), reinterpret_cast<void **>(&HasAbility_original)) == MH_OK;
+            const uintptr_t canCallMount = gBase + 0x210BC80;
+            const bool areaOk = PrologueIs(canCallMount, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x57\x41\x56\x41\x57\x48\x83\xEC\x20\x48\x8B\xE9\x45\x0F", 29)
+                                && MH_CreateHook(reinterpret_cast<void *>(canCallMount), reinterpret_cast<LPVOID>(&CanCallMount), reinterpret_cast<void **>(&CanCallMount_original)) == MH_OK;
+            Core::Trace("mount: mount calls everywhere: %s", areaOk ? "yes" : "NOT hooked");
             gCallRequest = PrologueIs(request, "\x48\x89\x54\x24\x10\x48\x89\x4C\x24\x08\x55\x56\x57\x41\x55\x48", 16) ? reinterpret_cast<CallRequest_t>(request) : nullptr;
             gCanCall     = PrologueIs(canCall, "\x48\x89\x5C\x24\x10\x48\x89\x74\x24\x18\x57\x48\x83\xEC\x20\x48", 16) ? reinterpret_cast<CanCallBanshee_t>(canCall) : nullptr;
             Core::Trace("mount: ikran unlock %s, call request %p, can-call %p", unlockOk ? "granted for the session" : "NOT hooked", reinterpret_cast<void *>(gCallRequest), reinterpret_cast<void *>(gCanCall));
