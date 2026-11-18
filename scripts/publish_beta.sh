@@ -36,7 +36,8 @@ if [[ ${1:-} != --no-build ]]; then
         "$repo/scripts/build_windows_container.sh" "$target" Release
     done
     "$repo/scripts/fetch_webview2.sh"
-    FW_CMAKE_ARGS="${FW_CMAKE_ARGS:-} -DAVATARMP_UPDATE_URL=$url" "$repo/scripts/build_windows_container.sh" AvatarMPLauncher Release
+    printf '%s\n' "$url" > "$repo/code/launcher/update_url.txt"
+    "$repo/scripts/build_windows_container.sh" AvatarMPLauncher Release
 fi
 [[ -f "$repo/_external/redist/msvcp140.dll" ]] || { echo "Run scripts/deploy_game.sh once first (it fetches the C++ runtime)" >&2; exit 1; }
 

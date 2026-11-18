@@ -45,3 +45,4 @@ IGNORE
 # The Framework bootstrap and pin are tracked despite the *.cmake rule above.
 !/cmake/
 !/cmake/*.cmake
+code/launcher/update_url.txt

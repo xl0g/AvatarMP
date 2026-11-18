@@ -3,6 +3,15 @@
 # game through Ubisoft Connect joined to the chosen server. Win32 + WebView2 (ui/index.html), no
 # Framework. The WebView2 SDK comes from scripts/fetch_webview2.sh (into _external/webview2).
 set(AVATARMP_UPDATE_URL "" CACHE STRING "Base URL of the published files (manifest.txt and files/)")
+# scripts/publish_beta.sh writes the URL it publishes for here (the build container does not pass
+# cache arguments through); it wins over the cache variable.
+set(AVATARMP_UPDATE_URL_FILE "${CMAKE_CURRENT_SOURCE_DIR}/update_url.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AVATARMP_UPDATE_URL_FILE}")
+if(EXISTS "${AVATARMP_UPDATE_URL_FILE}")
+    file(READ "${AVATARMP_UPDATE_URL_FILE}" AVATARMP_UPDATE_URL)
+    string(STRIP "${AVATARMP_UPDATE_URL}" AVATARMP_UPDATE_URL)
+endif()
+message(STATUS "AvatarMPLauncher update URL: '${AVATARMP_UPDATE_URL}'")
 set(AVATARMP_WEBVIEW2_DIR "${CMAKE_SOURCE_DIR}/_external/webview2" CACHE PATH "WebView2 SDK (WebView2.h, WebView2LoaderStatic.lib)")
 if(NOT EXISTS "${AVATARMP_WEBVIEW2_DIR}/WebView2.h")
     message(FATAL_ERROR "WebView2 SDK not found in ${AVATARMP_WEBVIEW2_DIR}: run scripts/fetch_webview2.sh")
