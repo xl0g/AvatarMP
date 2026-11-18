@@ -373,7 +373,8 @@
       const max = s.max || 16, players = s.players ?? 0;
       const ping = s.ping == null ? "—" : s.ping + " ms";
       const pingClass = s.ping == null ? "" : s.ping < 80 ? "good" : s.ping < 160 ? "mid" : "bad";
-      const label = !ready ? (state.phase === "failed" ? "UNAVAILABLE" : "UPDATING") : down ? "OFFLINE" : "CONNECT";
+      // No answer to the player count does not mean the game port is closed: joining stays possible.
+      const label = !ready ? (state.phase === "failed" ? "UNAVAILABLE" : "UPDATING") : "CONNECT";
       return `<div class="server">
         <div>
           <div class="name"><span class="dot ${up ? "up" : down ? "down" : ""}"></span>${escape(s.name)}</div>
@@ -382,7 +383,7 @@
         </div>
         <div class="players"><b>${up ? players : "—"}</b> <span>/ ${max}</span><div class="bar"><i style="width:${up ? Math.min(100, players / max * 100) : 0}%"></i></div></div>
         <div class="ping ${pingClass}">${ping}</div>
-        <button class="connect" data-host="${escape(s.host)}" data-port="${s.port}" data-name="${escape(s.name)}" ${!ready || down ? "disabled" : ""}>${label}</button>
+        <button class="connect" data-host="${escape(s.host)}" data-port="${s.port}" data-name="${escape(s.name)}" ${!ready ? "disabled" : ""}>${label}</button>
       </div>`;
     }).join("");
     document.querySelectorAll(".connect").forEach((b) => b.addEventListener("click", () => {
