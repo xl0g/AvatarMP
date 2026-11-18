@@ -580,8 +580,9 @@ namespace AvatarMP::Core {
                 me.heading     = local.heading;
                 me.velocity[0] = _localVelocity.x;
                 me.velocity[1] = _localVelocity.z;
-                // Animated and placed on our pose every frame on this client (puppet_animation).
-                Game::PublishAnimationPoses(&me, 1);
+                // Not placed or animated on this client: driving its animation here did nothing (its
+                // walk only plays when it walks on the game's server), and placing it fought that.
+                Game::PublishAnimationPoses(nullptr, 0);
                 Game::SetRemotePlayers({me});
                 Game::SetAgentVisible(local.entity, false);
                 Game::SetPhantomlessConfig(_humanConfig);
@@ -589,9 +590,8 @@ namespace AvatarMP::Core {
                 // Movement animation only (crouch/jump state requests made the human crouch and aim).
                 Game::SetPuppetAnimation(true);
                 Game::SetPuppetMotionOnly(true);
-                // Placed on the game's server too (move orders lagged and fought the animation
-                // driven here: it leaned in turns and played the wrong moves).
-                Game::SetExactPlacement(true);
+                // Walked to our pose by move orders on the game's server: its own walk and run.
+                Game::SetExactPlacement(false);
                 _humanShown = true;
             }
             else {
