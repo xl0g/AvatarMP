@@ -547,15 +547,19 @@ namespace AvatarMP::Game {
             {
                 std::lock_guard lock(gMutex);
                 // Dead for its player, or still dead here (not brought back yet): left where it fell.
-                gDead[character.playerId] = character.health <= 0.0f || now <= 0.0f;
+                gDead[character.playerId] = now <= 0.0f;
                 if (now <= 0.0f && std::find(gDiedAgents.begin(), gDiedAgents.end(), character.agent) == gDiedAgents.end()) {
                     gDiedAgents.push_back(character.agent);
                 }
             }
             if (character.health <= 0.0f) {
-                if (now > 0.0f) {
-                    Kill(character.agent);
-                    Core::Trace("pvp: player %llu died", static_cast<unsigned long long>(character.playerId));
+                // (Not killed here: bringing a dead character back crashed the game, by a new character
+                // at the second respawn and by the game's respawn at once, 2026-11-19. Its player dies
+                // and respawns in their own game; here it stays up until they come back.)
+                static uint64_t traced = 0;
+                if (traced != character.playerId) {
+                    traced = character.playerId;
+                    Core::Trace("pvp: player %llu died (their character is left standing here)", static_cast<unsigned long long>(character.playerId));
                 }
             }
             else if (now <= 0.0f) {

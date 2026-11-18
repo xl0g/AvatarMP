@@ -515,6 +515,7 @@ namespace AvatarMP::Game {
         // (tp = *(agent+0x6A8)); its state +0xC8 waits at 5 for a client acknowledgement (+0xD4) our
         // characters never send, and at 6 for +0xD0 to clear: both given here, each tick.
         using RespawnAt_t        = bool(__fastcall *)(uintptr_t, const float *, float, const int *);
+        uintptr_t gLocalForRespawn = 0; // our own agent: its respawn (teleports, revives) is fine
         RespawnAt_t gRespawnAt   = nullptr;
         bool gRespawnResolved    = false;
 
@@ -525,7 +526,10 @@ namespace AvatarMP::Game {
                 gRespawnAt       = found == gBase + 0xD68360 ? reinterpret_cast<RespawnAt_t>(found) : nullptr;
                 Core::Trace("native: RespawnAt %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0xD68360));
             }
-            if (!gRespawnAt) {
+            // (The game's respawn crashed for a character of ours, 0x140E05983: it notifies a client we
+            // do not have. A character that died here is replaced by a new one instead.)
+            constexpr bool kGameRespawn = false;
+            if (!gRespawnAt || (!kGameRespawn && agent != gLocalForRespawn)) {
                 return false;
             }
             __try {
@@ -1037,6 +1041,7 @@ namespace AvatarMP::Game {
                         std::lock_guard lock(gActionMutex);
                         actions.swap(gActions);
                     }
+                    gLocalForRespawn = agent;
                     for (const auto &action : actions) {
                         // A teleport (and a revive) goes through the game's own player teleport: our
                         // real client acknowledges it as for any respawn.
