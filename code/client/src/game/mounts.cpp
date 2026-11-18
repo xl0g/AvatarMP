@@ -501,6 +501,31 @@ namespace AvatarMP::Game {
             return true;
         }
 
+        // The call's failure (0x140BF97B0(mc, code, extra), written to the replicated failure block):
+        // logged, to know which check refused ("unavailable in this area"...; mounts_v3.md 3.3).
+        using CallFailure_t                 = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t);
+        CallFailure_t CallFailure_original  = nullptr;
+
+        int ReadCode(uintptr_t value) {
+            if (value < 0x10000) {
+                return static_cast<int>(value);
+            }
+            __try {
+                return *reinterpret_cast<const int *>(value);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
+            }
+        }
+
+        void __fastcall CallFailure(uintptr_t mc, uintptr_t code, uintptr_t extra) {
+            static int traces = 0;
+            if (traces++ < 20) {
+                Core::Trace("mount: the call was refused: code %d (raw %p), extra %p", ReadCode(code), reinterpret_cast<void *>(code), reinterpret_cast<void *>(extra));
+            }
+            CallFailure_original(mc, code, extra);
+        }
+
         // The game's own call (BansheeCallRequest 0x140B3D340, as the whistle's request): a 0x40-byte
         // request, kind at +0x28.
         using CallRequest_t          = void(__fastcall *)(uintptr_t, void *);
@@ -766,6 +791,10 @@ namespace AvatarMP::Game {
             const bool areaOk = PrologueIs(canCallMount, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x57\x41\x56\x41\x57\x48\x83\xEC\x20\x48\x8B\xE9\x45\x0F", 29)
                                 && MH_CreateHook(reinterpret_cast<void *>(canCallMount), reinterpret_cast<LPVOID>(&CanCallMount), reinterpret_cast<void **>(&CanCallMount_original)) == MH_OK;
             Core::Trace("mount: mount calls everywhere: %s", areaOk ? "yes" : "NOT hooked");
+            const uintptr_t failure = gBase + 0xBF97B0;
+            const bool failureOk    = PrologueIs(failure, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x48\x89\x7C\x24\x20\x41\x56\x48\x83\xEC\x30", 26)
+                                   && MH_CreateHook(reinterpret_cast<void *>(failure), reinterpret_cast<LPVOID>(&CallFailure), reinterpret_cast<void **>(&CallFailure_original)) == MH_OK;
+            Core::Trace("mount: call failures %s", failureOk ? "logged" : "NOT hooked");
             gCallRequest = PrologueIs(request, "\x48\x89\x54\x24\x10\x48\x89\x4C\x24\x08\x55\x56\x57\x41\x55\x48", 16) ? reinterpret_cast<CallRequest_t>(request) : nullptr;
             gCanCall     = PrologueIs(canCall, "\x48\x89\x5C\x24\x10\x48\x89\x74\x24\x18\x57\x48\x83\xEC\x20\x48", 16) ? reinterpret_cast<CanCallBanshee_t>(canCall) : nullptr;
             Core::Trace("mount: ikran unlock %s, call request %p, can-call %p", unlockOk ? "granted for the session" : "NOT hooked", reinterpret_cast<void *>(gCallRequest), reinterpret_cast<void *>(gCanCall));
