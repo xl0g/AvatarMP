@@ -677,8 +677,20 @@ namespace {
                 gUpdating = false;
                 return;
             }
-            // A file in use (the game still running) cannot be replaced.
-            if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            // A file in use (a game still running, or one left in the background) cannot be replaced,
+            // but it can be renamed aside: the new one then takes its name (the old copy is removed on
+            // a later run).
+            bool placed = MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+            if (!placed) {
+                const fs::path aside = fs::path(target.wstring() + L".old");
+                fs::remove(aside, error);
+                placed = MoveFileExW(target.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING) && MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
+                if (placed) {
+                    Log("updated " + entry->path + " (the old one, in use, put aside)");
+                    MoveFileExW(aside.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+                }
+            }
+            if (!placed) {
                 fs::remove(temporary, error);
                 Set("failed", "Cannot replace " + entry->path + ": close the game, then refresh.");
                 gUpdating = false;
