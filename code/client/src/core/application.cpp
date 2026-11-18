@@ -108,6 +108,12 @@ namespace AvatarMP::Core {
                 std::remove(connectFile.c_str());
             }
         }
+        // From the very start, as FiveM: our screen over the game's warnings, intro and menu, and the
+        // server joined at once (the launcher's pick, else the last one known).
+        _loading              = true;
+        _loadingAt            = GetTickCount64();
+        _autoConnect          = true;
+        _connectWindowVisible = false;
         Shared::Entities::RegisterEntities();
         ClientPlayer::Register();
         Game::InitLocalPlayer();
@@ -361,6 +367,12 @@ namespace AvatarMP::Core {
             return;
         }
         if (down && vk == VK_F8) {
+            // Over the loading screen: leave it for the menu.
+            if (_loading) {
+                _loading              = false;
+                _connectWindowVisible = true;
+                return;
+            }
             _connectWindowVisible = !_connectWindowVisible;
             return;
         }
@@ -699,14 +711,14 @@ namespace AvatarMP::Core {
 
         // Our player in the world (spawned somewhere real) for a moment: fade out.
         Game::LocalPlayerState player;
-        const bool inWorld = phase == Phase::InGame && Game::IsInGameStage() && Game::ReadLocalPlayer(player) && (player.position[0] != 0.0f || player.position[2] != 0.0f);
+        const bool inWorld = phase == Phase::InGame && Game::IsLocalInWorld() && Game::ReadLocalPlayer(player) && (player.position[0] != 0.0f || player.position[2] != 0.0f);
         if (inWorld && !_inWorldAt) {
             _inWorldAt = now;
         }
         if (!inWorld && !_fadeAt) {
             _inWorldAt = 0;
         }
-        if (_inWorldAt && !_fadeAt && now - _inWorldAt > 2500) {
+        if (_inWorldAt && !_fadeAt && now - _inWorldAt > 3500) {
             _fadeAt = now;
         }
         // A failure is shown for a while, then the menu takes over.
@@ -819,7 +831,7 @@ namespace AvatarMP::Core {
         draw->AddRectFilledMultiColor(ImVec2(size.x * sweep, barY), ImVec2(size.x * (sweep + 0.2f), size.y), colour(54, 208, 240, 0.0f), colour(123, 108, 255, 0.9f), colour(123, 108, 255, 0.9f),
             colour(54, 208, 240, 0.0f));
         const std::string version = fmt::format("AvatarMP {}", AvatarMP::Version::rel);
-        draw->AddText(font, 16.0f * scale, ImVec2(left, size.y - 40.0f * scale), colour(80, 105, 115), version.c_str());
+        draw->AddText(font, 16.0f * scale, ImVec2(left, size.y - 40.0f * scale), colour(80, 105, 115), (version + "   \xC2\xB7   F8: menu").c_str());
     }
 
     void Application::DrawNametags() {

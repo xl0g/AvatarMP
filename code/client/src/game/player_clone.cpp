@@ -591,6 +591,8 @@ namespace AvatarMP::Game {
             ULONGLONG diedAt = 0;
         };
         std::vector<Clone> gClones;
+        // Our own game client is in the world (state 11), seen on the server thread.
+        std::atomic_bool gLocalInWorld {false};
         bool gBroken = false;
         ULONGLONG gLastAttempt = 0;
 
@@ -1085,6 +1087,7 @@ namespace AvatarMP::Game {
                 ReadInt(real + kClientState, &state);
             }
             const ULONGLONG at = GetTickCount64();
+            gLocalInWorld = agent && state == 11;
             if (agent && state == 11) {
                 SetShooter(agent);
                 {
@@ -1400,6 +1403,10 @@ namespace AvatarMP::Game {
         for (auto &[id, mount] : mounts) {
             gRemoteMounts[id] = mount;
         }
+    }
+
+    bool IsLocalInWorld() {
+        return gLocalInWorld.load();
     }
 
     void GiveToMe(const std::vector<std::pair<std::string, int>> &items) {

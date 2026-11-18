@@ -40,6 +40,8 @@ namespace AvatarMP::Game {
     // Weapons (weapons.h): ours as the game has it now, and the remote players' for their characters.
     bool GetLocalWeapon(Shared::Entities::PlayerWeapon &weapon);
     // Items (16-byte item type GUIDs, counts) put in our own inventory on the next server tick.
+    // Whether our own player is in the world (the game's client in its in-game state).
+    bool IsLocalInWorld();
     void GiveToMe(const std::vector<std::pair<std::string, int>> &items);
     // The remote players' mounts (mounts.h), for their characters.
     // Client main thread, every frame: hair, tattoos and gear dressed on the remote replicas.
