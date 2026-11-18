@@ -607,6 +607,12 @@ namespace AvatarMP::Game {
         Core::Trace("pvp: rules from the server: %s, shot scale %.2f, arrow damage %.0f", on ? "on" : "off", gShotScale.load(), gArrowDamage.load());
     }
 
+    void ForgetDeath(uintptr_t agent) {
+        std::lock_guard lock(gMutex);
+        gDiedAgents.erase(std::remove(gDiedAgents.begin(), gDiedAgents.end(), agent), gDiedAgents.end());
+        gMirrored.erase(agent);
+    }
+
     bool HasDied(uintptr_t agent) {
         std::lock_guard lock(gMutex);
         return std::find(gDiedAgents.begin(), gDiedAgents.end(), agent) != gDiedAgents.end();

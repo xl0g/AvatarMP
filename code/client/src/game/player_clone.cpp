@@ -510,6 +510,54 @@ namespace AvatarMP::Game {
             return agent;
         }
 
+        // --- Respawn (docs/re/respawn.md): the game's own, on the same character ---
+        // RespawnAt(agent, pos, heading, &style) 0x140D68360 starts the player's teleport controller
+        // (tp = *(agent+0x6A8)); its state +0xC8 waits at 5 for a client acknowledgement (+0xD4) our
+        // characters never send, and at 6 for +0xD0 to clear: both given here, each tick.
+        using RespawnAt_t        = bool(__fastcall *)(uintptr_t, const float *, float, const int *);
+        RespawnAt_t gRespawnAt   = nullptr;
+        bool gRespawnResolved    = false;
+
+        bool StartRespawn(uintptr_t agent, const float *position, float heading) {
+            if (!gRespawnResolved) {
+                gRespawnResolved = true;
+                const auto found = FindPattern("4C 8B DC 49 89 5B 08 49 89 73 10 57 48 81 EC 80 00 00 00 F3");
+                gRespawnAt       = found == gBase + 0xD68360 ? reinterpret_cast<RespawnAt_t>(found) : nullptr;
+                Core::Trace("native: RespawnAt %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0xD68360));
+            }
+            if (!gRespawnAt) {
+                return false;
+            }
+            __try {
+                const int style = 0;
+                return gRespawnAt(agent, position, heading, &style);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Returns the controller's state (-1 unreadable).
+        int PokeRespawn(uintptr_t agent) {
+            __try {
+                const uintptr_t tp = *reinterpret_cast<const uintptr_t *>(agent + 0x6A8);
+                if (!tp) {
+                    return -1;
+                }
+                const int state = *reinterpret_cast<const int *>(tp + 0xC8);
+                if (state == 5) {
+                    *reinterpret_cast<uint8_t *>(tp + 0xD4) = 1;
+                }
+                if (state == 6 && *reinterpret_cast<const int *>(tp + 0xD0) == 6) {
+                    *reinterpret_cast<int *>(tp + 0xD0) = 0;
+                }
+                return state;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
+            }
+        }
+
         // --- Looks (appearance.cpp) ---
         using Look_t = Shared::Entities::PlayerLook;
         std::mutex gLookMutex;
@@ -538,6 +586,7 @@ namespace AvatarMP::Game {
             bool spent       = false; // died: parked for good (its body is gone on the client)
             bool playerDied  = false; // its player was reported dead since it died
             ULONGLONG diedAt = 0;
+            ULONGLONG respawnAt = 0; // the game's respawn running since (docs/re/respawn.md)
         };
         std::vector<Clone> gClones;
         // Our own game client is in the world (state 11), seen on the server thread.
@@ -1108,14 +1157,44 @@ namespace AvatarMP::Game {
                 clone.playerDied = true;
             }
             // Its player died and lives again, or it died here alone and its player is still alive
-            // 8 s on: its body has had time to fall.
-            if (health > 0.0f && (clone.playerDied || now - clone.diedAt > 8000)) {
-                Core::Trace("native: player %llu lives again: character %llu retired, a new one follows", static_cast<unsigned long long>(clone.playerId), static_cast<unsigned long long>(clone.index));
-                clone.spent    = true;
-                clone.playerId = 0;
-                Teleport(clone.agent, kParking, 0.0f);
-                std::lock_guard lock(gMutex);
-                gPlayerOfIndex.erase(clone.index);
+            // 8 s on: its body has had time to fall. Brought back by the game's own respawn, where
+            // its player is (a new character per respawn corrupted the game's memory by the second).
+            if (health > 0.0f && (clone.playerDied || now - clone.diedAt > 8000) && !clone.respawnAt) {
+                RemotePlayerPose pose {};
+                for (const auto &candidate : poses) {
+                    if (candidate.playerId == clone.playerId) {
+                        pose = candidate;
+                    }
+                }
+                const bool started = StartRespawn(clone.agent, pose.position, pose.heading);
+                Core::Trace("native: player %llu lives again: character %llu respawned by the game: %s", static_cast<unsigned long long>(clone.playerId), static_cast<unsigned long long>(clone.index), started ? "started" : "FAILED");
+                if (started) {
+                    clone.respawnAt = now;
+                }
+                else {
+                    // Without it: retired, and a new one made (the old way).
+                    clone.spent    = true;
+                    clone.playerId = 0;
+                    std::lock_guard lock(gMutex);
+                    gPlayerOfIndex.erase(clone.index);
+                }
+            }
+        }
+        // Respawns running: the acknowledgements our characters cannot send, until it is done.
+        for (auto &clone : gClones) {
+            if (!clone.respawnAt) {
+                continue;
+            }
+            const int state = PokeRespawn(clone.agent);
+            float health    = 0.0f;
+            const bool done = (state == 0 || state == -1) && now - clone.respawnAt > 300;
+            if (done || now - clone.respawnAt > 8000) {
+                Core::Trace("native: character %llu respawn %s (state %d)", static_cast<unsigned long long>(clone.index), done ? "done" : "TIMED OUT", state);
+                (void)health;
+                clone.respawnAt  = 0;
+                clone.diedAt     = 0;
+                clone.playerDied = false;
+                ForgetDeath(clone.agent);
             }
         }
         // Characters whose player left are parked, for the next one.
