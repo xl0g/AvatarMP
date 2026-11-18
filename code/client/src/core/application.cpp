@@ -587,10 +587,13 @@ namespace AvatarMP::Core {
                 Game::SetPhantomlessConfig(_humanConfig);
                 Game::SetHumanCamera(true);
                 // Movement animation only (crouch/jump state requests made the human crouch and aim).
-                Game::SetPuppetAnimation(true);
+                // Its walk comes from the motion plans of its server move orders (docs/re/
+                // human_animation.md): no variables written here, they overrode the plan's.
+                Game::SetPuppetAnimation(false);
                 Game::SetPuppetMotionOnly(true);
-                // Placed on the game's server too (walked there by move orders, it lagged far behind).
-                Game::SetExactPlacement(true);
+                // Move orders ahead of us plus placement (no teleport, which cancelled the orders) on the
+                // game's server; this client places its replica on our pose every frame.
+                Game::SetExactPlacement(false);
                 _humanShown = true;
             }
             else {
