@@ -95,5 +95,6 @@ namespace AvatarMP {
         // The session's rules, sent once to each player in the world (Shared::RPC::GameRules).
         void SendRules();
         std::vector<uint64_t> _rulesSent;
+        float _timeHour = -1.0f; // /time: overrides server.json's time_hour
     };
 } // namespace AvatarMP

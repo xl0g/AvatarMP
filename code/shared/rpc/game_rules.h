@@ -16,6 +16,9 @@ namespace AvatarMP::Shared::RPC {
         float shotScale     = 0.3f;  // share of a gun's normal damage between players
         float arrowDamage   = 20.0f; // health an arrow takes from another player
         uint8_t hud         = 1;     // the game's HUD shown
+        float timeHour      = -1.0f; // the world's time of day (0..24), negative: left to each game
+        uint8_t timeFrozen  = 0;     // time stopped at timeHour
+        uint8_t ambient     = 1;     // the game's ambient NPCs
         std::string loadout;         // weapon item names given on entering the world, one per line
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
@@ -23,6 +26,9 @@ namespace AvatarMP::Shared::RPC {
             bs->Serialize(write, shotScale);
             bs->Serialize(write, arrowDamage);
             bs->Serialize(write, hud);
+            bs->Serialize(write, timeHour);
+            bs->Serialize(write, timeFrozen);
+            bs->Serialize(write, ambient);
             uint32_t size = static_cast<uint32_t>(loadout.size());
             bs->Serialize(write, size);
             if (write) {

@@ -163,6 +163,8 @@ namespace AvatarMP::Core {
                 }
                 Game::SetServerLoadout(std::move(loadout));
                 _serverHud = rules.hud != 0;
+                Game::SetHudHidden(!_serverHud);
+                Game::SetWorldRules(rules.timeHour, rules.timeFrozen != 0, rules.ambient != 0);
             });
             net->RegisterRPC<Shared::RPC::Damage>([](const Shared::RPC::Damage &payload, MafiaNet::Packet *) {
                 if (payload.amount > 0.0f) {
@@ -1111,6 +1113,12 @@ namespace AvatarMP::Core {
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 if (ImGui::InputText("##humanconfig", _humanConfig, sizeof(_humanConfig)) && _playHuman) {
                     Game::SetNpcConfig(_humanConfig);
+                }
+                ImGui::SeparatorText("Native riding (test)");
+                Hint("Other players seated on their mount by the game itself. Unstable: the mount may float, the rider may not show, a respawn after it crashed.");
+                bool nativeRiding = Game::gToggleNativeRiding.load();
+                if (ImGui::Checkbox("Native riding", &nativeRiding)) {
+                    Game::gToggleNativeRiding = nativeRiding;
                 }
                 ImGui::EndTabItem();
             }

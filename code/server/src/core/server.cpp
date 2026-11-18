@@ -389,6 +389,19 @@ namespace AvatarMP {
     }
 
     void Server::OnChatCommand(uint64_t, const std::string &, const std::string &command, const std::vector<std::string> &args) {
+        // /time <hour>: the world's time for everyone, held there; /time off: each game its own.
+        if (command == "time") {
+            if (!args.empty() && args[0] != "off") {
+                _timeHour = std::clamp(static_cast<float>(std::atof(args[0].c_str())), 0.0f, 23.99f);
+                Say(fmt::format("Time set to {:.1f} h for everyone.", _timeHour));
+            }
+            else {
+                _timeHour = -1.0f;
+                Say("Time left to each game.");
+            }
+            _rulesSent.clear(); // sent again to everyone
+            return;
+        }
         if (command != "bot") {
             Say(fmt::format("Unknown command /{}", command));
             return;
@@ -461,6 +474,9 @@ namespace AvatarMP {
         rules.shotScale   = static_cast<float>(config.Get<double>("pvp_shot_scale"));
         rules.arrowDamage = static_cast<float>(config.Get<double>("pvp_arrow_damage"));
         rules.hud         = config.Get<bool>("hud") ? 1 : 0;
+        rules.timeHour    = _timeHour >= 0.0f ? _timeHour : static_cast<float>(config.Get<double>("time_hour"));
+        rules.timeFrozen  = (_timeHour >= 0.0f || config.Get<bool>("time_frozen")) ? 1 : 0;
+        rules.ambient     = config.Get<bool>("ambient_npcs") ? 1 : 0;
         for (const auto &item : config.Get<nlohmann::json>("loadout")) {
             if (item.is_string()) {
                 rules.loadout += item.get<std::string>() + "\n";

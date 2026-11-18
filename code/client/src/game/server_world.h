@@ -62,6 +62,12 @@ namespace AvatarMP::Game {
     // play_as_human.md). Re-applied every frame by whoever hides.
     bool SetAgentVisible(uintptr_t clientAgent, bool visible);
 
+    // The server's world rules (Shared::RPC::GameRules): time of day for everyone (negative: the
+    // game's own), held there or not, and the game's ambient NPCs. Applied on the game's server.
+    void SetWorldRules(float hour, bool frozen, bool ambient);
+    // The game's HUD hidden (client).
+    void SetHudHidden(bool hidden);
+
     // The NPC config name of an agent (a client or server entity), or false.
     bool ReadAgentConfigName(uintptr_t agent, char *name, size_t size);
 } // namespace AvatarMP::Game

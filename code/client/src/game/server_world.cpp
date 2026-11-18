@@ -955,8 +955,114 @@ namespace AvatarMP::Game {
             }
         }
 
+        // --- The server's world rules (Shared::RPC::GameRules; docs/re/world.md 1, world_control.md) ---
+        std::atomic<float> gRuleHour {-1.0f};
+        std::atomic_bool gRuleFrozen {false};
+        std::atomic_bool gRuleAmbient {true};
+        std::atomic<int> gRuleVersion {0};
+        int gAppliedVersion       = 0;
+        ULONGLONG gAmbientCheckAt = 0;
+
+        // The playing world: the one spawn managers are built for (its clock and population).
+        uintptr_t PlayingWorld() {
+            return gLastSpawnManagerWorld.load();
+        }
+
+        // Clock::SetTime(clock, real ms of the day, freeze after, &mode 0 instant), on the clock at
+        // world+0x2A0 (vtable checked: 0x145AA8128).
+        bool SetWorldTime(uintptr_t world, float hour, bool frozen) {
+            __try {
+                const uintptr_t clock = *reinterpret_cast<const uintptr_t *>(world + 0x2A0);
+                if (!clock || *reinterpret_cast<const uintptr_t *>(clock) != gBase + 0x5AA8128) {
+                    return false;
+                }
+                using SetTime_t      = void(__fastcall *)(uintptr_t, uint32_t, bool, const int *);
+                const int instant    = 0;
+                const auto realMs    = static_cast<uint32_t>(hour * 3600000.0f);
+                reinterpret_cast<SetTime_t>(gBase + 0x1269760)(clock, realMs > 86400000u ? 0u : realMs, frozen, &instant);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Ambient NPCs: *(*(world+0x178)+0xA0); Disable(amb, 0, 0) also removes those out (0x140AD4660),
+        // Enable(amb) 0x140AD67C0; quests switch them back on (+0x1D6), so it is checked again.
+        bool SetAmbient(uintptr_t world, bool on, bool *changed) {
+            __try {
+                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(world + 0x178);
+                const uintptr_t amb    = holder ? *reinterpret_cast<const uintptr_t *>(holder + 0xA0) : 0;
+                if (!amb) {
+                    return false;
+                }
+                const bool enabled = *reinterpret_cast<const uint8_t *>(amb + 0x1D6) != 0;
+                *changed           = enabled != on;
+                if (enabled && !on) {
+                    reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t, uint8_t)>(gBase + 0xAD4660)(amb, 0, 0);
+                }
+                else if (!enabled && on) {
+                    reinterpret_cast<void(__fastcall *)(uintptr_t)>(gBase + 0xAD67C0)(amb);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void ApplyWorldRules() {
+            const uintptr_t world = PlayingWorld();
+            if (!world) {
+                return;
+            }
+            const int version = gRuleVersion.load();
+            if (version != gAppliedVersion) {
+                gAppliedVersion = version;
+                const float hour = gRuleHour.load();
+                if (hour >= 0.0f) {
+                    Core::Trace("world: time set to %.2f h%s: %s", hour, gRuleFrozen.load() ? " (frozen)" : "", SetWorldTime(world, hour, gRuleFrozen.load()) ? "done" : "FAILED");
+                }
+                gAmbientCheckAt = 0;
+            }
+            const ULONGLONG now = GetTickCount64();
+            if (now - gAmbientCheckAt >= 5000) {
+                gAmbientCheckAt = now;
+                bool changed    = false;
+                const bool ok   = SetAmbient(world, gRuleAmbient.load(), &changed);
+                if (changed || !ok) {
+                    static int traces = 0;
+                    if (traces++ < 10) {
+                        Core::Trace("world: ambient NPCs %s: %s", gRuleAmbient.load() ? "on" : "off", ok ? "switched" : "FAILED");
+                    }
+                }
+            }
+        }
+
+        // --- HUD (docs/re/world_control.md 1): the UI stack's "HideHUD" flag (0x10) answered as set
+        // while the server hides the HUD (AnyHasFlags 0x142C1B040, TopHasFlags 0x142C746C0).
+        std::atomic_bool gHideHud {false};
+        using HasFlags_t = bool(__fastcall *)(uintptr_t, uint32_t);
+        HasFlags_t AnyHasFlags_original = nullptr;
+        HasFlags_t TopHasFlags_original = nullptr;
+
+        bool __fastcall AnyHasFlags(uintptr_t stack, uint32_t mask) {
+            if ((mask & 0x10u) && gHideHud.load(std::memory_order_relaxed)) {
+                return true;
+            }
+            return AnyHasFlags_original(stack, mask);
+        }
+
+        bool __fastcall TopHasFlags(uintptr_t stack, uint32_t mask) {
+            if ((mask & 0x10u) && gHideHud.load(std::memory_order_relaxed)) {
+                return true;
+            }
+            return TopHasFlags_original(stack, mask);
+        }
+
         // On the server thread, after the game's own tick.
         void OnServerTick(uintptr_t worldOwner) {
+            ApplyWorldRules();
             ProcessTestRequests();
             UpdatePuppets();
             static ULONGLONG lastReport = 0;
@@ -1212,5 +1318,27 @@ namespace AvatarMP::Game {
             return true;
         }
         return WriteVisible(clientAgent, visible);
+    }
+    void SetWorldRules(float hour, bool frozen, bool ambient) {
+        gRuleHour    = hour;
+        gRuleFrozen  = frozen;
+        gRuleAmbient = ambient;
+        ++gRuleVersion;
+    }
+
+    void SetHudHidden(bool hidden) {
+        static int state = 0; // 0 not hooked yet, 1 hooked, 2 failed
+        if (state == 0) {
+            const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            const auto any  = base + 0x2C1B040, top = base + 0x2C746C0;
+            // mov eax,[rcx+18h]; sub eax,1 / cmp dword [rcx+18h],0
+            const bool ok = std::memcmp(reinterpret_cast<const void *>(any), "\x8B\x41\x18\x83\xE8\x01", 6) == 0 && std::memcmp(reinterpret_cast<const void *>(top), "\x83\x79\x18\x00", 4) == 0
+                            && MH_CreateHook(reinterpret_cast<void *>(any), reinterpret_cast<LPVOID>(&AnyHasFlags), reinterpret_cast<void **>(&AnyHasFlags_original)) == MH_OK
+                            && MH_CreateHook(reinterpret_cast<void *>(top), reinterpret_cast<LPVOID>(&TopHasFlags), reinterpret_cast<void **>(&TopHasFlags_original)) == MH_OK
+                            && MH_EnableHook(reinterpret_cast<void *>(any)) == MH_OK && MH_EnableHook(reinterpret_cast<void *>(top)) == MH_OK;
+            state = ok ? 1 : 2;
+            Core::Trace("hud: stack flag checks %s", ok ? "hooked" : "NOT hooked");
+        }
+        gHideHud = hidden;
     }
 } // namespace AvatarMP::Game

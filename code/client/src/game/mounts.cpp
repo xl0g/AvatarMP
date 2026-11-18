@@ -857,7 +857,7 @@ namespace AvatarMP::Game {
             // The character mounted on it the game's way (docs/re/mounts_v2.md 3.2): MountUp puts its
             // server movement in the riding context, which replicates the riding block; every tick
             // the rider's own riding state is copied in, so every game seats it where its player is.
-            if (!it->linked && gMountUp) {
+            if (!it->linked && gMountUp && gToggleNativeRiding.load()) {
                 uint64_t guid[2] {};
                 if (ReadGuid(it->mount, guid) && (guid[0] || guid[1]) && now - it->spawnedAt > 500) {
                     it->linked = Link(rider.agent, it->mount, rider.mount.type);
