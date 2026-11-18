@@ -226,6 +226,23 @@ namespace AvatarMP::Game {
             }
         }
 
+        // rs+0x90..+0xCF (the mount's world matrix in the rider's riding state) from the mount's own
+        // entity matrix (agent+0x40..+0x7F).
+        bool SeatOnMount(uintptr_t rider, uintptr_t mount, int type) {
+            __try {
+                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(rider + 0x1A8);
+                const uintptr_t rs = cs ? *reinterpret_cast<const uintptr_t *>(cs + (type == 0 ? 0x48 : 0x50)) : 0;
+                if (!rs) {
+                    return false;
+                }
+                std::memcpy(reinterpret_cast<void *>(rs + 0x90), reinterpret_cast<const void *>(mount + 0x40), 0x40);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // The server movement context of an agent (*(*(agent+0x388)+0x1C0)), its vtable RVA.
         uintptr_t ContextRva(uintptr_t agent) {
             __try {
@@ -867,8 +884,22 @@ namespace AvatarMP::Game {
                         reinterpret_cast<void *>(it->mount), it->linked ? "yes" : "FAILED", static_cast<unsigned long long>(ContextRva(rider.agent)), ReadAgentInt(rider.agent, 0x510));
                 }
             }
-            if (it->linked && rider.mount.ridingKnown) {
-                WriteRidingState(rider.agent, rider.mount.type, rider.mount.riding);
+            // Seated: the server's copy of the mount placed on the player's mount pose every tick
+            // (placement keeps its orders, unlike a teleport), and the rider's riding state given
+            // that copy's own world matrix (the sender's is in its client's coordinates: the mount
+            // floated in the void with it).
+            if (it->linked) {
+                PlaceEntity(it->mount, rider.mount.position, rider.mount.euler[0]);
+                SeatOnMount(rider.agent, it->mount, rider.mount.type);
+                static ULONGLONG lastTrace = 0;
+                if (now - lastTrace >= 1000) {
+                    lastTrace = now;
+                    float riderAt[3] {}, mountAt[3] {}, e[3] {};
+                    ReadPose(rider.agent, riderAt, e);
+                    ReadPose(it->mount, mountAt, e);
+                    Core::Trace("mount: seated player %llu: character at %.1f %.1f %.1f, mount at %.1f %.1f %.1f (player's mount %.1f %.1f %.1f), context +0x%llx", static_cast<unsigned long long>(rider.playerId),
+                        riderAt[0], riderAt[1], riderAt[2], mountAt[0], mountAt[1], mountAt[2], rider.mount.position[0], rider.mount.position[1], rider.mount.position[2], static_cast<unsigned long long>(ContextRva(rider.agent)));
+                }
             }
             // The server's copy only follows from afar (keeps it in every client's reach): each
             // teleport put the mount's animation back to idle. Clients place it every frame.
