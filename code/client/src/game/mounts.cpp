@@ -243,6 +243,37 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The rider's own place in its riding state, as the riding-block receiver writes it for a
+        // client-driven rider (docs/re/mounts_v3.md A2): CharState_SetTransform(*(cs+0x28), its matrix)
+        // 0x14295D5D0, Filter_Reset(*(cs+0x30)+8, {yaw, pitch, 0}) 0x14114A2E0, rs+0x80 the mount's euler.
+        bool SeatRider(uintptr_t rider, int type, const float *mountEuler) {
+            __try {
+                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(rider + 0x1A8);
+                if (!cs) {
+                    return false;
+                }
+                const uintptr_t state  = *reinterpret_cast<const uintptr_t *>(cs + 0x28);
+                const uintptr_t filter = *reinterpret_cast<const uintptr_t *>(cs + 0x30);
+                alignas(16) float matrix[16];
+                std::memcpy(matrix, reinterpret_cast<const void *>(rider + 0x40), sizeof(matrix));
+                if (state) {
+                    reinterpret_cast<void(__fastcall *)(uintptr_t, const float *)>(gBase + 0x295D5D0)(state, matrix);
+                }
+                if (filter) {
+                    const float yawPitch[3] {*reinterpret_cast<const float *>(rider + 0xA0), 0.0f, 0.0f};
+                    reinterpret_cast<void(__fastcall *)(uintptr_t, const float *)>(gBase + 0x114A2E0)(filter + 8, yawPitch);
+                }
+                const uintptr_t rs = *reinterpret_cast<const uintptr_t *>(cs + (type == 0 ? 0x48 : 0x50));
+                if (rs) {
+                    std::memcpy(reinterpret_cast<void *>(rs + 0x80), mountEuler, sizeof(float) * 3);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // The server movement context of an agent (*(*(agent+0x388)+0x1C0)), its vtable RVA.
         uintptr_t ContextRva(uintptr_t agent) {
             __try {
@@ -358,7 +389,7 @@ namespace AvatarMP::Game {
         // is a direct mount-up of the order-completion path (docs/re/mounts.md section 2.4).
         bool Link(uintptr_t rider, uintptr_t mount, int type) {
             __try {
-                const int up = type == 0 ? 3 : 0;
+                const int up = 0; // (3 for the ikran kept the local player from flying, mounts_v3.md B)
                 gMountUp(rider, mount, &up);
                 return true;
             }
@@ -435,6 +466,58 @@ namespace AvatarMP::Game {
     } // namespace
 
     namespace {
+        // --- The ikran (docs/re/mounts_v3.md B) ---
+        // The unlocks are stats read through HasPerm (0x142A74DF0, ids 2/3: stats 0xE9/0xDD) and
+        // HasAbility (0x142A74E60, ids 0/1: 0xE8/0xDC): answered "yes" for the session, nothing written.
+        using HasStat_t = bool(__fastcall *)(uintptr_t, int);
+        HasStat_t HasPerm_original    = nullptr;
+        HasStat_t HasAbility_original = nullptr;
+
+        bool __fastcall HasPerm(uintptr_t self, int id) {
+            if (id == 2 || id == 3) {
+                return true;
+            }
+            return HasPerm_original(self, id);
+        }
+
+        bool __fastcall HasAbility(uintptr_t self, int id) {
+            if (id == 0 || id == 1) {
+                return true;
+            }
+            return HasAbility_original(self, id);
+        }
+
+        // The game's own call (BansheeCallRequest 0x140B3D340, as the whistle's request): a 0x40-byte
+        // request, kind at +0x28.
+        using CallRequest_t          = void(__fastcall *)(uintptr_t, void *);
+        CallRequest_t gCallRequest   = nullptr;
+        using CanCallBanshee_t       = bool(__fastcall *)(uintptr_t, int *);
+        CanCallBanshee_t gCanCall    = nullptr;
+
+        bool RequestBanshee(uintptr_t agent, int *error, bool *allowed) {
+            __try {
+                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(agent + 0x278);
+                if (!mc) {
+                    return false;
+                }
+                *error   = 0;
+                *allowed = gCanCall ? gCanCall(mc, error) : true;
+                alignas(16) uint8_t request[0x40] {};
+                *reinterpret_cast<int *>(request + 0x28) = 1;
+                gCallRequest(mc, request);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool PrologueIs(uintptr_t address, const char *bytes, size_t size) {
+            return std::memcmp(reinterpret_cast<const void *>(address), bytes, size) == 0;
+        }
+    } // namespace
+
+    namespace {
         std::atomic<int> gSummon {-1};
     }
 
@@ -470,12 +553,11 @@ namespace AvatarMP::Game {
         }
         // The ikran: called the game's way, as the whistle does: it flies in to us and we mount it
         // with the game's own interaction (mounting it straight away left it flying off).
-        if (type == 0 && gBansheeCall) {
-            float where[3] {}, euler[3] {};
-            if (ReadPose(localAgent, where, euler)) {
-                const float spawn[3] {where[0] - 25.0f * std::sin(euler[0]), where[1] + 30.0f, where[2] - 25.0f * std::cos(euler[0])};
-                Core::Trace("mount: ikran called: %s", CallBanshee(localAgent, spawn) ? "on its way" : "CRASHED (caught)");
-            }
+        if (type == 0 && gCallRequest) {
+            int error = 0;
+            bool allowed = false;
+            const bool sent = RequestBanshee(localAgent, &error, &allowed);
+            Core::Trace("mount: ikran called the whistle's way: %s (can call: %s, error %d)", sent ? "requested" : "CRASHED (caught)", allowed ? "yes" : "no", error);
             return;
         }
         Mount state {};
@@ -656,11 +738,20 @@ namespace AvatarMP::Game {
         gSetMountType = reinterpret_cast<SetMountType_t>(check("SetMountType", "40 55 48 83 EC 30 8B 02 48 8B", 0x295DC80));
         const auto poseUpdate = check("RemotePose::Update", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 48 8B 49 08 E8 ? ? ? ? 45 33", 0x3CB5190);
         // (The client-side riding hack: replaced by the server riding context, docs/re/mounts_v2.md.)
-        constexpr bool kClientRidingHack = false;
+        constexpr bool kClientRidingHack = true; // installed; used only with "Their mount (experimental)"
         if (kClientRidingHack && poseUpdate && gSetMountType && MH_CreateHook(reinterpret_cast<void *>(poseUpdate), reinterpret_cast<LPVOID>(&RemotePoseUpdate), reinterpret_cast<void **>(&RemotePoseUpdate_original)) == MH_OK) {
             MH_EnableHook(reinterpret_cast<void *>(poseUpdate));
         }
         Core::Trace("mount: remote riding %s", RemotePoseUpdate_original ? "hooked" : "NOT hooked");
+        {
+            const uintptr_t perm = gBase + 0x2A74DF0, ability = gBase + 0x2A74E60, request = gBase + 0xB3D340, canCall = gBase + 0xC0E750;
+            const bool unlockOk = PrologueIs(perm, "\x48\x83\xEC\x38\x48\x8B\x41\x08\x0F\x57\xC0", 11) && PrologueIs(ability, "\x40\x55\x48\x8B\xEC\x48\x83\xEC\x30\x48\x8B\x41\x08", 13)
+                                  && MH_CreateHook(reinterpret_cast<void *>(perm), reinterpret_cast<LPVOID>(&HasPerm), reinterpret_cast<void **>(&HasPerm_original)) == MH_OK
+                                  && MH_CreateHook(reinterpret_cast<void *>(ability), reinterpret_cast<LPVOID>(&HasAbility), reinterpret_cast<void **>(&HasAbility_original)) == MH_OK;
+            gCallRequest = PrologueIs(request, "\x48\x89\x54\x24\x10\x48\x89\x4C\x24\x08\x55\x56\x57\x41\x55\x48", 16) ? reinterpret_cast<CallRequest_t>(request) : nullptr;
+            gCanCall     = PrologueIs(canCall, "\x48\x89\x5C\x24\x10\x48\x89\x74\x24\x18\x57\x48\x83\xEC\x20\x48", 16) ? reinterpret_cast<CanCallBanshee_t>(canCall) : nullptr;
+            Core::Trace("mount: ikran unlock %s, call request %p, can-call %p", unlockOk ? "granted for the session" : "NOT hooked", reinterpret_cast<void *>(gCallRequest), reinterpret_cast<void *>(gCanCall));
+        }
         gUsable      = gSpawnMount && gMountUp && gDismount && gCancelOrder;
         Core::Trace("mount: %s", gUsable ? "usable" : "NOT usable");
         return gUsable;
@@ -891,6 +982,7 @@ namespace AvatarMP::Game {
             if (it->linked) {
                 PlaceEntity(it->mount, rider.mount.position, rider.mount.euler[0]);
                 SeatOnMount(rider.agent, it->mount, rider.mount.type);
+                SeatRider(rider.agent, rider.mount.type, rider.mount.euler);
                 static ULONGLONG lastTrace = 0;
                 if (now - lastTrace >= 1000) {
                     lastTrace = now;

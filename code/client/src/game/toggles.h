@@ -5,7 +5,7 @@
 namespace AvatarMP::Game {
     // Switches in the F8 window, to tell which remote-player feature misbehaves.
     inline std::atomic_bool gToggleWeapons {true};
-    inline std::atomic_bool gToggleRiding {true};
+    inline std::atomic_bool gToggleRiding {false}; // client riding pose for remote riders (test)
     inline std::atomic_bool gToggleLooks {true};    // body (gender, face) and outfit pieces
     // Off by default: dressing a remote replica from outside (visual overrides re-done while the
     // game re-dresses it) crashed the game (2026-11-17).
