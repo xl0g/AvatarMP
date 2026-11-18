@@ -816,8 +816,10 @@ namespace AvatarMP::Game {
             auto it = std::find_if(gRidden.begin(), gRidden.end(), [&](const Ridden &r) {
                 return r.playerId == rider.playerId;
             });
-            if (it != gRidden.end() && (!rider.mount.mounted || it->type != rider.mount.type)) {
-                if (it->linked) {
+            // Put away too when its player got a new character (respawn): the mount belonged to the
+            // old one, retired (a respawn while riding crashed, 2026-11-18).
+            if (it != gRidden.end() && (!rider.mount.mounted || it->type != rider.mount.type || it->rider != rider.agent)) {
+                if (it->linked && it->rider == rider.agent) {
                     Unlink(it->rider);
                 }
                 DespawnNpc(it->record);
