@@ -150,6 +150,11 @@ namespace AvatarMP::Game {
                 const float facing[3] {std::sin(heading), 0.0f, std::cos(heading)};
                 const float degrees = motion->yawRate * 57.29578f;
                 *reinterpret_cast<int *>(vars + kSpeedModeOther)   = moving ? 2 : 0;
+                // Human puppets (movement only): the NPC speed mode too (1 idle, 2 walk, 3 run, 4
+                // sprint), which Na'vi NPCs leave at 0 but human ones may read.
+                if (gMotionOnly.load(std::memory_order_relaxed)) {
+                    *reinterpret_cast<int *>(vars + kSpeedMode) = !moving ? 1 : (s < 2.0f ? 2 : (s < 5.5f ? 3 : 4));
+                }
                 *reinterpret_cast<int *>(vars + kMotionType)       = moving ? 1 : 0;
                 *reinterpret_cast<float *>(vars + kIdealSpeed)     = s;
                 *reinterpret_cast<float *>(vars + kEntrySpeed)     = s;
