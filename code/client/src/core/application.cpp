@@ -15,6 +15,7 @@
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
 #include "shared/rpc/game_rules.h"
+#include "shared/constants.h"
 #include "game/pvp.h"
 
 #include <external/imgui/widgets/nametag.h>
@@ -115,6 +116,21 @@ namespace AvatarMP::Core {
         _loadingAt            = GetTickCount64();
         _autoConnect          = true;
         _connectWindowVisible = false;
+        // Every address this build uses belongs to one game build (shared/constants.h): another one
+        // is said plainly, and nothing is joined.
+        {
+            const auto base   = reinterpret_cast<const uint8_t *>(GetModuleHandleW(nullptr));
+            const auto pe     = *reinterpret_cast<const uint32_t *>(base + 0x3C);
+            const auto stamp  = *reinterpret_cast<const uint32_t *>(base + pe + 8);
+            const auto wanted = static_cast<uint32_t>(std::strtoul(Shared::kGameVersion, nullptr, 16));
+            if (stamp != wanted) {
+                _gameSupported = false;
+                _autoConnect   = false;
+                _loadingError  = fmt::format("This AvatarMP build is made for game build {:08x}; this game is {:08x}. Update AvatarMP through its launcher.", wanted, stamp);
+                _errorAt       = GetTickCount64();
+                Trace("game build %08x, expected %08x: not supported", stamp, wanted);
+            }
+        }
         Shared::Entities::RegisterEntities();
         ClientPlayer::Register();
         Game::InitLocalPlayer();
@@ -813,7 +829,7 @@ namespace AvatarMP::Core {
         const float left     = 90.0f * scale;
         float y              = size.y - 300.0f * scale;
         if (!_loadingError.empty()) {
-            draw->AddText(font, 30.0f * scale, ImVec2(left, y), colour(255, 110, 100), "Could not join the server");
+            draw->AddText(font, 30.0f * scale, ImVec2(left, y), colour(255, 110, 100), _gameSupported ? "Could not join the server" : "Game version not supported");
             draw->AddText(font, textSize, ImVec2(left, y + 44.0f * scale), colour(220, 230, 235), _loadingError.c_str());
             draw->AddText(font, textSize * 0.85f, ImVec2(left, y + 84.0f * scale), colour(130, 160, 170), "The menu opens in a moment (F8).");
         }
@@ -1241,6 +1257,10 @@ namespace AvatarMP::Core {
     }
 
     void Application::Connect() {
+        if (!_gameSupported) {
+            _status = "This game build is not supported by this AvatarMP build.";
+            return;
+        }
         {
             Game::LocalPlayerState player;
             const bool inWorld = Game::ReadLocalPlayer(player) && (player.position[0] != 0.0f || player.position[2] != 0.0f);

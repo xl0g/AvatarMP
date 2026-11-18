@@ -21,10 +21,6 @@ namespace AvatarMP::Game {
         using SetHealth_t = void(__fastcall *)(uintptr_t, float, uint8_t);
         using Kill_t      = void(__fastcall *)(uintptr_t);
         SetHealth_t gSetHealth = nullptr;
-        // Set around our own health writes (not scaled as damage).
-        thread_local bool tOwnHealthWrite = false;
-        // Inside a client projectile cast/sweep/hit: other players' characters are enemies there.
-        thread_local bool tInSweep = false;
         using SetDowned_t      = void(__fastcall *)(uintptr_t, float);
         SetDowned_t gSetDowned = nullptr;
         // When we last hit another player's character (any hit by our player: hitscan or projectile).
@@ -98,7 +94,6 @@ namespace AvatarMP::Game {
         // a hit. Between us and another player's character they are enemies instead.
         using Relation_t = bool(__fastcall *)(uintptr_t, uintptr_t);
         Relation_t IsFriendly_original = nullptr;
-        Relation_t IsHostile_original  = nullptr;
         std::atomic<int> gRelationTraces {0};
 
         bool __fastcall IsFriendly(uintptr_t self, uintptr_t other) {
@@ -111,23 +106,9 @@ namespace AvatarMP::Game {
             return IsFriendly_original(self, other);
         }
 
-        // (Not changed: answering "hostile" between players made every hit do 0 damage, 2026-11-17.
-        // Hooked for the trace only.)
-        bool __fastcall IsHostile(uintptr_t self, uintptr_t other) {
-            return IsHostile_original(self, other);
-        }
+        // (Hostile between players: not answered, every hit then did 0 damage, 2026-11-17.)
 
-        // Projectile hit -> damage event (0x140A94330, docs/re/pvp_projectiles.md): it asks the raw
-        // faction relation (0x141D2D670, through a stub) and drops the hit between same-faction
-        // agents. While it runs for our projectile on another player's character (or theirs on
-        // ours), that one answer is "hostile".
-        using ProjectileDamage_t                     = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-        ProjectileDamage_t ProjectileDamage_original = nullptr;
-        using FactionRelation_t                      = int *(__fastcall *)(int *, uintptr_t, uintptr_t);
-        FactionRelation_t FactionRelation_original   = nullptr;
-        thread_local bool tPvpProjectile             = false;
-        std::atomic<int> gProjectileTraces {0};
-
+        // A handle holder's agent (handle at the holder, agent at handle+0x28).
         uintptr_t AgentOfHandle(uintptr_t holder) {
             __try {
                 const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(holder);
@@ -138,151 +119,16 @@ namespace AvatarMP::Game {
             }
         }
 
-        uintptr_t __fastcall ProjectileDamage(uintptr_t manager, uintptr_t projectile, uintptr_t hit, uintptr_t a4) {
-            uintptr_t instigator = projectile ? AgentOfHandle(projectile + 0x28) : 0;
-            if (!instigator && projectile) {
-                instigator = AgentOfHandle(projectile + 0x20);
-            }
-            const bool pvp = instigator && hit && IsPvpPair(instigator, hit);
-            if (gProjectileTraces.fetch_add(1) < 40) {
-                Core::Trace("pvp: projectile %p of %p hit %p (we are %p): %s", reinterpret_cast<void *>(projectile), reinterpret_cast<void *>(instigator), reinterpret_cast<void *>(hit),
-                    reinterpret_cast<void *>(gLocalAgent.load()), pvp ? "player hit, damage allowed" : "not between players");
-            }
-            if (pvp && instigator == gLocalAgent.load()) {
-                NoteHitOn(hit);
-            }
-            tPvpProjectile         = pvp;
-            const uintptr_t result = ProjectileDamage_original(manager, projectile, hit, a4);
-            tPvpProjectile         = false;
-            return result;
-        }
-
-        // Diagnostics: where an arrow's hit stops (SetHit 0x14291B4F0, OnHit 0x140B95150).
         using Pass12_t = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-        Pass12_t SetHit_original = nullptr;
-        Pass12_t OnHit_original  = nullptr;
-        std::atomic<int> gSetHitTraces {0}, gOnHitTraces {0};
-
-        uintptr_t __fastcall SetHit(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
-            if (gSetHitTraces.fetch_add(1) < 30) {
-                Core::Trace("pvp: projectile SetHit(%p, %p, %p, %p)", reinterpret_cast<void *>(a1), reinterpret_cast<void *>(a2), reinterpret_cast<void *>(a3), reinterpret_cast<void *>(a4));
-            }
-            const bool outer       = !tInSweep;
-            tInSweep               = true;
-            const uintptr_t result = SetHit_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-            if (outer) {
-                tInSweep = false;
-            }
-            return result;
-        }
-
-        uintptr_t __fastcall OnHit(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
-            if (gOnHitTraces.fetch_add(1) < 30) {
-                Core::Trace("pvp: projectile OnHit(%p, %p, %p, %p)", reinterpret_cast<void *>(a1), reinterpret_cast<void *>(a2), reinterpret_cast<void *>(a3), reinterpret_cast<void *>(a4));
-            }
-            return OnHit_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-        }
-
-        // Diagnostic (docs/re/pvp_projectiles.md 7.5): what our arrows' cast finds, and where the
-        // characters' hitboxes are.
+        // The cast of a projectile (0x1428BE480): our arrows' end checked against the characters.
         Pass12_t Filter_original = nullptr;
-        std::atomic<int> gFilterTraces {0};
-
-        void TraceBodies(const char *who, uintptr_t agent) {
-            __try {
-                const float *pos   = reinterpret_cast<const float *>(agent + 0x94);
-                const float *row   = reinterpret_cast<const float *>(agent + 0x70);
-                const uintptr_t ctrl = *reinterpret_cast<const uintptr_t *>(agent + 0x380);
-                const uintptr_t sub  = ctrl ? *reinterpret_cast<const uintptr_t *>(ctrl + 0x70) : 0;
-                const uint32_t count = sub ? *reinterpret_cast<const uint32_t *>(sub + 0x70) : 0;
-                Core::Trace("pvp:   %s %p at %.2f %.2f %.2f (matrix %.2f %.2f %.2f): hitbox controller %p (vt +%llx, no bodies %u), set %p, %u bodies", who, reinterpret_cast<void *>(agent), pos[0], pos[1], pos[2], row[0], row[1], row[2],
-                    reinterpret_cast<void *>(ctrl), ctrl ? static_cast<unsigned long long>(*reinterpret_cast<const uintptr_t *>(ctrl) - gBase) : 0ULL, ctrl ? *reinterpret_cast<const uint8_t *>(ctrl + 0x88) : 0, reinterpret_cast<void *>(sub), count);
-                const uintptr_t *bodies = sub ? *reinterpret_cast<uintptr_t *const *>(sub + 0x68) : nullptr;
-                for (uint32_t i = 0; bodies && i < count && i < 4; ++i) {
-                    const uintptr_t b = bodies[i];
-                    if (!b) {
-                        continue;
-                    }
-                    uint32_t mask = 0;
-                    using Mask_t = void(__fastcall *)(uintptr_t, uint32_t *);
-                    reinterpret_cast<Mask_t>((*reinterpret_cast<void ***>(b))[0x40 / sizeof(void *)])(b, &mask);
-                    alignas(16) float m[16] {};
-                    using Matrix_t = void(__fastcall *)(uintptr_t, float *);
-                    reinterpret_cast<Matrix_t>((*reinterpret_cast<void ***>(b))[0x18 / sizeof(void *)])(b, m);
-                    Core::Trace("pvp:     body %u %p (vt +%llx) mask %08x at %.2f %.2f %.2f", i, reinterpret_cast<void *>(b), static_cast<unsigned long long>(*reinterpret_cast<const uintptr_t *>(b) - gBase), mask, m[12], m[13], m[14]);
-                }
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                Core::Trace("pvp:   %s %p: reading hitboxes CRASHED (caught)", who, reinterpret_cast<void *>(agent));
-            }
-        }
-
-        void TraceCast(uintptr_t results, uintptr_t outIndex) {
-            __try {
-                const int n             = *reinterpret_cast<const int *>(results + 0x48);
-                const uintptr_t hits    = *reinterpret_cast<const uintptr_t *>(results + 0x40);
-                const uintptr_t *ents   = *reinterpret_cast<uintptr_t *const *>(results + 0x140);
-                Core::Trace("pvp: our arrow cast: %d hit(s), closest %u, closest entity %p, chosen %d", n, *reinterpret_cast<const uint8_t *>(results), reinterpret_cast<void *>(*reinterpret_cast<const uintptr_t *>(results + 0x138)),
-                    outIndex ? *reinterpret_cast<const int *>(outIndex) : -2);
-                for (int i = 0; i < n && i < 8; ++i) {
-                    const uintptr_t rec  = hits + static_cast<uintptr_t>(i) * 0x38;
-                    const uintptr_t body = *reinterpret_cast<const uintptr_t *>(rec + 0x18);
-                    const uintptr_t ent  = ents ? ents[i] : 0;
-                    uint32_t mask        = 0;
-                    if (body) {
-                        using Mask_t = void(__fastcall *)(uintptr_t, uint32_t *);
-                        reinterpret_cast<Mask_t>((*reinterpret_cast<void ***>(body))[0x40 / sizeof(void *)])(body, &mask);
-                    }
-                    Core::Trace("pvp:   hit %d: entity %p (kind %d), body vt +%llx, mask %08x", i, reinterpret_cast<void *>(ent), ent ? *reinterpret_cast<const int *>(ent + 0x514) : -1,
-                        body ? static_cast<unsigned long long>(*reinterpret_cast<const uintptr_t *>(body) - gBase) : 0ULL, mask);
-                }
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                Core::Trace("pvp: our arrow cast: reading results CRASHED (caught)");
-            }
-        }
 
         void CheckArrowHit(uintptr_t projectile, uintptr_t results, uintptr_t outIndex);
 
         uintptr_t __fastcall Filter(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
-            const bool outer       = !tInSweep;
-            tInSweep               = true;
             const uintptr_t result = Filter_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-            if (outer) {
-                tInSweep = false;
-            }
-            const uintptr_t first  = a2 ? AgentOfHandle(a2 + 0x28) : 0;
-            const uintptr_t second = a2 ? AgentOfHandle(a2 + 0x20) : 0;
-            const uintptr_t local  = gLocalAgent.load();
             CheckArrowHit(a2, a5, a7);
-            static std::atomic<int> any {0};
-            if (any.fetch_add(1) < 3) {
-                Core::Trace("pvp: a projectile cast (projectile %p, +0x28 %p, +0x20 %p, we are %p)", reinterpret_cast<void *>(a2), reinterpret_cast<void *>(first), reinterpret_cast<void *>(second), reinterpret_cast<void *>(local));
-            }
-            const uintptr_t instigator = first == local || second == local ? local : 0;
-            if (instigator && gFilterTraces.fetch_add(1) < 6) {
-                TraceCast(a5, a7);
-                TraceBodies("us", instigator);
-                std::vector<uintptr_t> characters;
-                {
-                    std::lock_guard lock(gAgentsMutex);
-                    characters = gCharacterAgents;
-                }
-                for (const auto agent : characters) {
-                    TraceBodies("character", agent);
-                }
-            }
             return result;
-        }
-
-        uintptr_t gRelationCallSite = 0;
-
-        int *__fastcall FactionRelation(int *out, uintptr_t a, uintptr_t b) {
-            if (tPvpProjectile && reinterpret_cast<uintptr_t>(_ReturnAddress()) == gRelationCallSite) {
-                *out = 3; // hostile
-                return out;
-            }
-            return FactionRelation_original(out, a, b);
         }
 
         // Client agents (vtable 0x146193A80) use the plain faction checks (0x141DABA10 friendly,
@@ -399,20 +245,9 @@ namespace AvatarMP::Game {
 
         std::atomic<int> gImpactTraces {0};
 
-        // Also inside the client projectile sweeps (0x143E1AD30, 0x14295FAE0): our arrows are
-        // simulated on our client, which skipped a friendly replica (the arrow went through).
-        std::atomic<int> gSweepTraces {0};
-
         bool __fastcall ClientFriendly(uintptr_t self, uintptr_t other) {
-            // (Off: our arrow then hit the replica on our client, and handling that hit crashed the
-            // game at 0x1415A1B85. Arrow hits on characters are found by CheckArrowHit instead.)
-            constexpr bool kSweepEnemies = false;
-            if (kSweepEnemies && tInSweep && IsClientPvpPair(self, other)) {
-                if (gSweepTraces.fetch_add(1) < 10) {
-                    Core::Trace("pvp: our projectile meets another player's character on the client: an enemy");
-                }
-                return false;
-            }
+            // (Not inside our arrows' sweeps: our arrow then hit the replica on our client, and
+            // handling that hit crashed the game at 0x1415A1B85; see CheckArrowHit.)
             if (tInImpactFx && IsClientPvpPair(self, other)) {
                 if (gImpactTraces.fetch_add(1) < 10) {
                     Core::Trace("pvp: shot impact on another player's character: shown as an enemy's");
@@ -424,29 +259,6 @@ namespace AvatarMP::Game {
 
         bool __fastcall ClientHostile(uintptr_t self, uintptr_t other) {
             return tInImpactFx && IsClientPvpPair(self, other) ? true : ClientHostile_original(self, other);
-        }
-
-        Pass12_t Sweep_original    = nullptr;
-        Pass12_t PreSweep_original = nullptr;
-
-        uintptr_t __fastcall Sweep(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
-            const bool outer = !tInSweep;
-            tInSweep         = true;
-            const uintptr_t result = Sweep_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-            if (outer) {
-                tInSweep = false;
-            }
-            return result;
-        }
-
-        uintptr_t __fastcall PreSweep(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
-            const bool outer = !tInSweep;
-            tInSweep         = true;
-            const uintptr_t result = PreSweep_original(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-            if (outer) {
-                tInSweep = false;
-            }
-            return result;
         }
 
         // Client ShotImpactFx 0x144006860 (stack arguments passed through).
@@ -559,9 +371,7 @@ namespace AvatarMP::Game {
                 if (!hc) {
                     return false;
                 }
-                tOwnHealthWrite = true;
                 gSetHealth(hc, value, force ? 1 : 0);
-                tOwnHealthWrite = false;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -571,9 +381,7 @@ namespace AvatarMP::Game {
 
         bool Kill(uintptr_t agent) {
             __try {
-                tOwnHealthWrite = true;
                 gKill(agent);
-                tOwnHealthWrite = false;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -589,87 +397,10 @@ namespace AvatarMP::Game {
                 if (!hc) {
                     return false;
                 }
-                tOwnHealthWrite = true;
                 if (gSetDowned) {
                     gSetDowned(hc, 1.0f);
                 }
                 gSetHealth(hc, value, 1);
-                tOwnHealthWrite = false;
-                return true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-        }
-
-        // Damage between players scaled where it lands: the health (and downed health) of other
-        // players' characters drops by kPvpScale of what the game takes off. Our own writes
-        // (mirroring, Kill, Revive) pass unscaled.
-        constexpr float kPvpScale = 0.3f;
-        constexpr int kHealthSlots = 32;
-        std::atomic<uintptr_t> gCharacterHealth[kHealthSlots] {};
-        using HealthWrite_t           = void(__fastcall *)(uintptr_t, float, uint8_t);
-        using DownedWrite_t           = void(__fastcall *)(uintptr_t, float);
-        HealthWrite_t HealthWrite_original = nullptr;
-        DownedWrite_t DownedWrite_original = nullptr;
-        std::atomic<int> gScaleTraces {0};
-
-        uintptr_t HealthOf(uintptr_t agent) {
-            __try {
-                return *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return 0;
-            }
-        }
-
-        bool IsCharacterHealth(uintptr_t hc) {
-            for (const auto &slot : gCharacterHealth) {
-                if (slot.load(std::memory_order_relaxed) == hc) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        float Scaled(float current, float value) {
-            return value < current ? current - (current - value) * kPvpScale : value;
-        }
-
-        void __fastcall HealthWrite(uintptr_t hc, float value, uint8_t force) {
-            if (!tOwnHealthWrite && hc && IsCharacterHealth(hc)) {
-                const float current = static_cast<float>(*reinterpret_cast<const int *>(hc + 0x78)) + *reinterpret_cast<const float *>(hc + 0x130);
-                const float scaled  = Scaled(current, value);
-                if (gScaleTraces.fetch_add(1) < 20) {
-                    Core::Trace("pvp: character health %.1f -> %.1f, scaled to %.1f", current, value, scaled);
-                }
-                value = scaled;
-            }
-            HealthWrite_original(hc, value, force);
-        }
-
-        void __fastcall DownedWrite(uintptr_t hc, float value) {
-            if (!tOwnHealthWrite && hc && IsCharacterHealth(hc)) {
-                const float current = static_cast<float>(*reinterpret_cast<const int *>(hc + 0x118)) + *reinterpret_cast<const float *>(hc + 0x13C);
-                value               = Scaled(current, value);
-            }
-            DownedWrite_original(hc, value);
-        }
-
-        // Damage between players: our characters of others have kHealthFactor times their player's
-        // health (and maximum), so a hit takes a kHealthFactor-th of it off the player.
-        // (Off: 3 made them take no damage at all, the game keeps health at its own maximum.)
-        constexpr float kHealthFactor = 1.0f;
-
-        bool SetMaxHealth(uintptr_t agent, int max) {
-            __try {
-                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
-                if (!hc) {
-                    return false;
-                }
-                if (*reinterpret_cast<const int *>(hc + 0x7C) != max) {
-                    *reinterpret_cast<int *>(hc + 0x7C) = max;
-                }
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -695,69 +426,36 @@ namespace AvatarMP::Game {
         const auto kill   = FindPattern("40 53 48 83 EC 20 48 8B D9 45 33 C0 48 8B 89");
         const auto downed = FindPattern("40 53 48 83 EC 30 48 8B D9 0F 29 74 24 20 48 8B 49 08 48 8D");
         gSetDowned        = downed == gBase + 0x9D76C0 ? reinterpret_cast<SetDowned_t>(downed) : nullptr;
-        // (Health write hooks: off. Damage never went through them, and characters no longer came
-        // back to life while they were on, 2026-11-17.)
         gSetHealth        = health == gBase + 0x9D7A80 ? reinterpret_cast<SetHealth_t>(health) : nullptr;
         gKill             = kill == gBase + 0xD13CB0 ? reinterpret_cast<Kill_t>(kill) : nullptr;
         Core::Trace("pvp: SetHealth %p, Kill %p", reinterpret_cast<void *>(gSetHealth), reinterpret_cast<void *>(gKill));
-        const auto friendly = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 84 C0 75 35 48 8B 8B 90 06 00 00");
-        // (Its pattern also matches 0x140D13040, found first: the bytes are checked in place.)
-        const uintptr_t hostile = std::memcmp(reinterpret_cast<const void *>(gBase + 0xD13100), "\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x20\x48\x8B\xFA\x48\x8B\xD9\xE8", 17) == 0
-                                          && std::memcmp(reinterpret_cast<const void *>(gBase + 0xD13100 + 21), "\x84\xC0\x74\x35", 4) == 0
-                                      ? gBase + 0xD13100
-                                      : 0;
-        const auto hit      = FindPattern("4C 89 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 48 8D AC 24 50 C0 FF FF");
+        // Server relations: our character and another player's are not friends (damage allowed).
+        const auto friendly   = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 84 C0 75 35 48 8B 8B 90 06 00 00");
         const bool friendlyOk = friendly == gBase + 0xD130A0
                                 && MH_CreateHook(reinterpret_cast<void *>(friendly), reinterpret_cast<LPVOID>(&IsFriendly), reinterpret_cast<void **>(&IsFriendly_original)) == MH_OK;
-        const bool hostileOk = hostile == gBase + 0xD13100
-                               && MH_CreateHook(reinterpret_cast<void *>(hostile), reinterpret_cast<LPVOID>(&IsHostile), reinterpret_cast<void **>(&IsHostile_original)) == MH_OK;
-        {
-            // Prologues checked in place: sub rsp,48h / push rbx; sub rsp,30h.
-            const bool amountOk = *reinterpret_cast<const uint32_t *>(gBase + 0x909700) == 0x48EC8348
-                                  && *reinterpret_cast<const uint32_t *>(gBase + 0x909650) == 0x83485340
-                                  && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909700), reinterpret_cast<LPVOID>(&Amount), reinterpret_cast<void **>(&Amount_original)) == MH_OK
-                                  && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909650), reinterpret_cast<LPVOID>(&AmountB), reinterpret_cast<void **>(&AmountB_original)) == MH_OK;
-            Core::Trace("pvp: shot damage scaling %s", amountOk ? "hooked" : "NOT hooked");
-        }
+        // Gun hits: who we hit, and their damage scaled between players. Prologues checked in place:
+        // sub rsp,48h / push rbx; sub rsp,30h.
+        const auto hit   = FindPattern("4C 89 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 48 8D AC 24 50 C0 FF FF");
         const bool hitOk = hit == gBase + 0x9A5E60
                            && MH_CreateHook(reinterpret_cast<void *>(hit), reinterpret_cast<LPVOID>(&HitDamage), reinterpret_cast<void **>(&HitDamage_original)) == MH_OK;
-        {
-            const auto projectile = FindPattern("48 8B C4 48 89 48 08 53 48 81 EC D0");
-            const auto relation   = FindPattern("E9 ? ? ? ? 51 34 1D");
-            const auto callSite   = FindPattern("4C 8B C7 48 8D 8C 24 F8 00 00 00 48 8B D0 E8 ? ? ? ? 83 38 00 0F 84");
-            const auto cFriendly  = FindPattern("48 83 EC 28 48 3B CA 75 07 B0");
-            const auto cHostile   = FindPattern("48 83 EC 28 48 3B CA 75 07 32 C0 48 83 C4 28 C3 48 8B 89 88 04 00 00 48 8B 92 88 04 00 00 48 85 C9 74 42");
-            gRelationCallSite     = callSite == gBase + 0xA94403 ? callSite + 0x13 : 0;
-            const bool projectileOk = projectile == gBase + 0xA94330 && relation == gBase + 0x1D2D670 && gRelationCallSite
-                                      && MH_CreateHook(reinterpret_cast<void *>(projectile), reinterpret_cast<LPVOID>(&ProjectileDamage), reinterpret_cast<void **>(&ProjectileDamage_original)) == MH_OK
-                                      && MH_CreateHook(reinterpret_cast<void *>(relation), reinterpret_cast<LPVOID>(&FactionRelation), reinterpret_cast<void **>(&FactionRelation_original)) == MH_OK;
-            const auto setHit = FindPattern("48 89 4C 24 08 55 53 56 57 41 56 48 8D AC 24 70");
-            const auto onHit  = FindPattern("48 8B C4 48 83 EC 68 48 89 58 18 48 89 68 20");
-            const bool diagOk = setHit == gBase + 0x291B4F0 && onHit == gBase + 0xB95150
-                                && MH_CreateHook(reinterpret_cast<void *>(setHit), reinterpret_cast<LPVOID>(&SetHit), reinterpret_cast<void **>(&SetHit_original)) == MH_OK
-                                && MH_CreateHook(reinterpret_cast<void *>(onHit), reinterpret_cast<LPVOID>(&OnHit), reinterpret_cast<void **>(&OnHit_original)) == MH_OK;
-            const auto filter  = FindPattern("48 8B C4 4C 89 40 18 48 89 48 08 55 57 48 8D A8 C8 FC FF FF");
-            const bool filterOk = filter == gBase + 0x28BE480
-                                  && MH_CreateHook(reinterpret_cast<void *>(filter), reinterpret_cast<LPVOID>(&Filter), reinterpret_cast<void **>(&Filter_original)) == MH_OK;
-            Core::Trace("pvp: projectile hit diagnostics %s, cast %s", diagOk ? "hooked" : "NOT hooked", filterOk ? "hooked" : "NOT hooked");
-            {
-                const auto sweep    = FindPattern("4C 8B DC 55 41 55 41 56 41 57 49 8D AB 48");
-                const bool sweepOk  = sweep == gBase + 0x3E1AD30
-                                     && MH_CreateHook(reinterpret_cast<void *>(sweep), reinterpret_cast<LPVOID>(&Sweep), reinterpret_cast<void **>(&Sweep_original)) == MH_OK;
-                const bool pre2Ok   = std::memcmp(reinterpret_cast<const void *>(gBase + 0x295FAE0), "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x48\x89\x7C\x24\x18\x41\x56", 17) == 0
-                                     && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x295FAE0), reinterpret_cast<LPVOID>(&PreSweep), reinterpret_cast<void **>(&PreSweep_original)) == MH_OK;
-                Core::Trace("pvp: client projectile sweeps: %s, %s", sweepOk ? "hooked" : "NOT hooked", pre2Ok ? "hooked" : "NOT hooked");
-            }
-            const auto impact   = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 28");
-            const bool clientOk = cFriendly == gBase + 0x1DABA10 && cHostile == gBase + 0x1DABA90 && impact == gBase + 0x4006860
-                                  && MH_CreateHook(reinterpret_cast<void *>(impact), reinterpret_cast<LPVOID>(&ImpactFx), reinterpret_cast<void **>(&ImpactFx_original)) == MH_OK
-                                  && MH_CreateHook(reinterpret_cast<void *>(cFriendly), reinterpret_cast<LPVOID>(&ClientFriendly), reinterpret_cast<void **>(&ClientFriendly_original)) == MH_OK
-                                  && MH_CreateHook(reinterpret_cast<void *>(cHostile), reinterpret_cast<LPVOID>(&ClientHostile), reinterpret_cast<void **>(&ClientHostile_original)) == MH_OK;
-            Core::Trace("pvp: projectile damage %p, relation %p, call site %p: %s; client relations %p %p: %s", reinterpret_cast<void *>(projectile), reinterpret_cast<void *>(relation),
-                reinterpret_cast<void *>(callSite), projectileOk ? "hooked" : "NOT hooked", reinterpret_cast<void *>(cFriendly), reinterpret_cast<void *>(cHostile), clientOk ? "hooked" : "NOT hooked");
-        }
-        Core::Trace("pvp: friendly check %p (%s), hostile check %p (%s), hit damage %p (%s)", reinterpret_cast<void *>(friendly), friendlyOk ? "hooked" : "NOT hooked",
-                    reinterpret_cast<void *>(hostile), hostileOk ? "hooked" : "NOT hooked", reinterpret_cast<void *>(hit), hitOk ? "hooked" : "NOT hooked");
+        const bool amountOk = *reinterpret_cast<const uint32_t *>(gBase + 0x909700) == 0x48EC8348 && *reinterpret_cast<const uint32_t *>(gBase + 0x909650) == 0x83485340
+                              && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909700), reinterpret_cast<LPVOID>(&Amount), reinterpret_cast<void **>(&Amount_original)) == MH_OK
+                              && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909650), reinterpret_cast<LPVOID>(&AmountB), reinterpret_cast<void **>(&AmountB_original)) == MH_OK;
+        // Arrows: the cast of our client's projectiles (CheckArrowHit).
+        const auto filter   = FindPattern("48 8B C4 4C 89 40 18 48 89 48 08 55 57 48 8D A8 C8 FC FF FF");
+        const bool filterOk = filter == gBase + 0x28BE480
+                              && MH_CreateHook(reinterpret_cast<void *>(filter), reinterpret_cast<LPVOID>(&Filter), reinterpret_cast<void **>(&Filter_original)) == MH_OK;
+        // Blood and impacts on other players' characters: enemies on the client, inside the shot
+        // impact effects only.
+        const auto cFriendly = FindPattern("48 83 EC 28 48 3B CA 75 07 B0");
+        const auto cHostile  = FindPattern("48 83 EC 28 48 3B CA 75 07 32 C0 48 83 C4 28 C3 48 8B 89 88 04 00 00 48 8B 92 88 04 00 00 48 85 C9 74 42");
+        const auto impact    = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 28");
+        const bool impactOk  = cFriendly == gBase + 0x1DABA10 && cHostile == gBase + 0x1DABA90 && impact == gBase + 0x4006860
+                              && MH_CreateHook(reinterpret_cast<void *>(impact), reinterpret_cast<LPVOID>(&ImpactFx), reinterpret_cast<void **>(&ImpactFx_original)) == MH_OK
+                              && MH_CreateHook(reinterpret_cast<void *>(cFriendly), reinterpret_cast<LPVOID>(&ClientFriendly), reinterpret_cast<void **>(&ClientFriendly_original)) == MH_OK
+                              && MH_CreateHook(reinterpret_cast<void *>(cHostile), reinterpret_cast<LPVOID>(&ClientHostile), reinterpret_cast<void **>(&ClientHostile_original)) == MH_OK;
+        Core::Trace("pvp: relations %s, gun hits %s, gun damage %s, arrows %s, impacts %s", friendlyOk ? "ok" : "NOT hooked", hitOk ? "ok" : "NOT hooked", amountOk ? "ok" : "NOT hooked",
+            filterOk ? "ok" : "NOT hooked", impactOk ? "ok" : "NOT hooked");
         return gSetHealth && gKill;
     }
 
@@ -770,16 +468,8 @@ namespace AvatarMP::Game {
         {
             std::lock_guard lock(gAgentsMutex);
             gCharacterAgents.clear();
-            int slot = 0;
             for (const auto &character : characters) {
                 gCharacterAgents.push_back(character.agent);
-                const uintptr_t hc = HealthOf(character.agent);
-                if (slot < kHealthSlots) {
-                    gCharacterHealth[slot++].store(hc, std::memory_order_relaxed);
-                }
-            }
-            while (slot < kHealthSlots) {
-                gCharacterHealth[slot++].store(0, std::memory_order_relaxed);
             }
         }
         float mine = -1.0f, max = 0.0f;
@@ -821,7 +511,7 @@ namespace AvatarMP::Game {
             // brings it back down, which looked like damage).
             float ownMax = 0.0f;
             ReadMaxHealth(character.agent, &ownMax);
-            float target = character.health * kHealthFactor;
+            float target = character.health;
             if (ownMax > 0.0f && target > ownMax) {
                 target = ownMax;
             }
@@ -842,7 +532,7 @@ namespace AvatarMP::Game {
             }
             // (Any drop: a rifle bullet is under 1 once scaled. Only real hits count, see ownHit.)
             if (ownHit && found != gMirrored.end() && now < found->second - 0.05f && found->second > 0.0f) {
-                const float lost = (found->second - now) / kHealthFactor;
+                const float lost = found->second - now;
                 {
                     std::lock_guard lock(gMutex);
                     gDealt.emplace_back(character.playerId, lost);

@@ -95,7 +95,8 @@ namespace AvatarMP::Core {
 
         bool _connectWindowVisible = true;
         bool _showDebugOverlay     = false;
-        bool _serverHud            = true;  // the server's rules: the game's HUD shown
+        bool _serverHud            = true;
+        bool _gameSupported        = true;  // the game build this AvatarMP build was made for  // the server's rules: the game's HUD shown
         bool _autoConnect          = false; // the launcher's connect.txt: join on the first update
         char _host[128]            = "127.0.0.1";
         int _port                  = 27015;
