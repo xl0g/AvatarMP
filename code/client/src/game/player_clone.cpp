@@ -1659,7 +1659,7 @@ namespace AvatarMP::Game {
                     it->awaySince = 0;
                 }
             }
-            else if (now - it->shownAt >= 3000 && now - it->lookAt >= 5000) {
+            else if (now - it->shownAt >= 3000 && now - it->lookAt >= 2000) {
                 Look_t wanted;
                 {
                     std::lock_guard lock(gLookMutex);
@@ -1688,11 +1688,27 @@ namespace AvatarMP::Game {
                     it->lookAt = now;
                     // The game's own requests when usable (and the character has its own data).
                     const bool own = std::find(gOwnData.begin(), gOwnData.end(), it->agent) != gOwnData.end();
-                    std::string report = own ? RequestOutfit(it->agent, wanted) : std::string();
-                    if (!report.empty() && previous.known && previous.isMale != wanted.isMale) {
-                        report = RequestGender(it->agent, wanted.isMale != 0) + ", " + report;
+                    // A new gender first, with the face, alone: given in the same tick as every item, the
+                    // game crashed in its allocator (2026-11-20, both PCs). The rest 2 s later.
+                    const bool genderFirst = own && previous.known && previous.isMale != wanted.isMale;
+                    std::string report;
+                    if (genderFirst) {
+                        Look_t partial = previous;
+                        partial.isMale = wanted.isMale;
+                        std::memcpy(partial.facial, wanted.facial, sizeof(partial.facial));
+                        report = RequestGender(it->agent, wanted.isMale != 0);
+                        if (report == "gender requested") {
+                            report += ", " + RequestFeatures(it->agent, previous, partial) + " (items next)";
+                            it->look = partial;
+                        }
+                        else {
+                            report.clear();
+                        }
                     }
-                    if (!report.empty()) {
+                    else {
+                        report = own ? RequestOutfit(it->agent, wanted) : std::string();
+                    }
+                    if (!report.empty() && !genderFirst) {
                         report += ", " + RequestGear(it->agent, previous, wanted);
                         report += ", " + RequestFeatures(it->agent, previous, wanted);
                     }
