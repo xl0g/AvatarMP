@@ -27,6 +27,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 
 namespace AvatarMP {
     void Server::PostInit() {
@@ -43,6 +46,58 @@ namespace AvatarMP {
                 root["max_players"] = maxPlayers;
                 res.set_header("Access-Control-Allow-Origin", "*");
                 res.set_content(root.dump(), "application/json");
+                res.status = 200;
+            });
+            // The launcher sends the mod's trace of each session when the game closes (crash or
+            // not): kept in reports/ beside the server, the newest 200, each cut to 2 MB.
+            web->RegisterPostRequest("/avatarmp/report", [](const httplib::Request &req, httplib::Response &res, const httplib::ContentReader &reader) {
+                constexpr size_t kMaxReport = 2u << 20;
+                std::string body;
+                reader([&body](const char *data, size_t length) {
+                    if (body.size() < kMaxReport) {
+                        body.append(data, std::min(length, kMaxReport - body.size()));
+                    }
+                    return true;
+                });
+                std::string name = req.has_param("name") ? req.get_param_value("name") : "player";
+                name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) {
+                    return !std::isalnum(c) && c != '-' && c != '_';
+                }), name.end());
+                if (name.empty()) {
+                    name = "player";
+                }
+                name.resize(std::min<size_t>(name.size(), 24));
+                const std::string kind = req.has_param("crash") && req.get_param_value("crash") == "1" ? "crash" : "session";
+
+                static std::mutex mutex;
+                std::lock_guard lock(mutex);
+                std::error_code error;
+                const std::filesystem::path folder = "reports";
+                std::filesystem::create_directories(folder, error);
+                const std::time_t now = std::time(nullptr);
+                std::tm local {};
+#ifdef _WIN32
+                localtime_s(&local, &now);
+#else
+                localtime_r(&now, &local);
+#endif
+                char stamp[32];
+                std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
+                const auto file = folder / (std::string(stamp) + "_" + kind + "_" + name + ".log");
+                std::ofstream(file, std::ios::binary) << body;
+                Framework::Logging::GetLogger("AvatarMP")->info("{} report from {} ({} bytes): {}", kind, name, body.size(), file.string());
+
+                std::vector<std::filesystem::path> reports;
+                for (const auto &entry : std::filesystem::directory_iterator(folder, error)) {
+                    reports.push_back(entry.path());
+                }
+                if (reports.size() > 200) {
+                    std::sort(reports.begin(), reports.end());
+                    for (size_t i = 0; i + 200 < reports.size(); ++i) {
+                        std::filesystem::remove(reports[i], error);
+                    }
+                }
+                res.set_content("ok", "text/plain");
                 res.status = 200;
             });
         }

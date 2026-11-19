@@ -30,6 +30,8 @@
 #include "WebView2.h"
 
 #include <atomic>
+#include <cctype>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -233,6 +235,40 @@ namespace {
             else {
                 body->append(buffer.data(), read);
             }
+        }
+        for (HINTERNET handle : {request, connection, session}) {
+            if (handle) {
+                WinHttpCloseHandle(handle);
+            }
+        }
+        return ok;
+    }
+
+    // POST over HTTP: true when the server answered 200.
+    bool Post(const std::string &url, const std::string &body, DWORD timeoutMs) {
+        const std::wstring wide = Wide(url);
+        URL_COMPONENTS parts {};
+        parts.dwStructSize     = sizeof(parts);
+        wchar_t host[256] {}, path[2048] {};
+        parts.lpszHostName     = host;
+        parts.dwHostNameLength = 256;
+        parts.lpszUrlPath      = path;
+        parts.dwUrlPathLength  = 2048;
+        if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &parts)) {
+            return false;
+        }
+        HINTERNET session = WinHttpOpen(L"AvatarMPLauncher/3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (session) {
+            WinHttpSetTimeouts(session, static_cast<int>(timeoutMs), static_cast<int>(timeoutMs), static_cast<int>(timeoutMs), static_cast<int>(timeoutMs));
+        }
+        HINTERNET connection = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
+        HINTERNET request    = connection ? WinHttpOpenRequest(connection, L"POST", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
+        const wchar_t *headers = L"Content-Type: text/plain\r\n";
+        bool ok = request && WinHttpSendRequest(request, headers, static_cast<DWORD>(-1), const_cast<char *>(body.data()), static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0) && WinHttpReceiveResponse(request, nullptr);
+        if (ok) {
+            DWORD status = 0, size = sizeof(status);
+            WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+            ok = status == 200;
         }
         for (HINTERNET handle : {request, connection, session}) {
             if (handle) {
@@ -603,6 +639,8 @@ namespace {
         return true;
     }
 
+    void SendReport();
+
     void UpdateThread() {
         gUpdating = true;
         std::string text;
@@ -627,6 +665,7 @@ namespace {
             return; // restarting
         }
         if (gWindow) {
+            std::thread(SendReport).detach();
             std::thread(LoadServers).detach();
         }
         if (!HasGame(gGame)) {
@@ -715,6 +754,81 @@ namespace {
     // Playing
     // ------------------------------------------------------------------------------------------
 
+    // The mod's trace of a session goes to the server it joined when the game closes (crash or
+    // not), so testers have nothing to send by hand. Where the trace stood at launch is kept in
+    // launcher.ini (report_*), so a session the launcher did not see end is sent on its next start.
+    std::vector<fs::path> TraceFiles() {
+        std::vector<fs::path> files {gGame / L"AvatarMP" / L"trace.log"};
+        wchar_t temp[MAX_PATH] {};
+        if (GetTempPathW(MAX_PATH, temp)) {
+            files.push_back(fs::path(temp) / L"avatarmp_trace.log");
+        }
+        return files;
+    }
+
+    void MarkReport(const std::string &api) {
+        const auto files = TraceFiles();
+        std::error_code error;
+        for (size_t i = 0; i < files.size(); ++i) {
+            const auto size = fs::exists(files[i], error) ? fs::file_size(files[i], error) : 0;
+            SetSetting("report_from" + std::to_string(i), std::to_string(error ? 0 : size));
+        }
+        SetSetting("report_api", api);
+    }
+
+    void SendReport() {
+        static std::mutex sending;
+        std::lock_guard lock(sending);
+        const std::string api = Setting("report_api");
+        if (api.empty() || GameRunning()) {
+            return;
+        }
+        SetSetting("report_api", "");
+        std::string trace;
+        const auto files = TraceFiles();
+        for (size_t i = 0; i < files.size(); ++i) {
+            std::error_code error;
+            if (!fs::exists(files[i], error)) {
+                continue;
+            }
+            const uint64_t size = fs::file_size(files[i], error);
+            uint64_t from       = std::strtoull(Setting("report_from" + std::to_string(i)).c_str(), nullptr, 10);
+            if (error || size == from) {
+                continue;
+            }
+            if (from > size) {
+                from = 0; // the file was cleared since
+            }
+            constexpr uint64_t kMax = 1536 * 1024; // the end of the session matters most
+            if (size - from > kMax) {
+                from = size - kMax;
+            }
+            std::ifstream in(files[i], std::ios::binary);
+            in.seekg(static_cast<std::streamoff>(from));
+            std::string part(static_cast<size_t>(size - from), '\0');
+            in.read(part.data(), static_cast<std::streamsize>(part.size()));
+            part.resize(static_cast<size_t>(in.gcount()));
+            trace += "==== " + files[i].filename().string() + " from byte " + std::to_string(from) + " ====\n" + part + "\n";
+        }
+        if (trace.empty()) {
+            Log("no trace to report");
+            return;
+        }
+        // Rough guess for the file name; the trace says what happened.
+        const bool crash = trace.find("exception c0000005") != std::string::npos || trace.find("exception c0000409") != std::string::npos ||
+                           trace.find("exception c00000fd") != std::string::npos;
+        std::string head = "launcher " + gState.version + ", game folder " + gGame.string() + "\n";
+        std::string nickname = Setting("nickname");
+        std::string query;
+        for (const unsigned char c : nickname) {
+            if (std::isalnum(c) || c == '-' || c == '_') {
+                query += static_cast<char>(c);
+            }
+        }
+        const bool sent = Post("http://" + api + "/avatarmp/report?name=" + (query.empty() ? "player" : query) + "&crash=" + (crash ? "1" : "0"), head + trace, 15000);
+        Log(std::string(sent ? "sent" : "could not send") + " the session's trace (" + std::to_string(trace.size()) + " bytes) to " + api);
+    }
+
     // Waits for the game to start, then to close, and shows the browser again.
     void WatchGame() {
         bool seen = false;
@@ -748,6 +862,7 @@ namespace {
                 }).detach();
             }
             if (seen && !running) {
+                std::thread(SendReport).detach();
                 Set("ready", "Welcome back.", 1.0);
                 if (gWindow) {
                     ShowWindow(gWindow, SW_RESTORE);
@@ -791,6 +906,18 @@ namespace {
             std::lock_guard lock(gState.mutex);
             gState.joining     = name;
             gState.gameStarted = GameRunning();
+        }
+        std::string api;
+        {
+            std::lock_guard lock(gState.mutex);
+            for (const auto &server : gState.servers) {
+                if (server.host == host && server.port == port) {
+                    api = server.api;
+                }
+            }
+        }
+        if (!api.empty()) {
+            MarkReport(api);
         }
         Log("connect to " + name + " (" + host + ":" + std::to_string(port) + ") as " + nickname);
         // launch=direct (the default): afop.exe started here; launch=uplay: through Ubisoft Connect.
