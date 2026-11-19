@@ -116,6 +116,12 @@ namespace AvatarMP::Core {
         bool _lookEditorFilled  = false;
         Shared::Entities::PlayerLook _editLook;
         Shared::Entities::PlayerLook _wornLook; // the look our character was last given
+        // Our look as last applied in the editor, kept in AvatarMP/look.bin: sent on joining, and the
+        // editor starts from it.
+        Shared::Entities::PlayerLook _savedLook;
+        bool _savedLookLoaded = false;
+        bool _savedLookSent   = false;
+        bool _lookChoiceRestored = false;
         std::map<uint32_t, std::string> _lookChoice; // slot -> item instance name
         char _lookFilter[64] {};
         char _weaponFilter[64] {};

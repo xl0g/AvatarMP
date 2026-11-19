@@ -605,6 +605,29 @@ namespace AvatarMP::Core {
                     if (const float max = Game::GetLocalMaxHealth(); max != player->maxHealth) {
                         player->maxHealth = max;
                     }
+                    // Our saved look, sent once on joining (the server forgets looks when it restarts).
+                    if (!_savedLookLoaded) {
+                        _savedLookLoaded = true;
+                        if (FILE *file = std::fopen((gProjectPath + "\\look.bin").c_str(), "rb")) {
+                            Shared::Entities::PlayerLook saved;
+                            if (std::fread(&saved, sizeof(saved), 1, file) == 1 && saved.known && saved.itemCount <= Shared::Entities::PlayerLook::kMaxItems) {
+                                _savedLook = saved;
+                            }
+                            std::fclose(file);
+                        }
+                    }
+                    if (!_savedLookSent && _savedLook.known && Game::IsLocalInWorld()) {
+                        _savedLookSent = true;
+                        if (!(player->look == _savedLook)) {
+                            _wornLook = _savedLook;
+                            Game::SetMyLook(_savedLook);
+                            if (auto *client = GetNetworkingEngine()->GetNetworkClient()) {
+                                Shared::RPC::SetLook message;
+                                message.look = _savedLook;
+                                client->BroadcastRPC(message);
+                            }
+                        }
+                    }
                     // The look the server keeps for us (from last time, or set by it): worn once.
                     if (player->look.known && !(player->look == _wornLook)) {
                         _wornLook = player->look;
@@ -1211,6 +1234,31 @@ namespace AvatarMP::Core {
         ImGui::InputText("Filter", _lookFilter, sizeof(_lookFilter));
         const std::string filter = _lookFilter;
         // One choice per slot: features (hair, tattoos...) are slots 0x10..0x1F, gear below.
+        // The editor starts from the saved look, once the catalog is there.
+        if (!_lookChoiceRestored && !catalog.empty()) {
+            _lookChoiceRestored = true;
+            if (!_savedLookLoaded) {
+                _savedLookLoaded = true;
+                if (FILE *file = std::fopen((gProjectPath + "\\look.bin").c_str(), "rb")) {
+                    Shared::Entities::PlayerLook saved;
+                    if (std::fread(&saved, sizeof(saved), 1, file) == 1 && saved.known && saved.itemCount <= Shared::Entities::PlayerLook::kMaxItems) {
+                        _savedLook = saved;
+                    }
+                    std::fclose(file);
+                }
+            }
+            if (_savedLook.known) {
+                _editLook = _savedLook;
+                for (uint8_t i = 0; i < _savedLook.itemCount; ++i) {
+                    for (const auto &item : catalog) {
+                        if (std::memcmp(item.guid, _savedLook.items[i], 16) == 0) {
+                            _lookChoice[item.slot] = item.name;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         std::map<uint32_t, std::vector<size_t>> bySlot;
         for (size_t i = 0; i < catalog.size(); ++i) {
             bySlot[catalog[i].slot].push_back(i);
@@ -1283,8 +1331,13 @@ namespace AvatarMP::Core {
                     }
                 }
             }
-            // Worn at once; the server keeps it and gives it to everyone else.
+            // Worn at once; the server keeps it and gives it to everyone else. Kept here for next time.
             _wornLook = look;
+            _savedLook = look;
+            if (FILE *file = std::fopen((gProjectPath + "\\look.bin").c_str(), "wb")) {
+                std::fwrite(&look, sizeof(look), 1, file);
+                std::fclose(file);
+            }
             Game::SetMyLook(look);
             if (auto *net = GetNetworkingEngine()->GetNetworkClient(); net && net->GetConnectionState() == Framework::Networking::PeerState::CONNECTED) {
                 Shared::RPC::SetLook message;

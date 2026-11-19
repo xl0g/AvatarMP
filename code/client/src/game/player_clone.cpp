@@ -1552,7 +1552,9 @@ namespace AvatarMP::Game {
                 }
                 // Only outfit pieces changed: given live, as co-op does (state writes over the gear it
                 // wears since it entered the world; docs/re/coop_live_gear.md).
-                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && OnlyOutfitChanged(it->look, wanted)) {
+                // (A character made before its player's look was known gets the outfit of the first
+                // one this way too: its body and items stay as made.)
+                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && (!it->look.known || OnlyOutfitChanged(it->look, wanted))) {
                     it->look   = wanted;
                     it->lookAt = now;
                     // The game's own requests when usable (and the character has its own data).
