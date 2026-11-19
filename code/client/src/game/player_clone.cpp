@@ -874,6 +874,18 @@ namespace AvatarMP::Game {
             return false;
         }
 
+        // Each step done to a replica, traced the first time: the last line before a crash names it.
+        void FirstStep(uintptr_t agent, int step, const char *name) {
+            static std::mutex mutex;
+            static std::unordered_map<uintptr_t, uint32_t> done;
+            std::lock_guard lock(mutex);
+            auto &bits = done[agent];
+            if (!(bits & (1u << step))) {
+                bits |= 1u << step;
+                Core::Trace("native: replica %p: first %s", reinterpret_cast<void *>(agent), name);
+            }
+        }
+
         void ShowReplica(uintptr_t self, uintptr_t agent) {
             const uint64_t playerId = PlayerOfReplica(agent);
             if (!playerId) {
@@ -914,8 +926,10 @@ namespace AvatarMP::Game {
                     }
                 }
                 if (gToggleWeapons.load()) {
+                    FirstStep(agent, 0, "weapon");
                     ShowWeapon(agent, playerId, weapon);
                 }
+                FirstStep(agent, 1, "shots");
                 PlayShots(agent, playerId);
                 SetReplicaOf(playerId, agent);
             }
@@ -938,7 +952,9 @@ namespace AvatarMP::Game {
             if (RecentlyHit(playerId)) {
                 return;
             }
+            FirstStep(agent, 2, "animation values");
             CopyBlock(vars, remote.block, remote.known, false);
+            FirstStep(agent, 3, "stance");
             CopyStance(agent, &remote.stance, false);
         }
 
