@@ -9,6 +9,8 @@
 
 #include <cstring>
 #include <mutex>
+#include <vector>
+#include <unordered_map>
 #include <set>
 #include <utility>
 
@@ -154,6 +156,15 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Gear pieces we made per character, kept until they are no longer worn: then thrown away
+        // (an item not worn is only told to its owner, our fake client, never to observers).
+        struct Made {
+            uintptr_t item;
+            uint8_t iid[16];
+        };
+        std::mutex gMadeMutex;
+        std::unordered_map<uintptr_t, std::vector<Made>> gMade;
+
         // Vanity unlocks given per character (granted once).
         std::mutex gGrantedMutex;
         std::set<std::pair<uintptr_t, uintptr_t>> gGranted;
@@ -163,7 +174,21 @@ namespace AvatarMP::Game {
         if (!gToggleLookRequests.load() || !agent || !Resolve()) {
             return {};
         }
-        int requested = 0, failed = 0;
+        int requested = 0, failed = 0, thrown = 0;
+        {
+            // Our earlier pieces no longer worn: out of the pouch first, to leave it room.
+            std::lock_guard lock(gMadeMutex);
+            auto &made = gMade[agent];
+            for (auto it = made.begin(); it != made.end();) {
+                if (!IsItemWorn(agent, it->item) && Discard(agent, it->iid) == 1) {
+                    ++thrown;
+                    it = made.erase(it);
+                }
+                else {
+                    ++it;
+                }
+            }
+        }
         for (uint8_t i = 0; i < look.itemCount && i < Shared::Entities::PlayerLook::kMaxItems; ++i) {
             if (!IsGearBase(look.items[i])) {
                 continue;
@@ -180,7 +205,7 @@ namespace AvatarMP::Game {
             // (No room: left as it is. Taking the worn piece off and throwing it away to make room
             // crashed the observer, who deleted a piece still drawn, 2026-11-20. The characters'
             // gear pouches have room instead: player_clone.cpp LiftGearSlotLimit.)
-            MakeGearPiece(agent, look.items[i], iid, &error);
+            const uintptr_t piece = MakeGearPiece(agent, look.items[i], iid, &error);
             if (error) {
                 ++failed;
                 std::string name = "?";
@@ -194,6 +219,12 @@ namespace AvatarMP::Game {
                 continue;
             }
             const int result = Equip(agent, iid, true);
+            {
+                std::lock_guard lock(gMadeMutex);
+                Made made {piece, {}};
+                std::memcpy(made.iid, iid, 16);
+                gMade[agent].push_back(made);
+            }
             if (result == 1) {
                 ++requested;
             }
@@ -202,8 +233,8 @@ namespace AvatarMP::Game {
                 Core::Trace("requests: equip request on %p: %s", reinterpret_cast<void *>(agent), result == -3 ? "CRASHED (caught)" : (result == 0 ? "no handler or refused" : "could not be made"));
             }
         }
-        char report[80];
-        std::snprintf(report, sizeof(report), "%d gear pieces requested, %d failed", requested, failed);
+        char report[112];
+        std::snprintf(report, sizeof(report), "%d gear pieces requested, %d failed, %d old ones thrown away", requested, failed, thrown);
         return report;
     }
 

@@ -965,6 +965,20 @@ namespace AvatarMP::Game {
         return gRefused.count(std::string(reinterpret_cast<const char *>(guid), 16)) != 0;
     }
 
+    bool IsItemWorn(uintptr_t agent, uintptr_t item) {
+        Resolve();
+        if (!gFn.isEquipped || !item) {
+            return false;
+        }
+        __try {
+            const uintptr_t inv = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+            return inv && gFn.isEquipped(inv, item) != 0;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
     uint32_t CatalogKind(const uint8_t *guid) {
         for (const auto &item : GetCatalog()) {
             if (std::memcmp(item.guid, guid, 16) == 0) {
