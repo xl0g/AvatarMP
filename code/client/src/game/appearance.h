@@ -31,6 +31,13 @@ namespace AvatarMP::Game {
     std::vector<CatalogItem> GetCatalog();
     // The game's item type for a 16-byte item type GUID (0 if unknown). Server thread.
     uintptr_t FindItemType(const uint8_t *guid);
+    // A gear piece assembled from a gear base and put in the character's inventory, not worn, with a
+    // reason observers are not told of (0x0B): for the equip request that follows. Its instance
+    // GUID in iid. 0 if it failed (error: -1 unknown, -11 no assembled type, -21/-22 not built,
+    // -23 refused by the pouch, -3 crashed). Server thread.
+    uintptr_t MakeGearPiece(uintptr_t agent, const uint8_t *baseGuid, uint8_t *iid, int *error);
+    // True for a gear base of the catalog (the editor's "Gear:" slots).
+    bool IsGearBase(const uint8_t *guid);
 
     // Game's server thread only.
     void LoadCatalog();

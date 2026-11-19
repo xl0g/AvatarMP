@@ -47,6 +47,7 @@ namespace AvatarMP::Game {
         bool gUsable               = false;
 
         constexpr uintptr_t kOverrideMetaRva = 0x99A2310; // vanity override request (field +0x30: item type GUID)
+        constexpr uintptr_t kEquipMetaRva    = 0x99A2220; // equip request (+0x30 instance GUID, +0x50 u8 equip)
 
         bool Resolve() {
             if (gResolved) {
@@ -124,6 +125,46 @@ namespace AvatarMP::Game {
         std::mutex gGrantedMutex;
         std::set<std::pair<uintptr_t, uintptr_t>> gGranted;
     } // namespace
+
+    std::string RequestGear(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look) {
+        if (!gToggleLookRequests.load() || !agent || !Resolve()) {
+            return {};
+        }
+        int requested = 0, failed = 0;
+        for (uint8_t i = 0; i < look.itemCount && i < Shared::Entities::PlayerLook::kMaxItems; ++i) {
+            if (!IsGearBase(look.items[i])) {
+                continue;
+            }
+            bool had = false;
+            for (uint8_t j = 0; j < previous.itemCount && j < Shared::Entities::PlayerLook::kMaxItems; ++j) {
+                had = had || std::memcmp(previous.items[j], look.items[i], 16) == 0;
+            }
+            if (had) {
+                continue;
+            }
+            uint8_t iid[16] {};
+            int error = 0;
+            if (!MakeGearPiece(agent, look.items[i], iid, &error)) {
+                ++failed;
+                Core::Trace("requests: gear piece for %p not made (%d)", reinterpret_cast<void *>(agent), error);
+                continue;
+            }
+            const int result = Inject(agent, kEquipMetaRva, [&iid](uint8_t *msg) {
+                std::memcpy(msg + 0x30, iid, 16);
+                msg[0x50] = 1;
+            });
+            if (result == 1) {
+                ++requested;
+            }
+            else {
+                ++failed;
+                Core::Trace("requests: equip request on %p: %s", reinterpret_cast<void *>(agent), result == -3 ? "CRASHED (caught)" : (result == 0 ? "no handler or refused" : "could not be made"));
+            }
+        }
+        char report[80];
+        std::snprintf(report, sizeof(report), "%d gear pieces requested, %d failed", requested, failed);
+        return report;
+    }
 
     std::string RequestOutfit(uintptr_t agent, const Shared::Entities::PlayerLook &look) {
         if (!gToggleLookRequests.load() || !agent || !Resolve()) {

@@ -1120,13 +1120,14 @@ namespace AvatarMP::Game {
                 return false;
             }
             const auto catalog = GetCatalog();
+            // (Gear pieces count as clothes: changed with the equip request.)
             auto others = [&](const Look_t &look) {
                 std::vector<std::string> list;
                 for (uint8_t i = 0; i < look.itemCount && i < Look_t::kMaxItems; ++i) {
                     bool outfit = false;
                     for (const auto &item : catalog) {
                         if (std::memcmp(item.guid, look.items[i], 16) == 0) {
-                            outfit = item.overrideKey >= 0;
+                            outfit = item.overrideKey >= 0 || item.gearBase;
                             break;
                         }
                     }
@@ -1555,11 +1556,15 @@ namespace AvatarMP::Game {
                 // (A character made before its player's look was known gets the outfit of the first
                 // one this way too: its body and items stay as made.)
                 if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && (!it->look.known || OnlyOutfitChanged(it->look, wanted))) {
+                    const Look_t previous = it->look;
                     it->look   = wanted;
                     it->lookAt = now;
                     // The game's own requests when usable (and the character has its own data).
                     const bool own = std::find(gOwnData.begin(), gOwnData.end(), it->agent) != gOwnData.end();
                     std::string report = own ? RequestOutfit(it->agent, wanted) : std::string();
+                    if (!report.empty()) {
+                        report += ", " + RequestGear(it->agent, previous, wanted);
+                    }
                     if (report.empty()) {
                         report = "written: " + ApplyLook(it->agent, wanted, !own, true, false);
                     }

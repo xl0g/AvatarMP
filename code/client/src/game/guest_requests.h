@@ -14,4 +14,8 @@ namespace AvatarMP::Game {
     // Outfit pieces (vanity overrides) of the look: each unlocked on the character if needed, then
     // requested. Returns a short report, or empty when the requests are not usable (use the old way).
     std::string RequestOutfit(uintptr_t agent, const Shared::Entities::PlayerLook &look);
+    // Gear pieces of the look that the previous one did not have: each made in the character's
+    // inventory, then the guest's equip request (the game unequips the old piece and tells observers,
+    // with the new piece's full description).
+    std::string RequestGear(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look);
 } // namespace AvatarMP::Game
