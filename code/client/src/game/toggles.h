@@ -5,7 +5,9 @@
 namespace AvatarMP::Game {
     // Switches in the F8 window, to tell which remote-player feature misbehaves.
     inline std::atomic_bool gToggleWeapons {true};
-    inline std::atomic_bool gToggleRiding {false}; // client riding pose for remote riders (test)
+    // Remote riders put in the game's remote riding context on this client (seated on the saddle,
+    // following the mount): what co-op does on observers (docs/re/mounts_v4.md C). On 2026-11-19.
+    inline std::atomic_bool gToggleRiding {true};
     inline std::atomic_bool gToggleLooks {true};    // body (gender, face) and outfit pieces
     // Items made in the character's own inventory (a copy since 2026-11-17 evening). Were off after a
     // crash on 2026-11-17 (inventory then shared with our own character); on again 2026-11-19:

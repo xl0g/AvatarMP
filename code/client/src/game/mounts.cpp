@@ -361,7 +361,7 @@ namespace AvatarMP::Game {
         };
         std::vector<Ridden> gRidden; // server thread only
 
-        uintptr_t SpawnFor(uintptr_t rider, const Mount &state) {
+        uintptr_t SpawnFor(uintptr_t rider, const Mount &state, bool cancelOrder = true) {
             __try {
                 const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(rider + 0x278);
                 if (!mc || !*reinterpret_cast<const uintptr_t *>(mc + 0x210)) {
@@ -375,7 +375,7 @@ namespace AvatarMP::Game {
                 const uintptr_t entity = record ? *reinterpret_cast<const uintptr_t *>(record + 0x08) : 0;
                 const uintptr_t mount  = entity ? *reinterpret_cast<const uintptr_t *>(entity + 0x28) : 0;
                 const uint32_t order   = *reinterpret_cast<const uint32_t *>(slot + 0x30);
-                if (record && order) {
+                if (cancelOrder && record && order) {
                     gCancelOrder(record, order);
                     *reinterpret_cast<uint32_t *>(slot + 0x30) = 0;
                 }
@@ -626,13 +626,12 @@ namespace AvatarMP::Game {
         state.euler[0] = euler[0];
         state.position[0] += 3.0f * std::sin(euler[0]);
         state.position[2] += 3.0f * std::cos(euler[0]);
-        const uintptr_t mount = SpawnFor(localAgent, state);
-        Core::Trace("mount: summoned our %s: mount %p, mounting once it has a GUID", type == 0 ? "ikran" : "direhorse", reinterpret_cast<void *>(mount));
-        if (mount) {
-            gPendingMount = mount;
-            gPendingType  = type;
-            gPendingSince = GetTickCount64();
-        }
+        // Our own: its order to come to us kept, and mounted with the game's own interaction (as a
+        // called mount). Cancelling the order and mounting at once left a mount in its slot that
+        // the game's mount-up then always picked (the ikran, slot 0, first), and skipped the flow
+        // that offers dismounting (docs/re/mounts_v4.md B).
+        const uintptr_t mount = SpawnFor(localAgent, state, false);
+        Core::Trace("mount: summoned our %s: mount %p, coming to us (mount it with the game's key)", type == 0 ? "ikran" : "direhorse", reinterpret_cast<void *>(mount));
     }
 
     // --- Remote riding (docs/re/riding.md) ---
