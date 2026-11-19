@@ -456,7 +456,7 @@ namespace AvatarMP::Game {
             }
         }
 
-        bool LiftGearSlotLimit(uintptr_t agent) {
+        bool LiftGearSlotLimit(uintptr_t agent, int *capacity) {
             __try {
                 const uintptr_t inv   = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
                 const uintptr_t pouch = inv ? *reinterpret_cast<const uintptr_t *>(inv + 0x28 + 13 * 8) : 0;
@@ -464,6 +464,14 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 *reinterpret_cast<uint8_t *>(pouch + 0x48) = 1;
+                // The flag counts at the pouch's refresh (vt+0x08: capacity from the stat, x10 with it).
+                using Refresh_t = void(__fastcall *)(uintptr_t);
+                reinterpret_cast<Refresh_t>((*reinterpret_cast<void ***>(pouch))[0x08 / sizeof(void *)])(pouch);
+                // And never less than room for a few pieces per slot.
+                if (*reinterpret_cast<const int *>(pouch + 0x40) < 100) {
+                    *reinterpret_cast<int *>(pouch + 0x40) = 100;
+                }
+                *capacity = *reinterpret_cast<const int *>(pouch + 0x40);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -536,7 +544,9 @@ namespace AvatarMP::Game {
             Core::Trace("native: character %llu: inventory notifications off: %s", static_cast<unsigned long long>(index), quiet ? "yes" : "NO");
             // Its gear pouch without the one-piece-per-slot limit (the game's own flag for it,
             // docs/re/neutral_character.md 2): a new piece goes in before the worn one comes off.
-            Core::Trace("native: character %llu: gear slot limit lifted: %s", static_cast<unsigned long long>(index), agent && LiftGearSlotLimit(agent) ? "yes" : "NO");
+            int gearCapacity = -1;
+            const bool lifted = agent && LiftGearSlotLimit(agent, &gearCapacity);
+            Core::Trace("native: character %llu: gear slot limit lifted: %s (gear pouch capacity %d)", static_cast<unsigned long long>(index), lifted ? "yes" : "NO", gearCapacity);
             if (!initialised) {
                 Core::Trace("native: creating agent %p CRASHED (caught)", reinterpret_cast<void *>(agent));
                 *broken = true;

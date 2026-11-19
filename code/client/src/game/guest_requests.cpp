@@ -177,18 +177,10 @@ namespace AvatarMP::Game {
             }
             uint8_t iid[16] {};
             int error = 0;
-            if (!MakeGearPiece(agent, look.items[i], iid, &error) && error == -23) {
-                // The gear pouch keeps one piece per slot on many saves: the worn one is taken off and
-                // thrown away first, the game's own way, in the same tick as the new one goes on (so
-                // observers get both at once).
-                uint8_t old[16] {};
-                if (WornForGearBase(agent, look.items[i], old)) {
-                    const int off = Equip(agent, old, false), gone = Discard(agent, old);
-                    Core::Trace("requests: worn gear piece of %p taken off (%d) and thrown away (%d) to make room", reinterpret_cast<void *>(agent), off, gone);
-                    error = 0;
-                    MakeGearPiece(agent, look.items[i], iid, &error);
-                }
-            }
+            // (No room: left as it is. Taking the worn piece off and throwing it away to make room
+            // crashed the observer, who deleted a piece still drawn, 2026-11-20. The characters'
+            // gear pouches have room instead: player_clone.cpp LiftGearSlotLimit.)
+            MakeGearPiece(agent, look.items[i], iid, &error);
             if (error) {
                 ++failed;
                 std::string name = "?";
