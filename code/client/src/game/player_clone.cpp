@@ -1585,8 +1585,11 @@ namespace AvatarMP::Game {
                 PlaceEntity(it->agent, pose.position, pose.heading);
             }
             // The co-op way: the player's own movement block to the game's receiver, every tick.
-            else if (!IsDeadHere(pose.playerId) && !RemoteMounted(pose.playerId) && DriveOnFoot(it->agent, pose.playerId)) {
+            // The character state is the game's; its entity is put there as the server's default
+            // context does (it does not run for our characters: they stood still, 2026-11-20).
+            else if (float placed[3]; !IsDeadHere(pose.playerId) && !RemoteMounted(pose.playerId) && DriveOnFoot(it->agent, pose.playerId, placed)) {
                 it->placedAt = now;
+                PlaceEntity(it->agent, placed, pose.heading);
             }
             else if (now - it->placedAt >= 200 && !IsDeadHere(pose.playerId)) {
                 it->placedAt = now;

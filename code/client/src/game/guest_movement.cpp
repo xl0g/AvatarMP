@@ -197,7 +197,7 @@ namespace AvatarMP::Game {
         gRemote.erase(playerId);
     }
 
-    bool DriveOnFoot(uintptr_t agent, uint64_t playerId) {
+    bool DriveOnFoot(uintptr_t agent, uint64_t playerId, float *placed) {
         if (!gToggleNativeMove.load() || !agent || !Resolve()) {
             return false;
         }
@@ -243,6 +243,7 @@ namespace AvatarMP::Game {
             gToggleNativeMove = false; // the old way from now on
             return false;
         }
+        std::memcpy(placed, target, 12);
         std::lock_guard lock(gRemoteMutex);
         gRemote[playerId].drivenAt = now;
         return true;

@@ -19,7 +19,8 @@ namespace AvatarMP::Game {
 
     // Server thread: hands the player's latest block to the game's receiver for their character.
     // False when there is none fresh, or it is too far from the character (a teleport is due).
-    bool DriveOnFoot(uintptr_t agent, uint64_t playerId);
+    // position: where the block puts the character (the caller places the entity there).
+    bool DriveOnFoot(uintptr_t agent, uint64_t playerId, float *position);
     // Their character was moved the native way lately (its replica is then left to the game).
     bool IsNativelyMoved(uint64_t playerId);
 } // namespace AvatarMP::Game
