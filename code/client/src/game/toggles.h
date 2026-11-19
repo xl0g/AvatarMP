@@ -9,6 +9,9 @@ namespace AvatarMP::Game {
     // server, their replica left to the game (docs/design/remote_players.md). Off: teleported 5 times
     // a second and placed every frame, as before 2026-11-20.
     inline std::atomic_bool gToggleNativeMove {true};
+    // Their outfit changes sent as the game's own requests (docs/design/remote_players.md). Off: the
+    // overrides written directly, as before 2026-11-20.
+    inline std::atomic_bool gToggleLookRequests {true};
     // Remote riders put in the game's remote riding context on this client (seated on the saddle,
     // following the mount): what co-op does on observers (docs/re/mounts_v4.md C). On 2026-11-19.
     inline std::atomic_bool gToggleRiding {true};

@@ -828,6 +828,20 @@ namespace AvatarMP::Game {
         return report;
     }
 
+    uintptr_t FindItemType(const uint8_t *guid) {
+        Resolve();
+        if (!gFn.findType) {
+            return 0;
+        }
+        __try {
+            const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
+            return gFn.findType(database, guid);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return 0;
+        }
+    }
+
     std::vector<CatalogItem> GetCatalog() {
         std::lock_guard lock(gCatalogMutex);
         return gCatalog;

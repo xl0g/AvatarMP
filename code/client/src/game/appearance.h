@@ -29,6 +29,8 @@ namespace AvatarMP::Game {
     // The catalog, read once on the game's server thread when the world is up (and written to
     // item_catalog.txt). Empty until then.
     std::vector<CatalogItem> GetCatalog();
+    // The game's item type for a 16-byte item type GUID (0 if unknown). Server thread.
+    uintptr_t FindItemType(const uint8_t *guid);
 
     // Game's server thread only.
     void LoadCatalog();

@@ -1,0 +1,177 @@
+#include <utils/safe_win32.h>
+
+#include "guest_requests.h"
+
+#include "appearance.h"
+#include "patterns.h"
+#include "toggles.h"
+#include "core/trace.h"
+
+#include <cstring>
+#include <mutex>
+#include <set>
+#include <utility>
+
+namespace AvatarMP::Game {
+    namespace {
+        uintptr_t gBase = 0;
+
+        // What the dispatcher 0x142A73B80 hands a handler: who sent it, to whom, when.
+        struct ReceiveContext {
+            uint64_t source[2];
+            uint64_t target[2];
+            int64_t sendTime;
+            int64_t localDelta;
+            int64_t latency;
+            int64_t extra;
+            uint16_t sequence;
+            uint16_t pad;
+            uint32_t fromRemote;
+            uint8_t flag;
+            uint8_t pad2[7];
+        };
+        static_assert(sizeof(ReceiveContext) == 0x50);
+
+        using MsgCreate_t   = uint8_t *(__fastcall *)(uintptr_t, uintptr_t);
+        using MapFind_t     = int(__fastcall *)(uintptr_t, const uint16_t *);
+        using Validate_t    = bool(__fastcall *)(uintptr_t, ReceiveContext *, uint8_t *);
+        using Invoke_t      = void(__fastcall *)(void *, ReceiveContext *, uint8_t *);
+        using Delete_t      = void(__fastcall *)(uint8_t *, int);
+        using GrantVanity_t = void(__fastcall *)(uintptr_t, uintptr_t);
+
+        MsgCreate_t gMsgCreate     = nullptr;
+        MapFind_t gMapFind         = nullptr;
+        Validate_t gValidate       = nullptr;
+        GrantVanity_t gGrantVanity = nullptr;
+        bool gResolved             = false;
+        bool gUsable               = false;
+
+        constexpr uintptr_t kOverrideMetaRva = 0x99A2310; // vanity override request (field +0x30: item type GUID)
+
+        bool Resolve() {
+            if (gResolved) {
+                return gUsable;
+            }
+            gResolved = true;
+            gBase     = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            auto check = [](const char *name, const char *pattern, uintptr_t rva) {
+                const uintptr_t found = FindPattern(pattern);
+                const bool ok         = found == gBase + rva;
+                Core::Trace("requests: %s %s", name, ok ? "found" : "NOT where expected");
+                return ok ? found : 0;
+            };
+            gMsgCreate   = reinterpret_cast<MsgCreate_t>(gBase + 0x2A7BD90); // a VMProtect stub: by address
+            gMapFind     = reinterpret_cast<MapFind_t>(check("handler map find", "48 89 5C 24 08 57 48 83 EC 20 83 79 08 00 48 8B FA 48 8B D9 74 71 45 33 C0 48 8B CF 41 8D 50 02 E8", 0x2A6AAB0));
+            gValidate    = reinterpret_cast<Validate_t>(check("validator", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 81 08", 0x2A604E0));
+            gGrantVanity = reinterpret_cast<GrantVanity_t>(check("GrantVanity", "48 89 5C 24 20 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 F0 48 81 EC 10 01 00 00 4C 8B EA", 0xD08D80));
+            gUsable      = gMapFind && gValidate && gGrantVanity;
+            return gUsable;
+        }
+
+        // Builds the request, has it dispatched as if the character's own client sent it, deletes it.
+        // -1 could not be made, 0 no handler or refused by a validator, 1 handled, -3 crashed.
+        template <class Fill>
+        int Inject(uintptr_t agent, uintptr_t metaRva, Fill fill) {
+            __try {
+                const uintptr_t rep  = *reinterpret_cast<const uintptr_t *>(agent + 0x7A8);
+                const uintptr_t meta = *reinterpret_cast<const uintptr_t *>(gBase + metaRva);
+                if (!rep || !meta) {
+                    return -1;
+                }
+                uint8_t *msg = gMsgCreate(rep, meta);
+                if (!msg) {
+                    return -1;
+                }
+                fill(msg);
+                ReceiveContext ctx {};
+                std::memcpy(ctx.source, reinterpret_cast<const void *>(rep + 0x2F8), 16);
+                std::memcpy(ctx.target, reinterpret_cast<const void *>(rep + 0x2F8), 16);
+                ctx.sendTime   = *reinterpret_cast<const int64_t *>(rep + 0x320);
+                ctx.extra      = *reinterpret_cast<const int64_t *>(rep + 0x328);
+                ctx.fromRemote = 1;
+                int result     = 0;
+                if (gValidate(rep, &ctx, msg)) {
+                    const int index = gMapFind(rep + 0xA0, reinterpret_cast<const uint16_t *>(meta + 0xD4));
+                    if (index != -1) {
+                        void *handler = *reinterpret_cast<void **>(*reinterpret_cast<const uintptr_t *>(rep + 0xA0) + 8 + static_cast<uintptr_t>(index) * 0x10);
+                        reinterpret_cast<Invoke_t>((*reinterpret_cast<void ***>(handler))[0])(handler, &ctx, msg);
+                        result = 1;
+                    }
+                }
+                reinterpret_cast<Delete_t>((*reinterpret_cast<void ***>(msg))[0])(msg, 1);
+                return result;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -3;
+            }
+        }
+
+        bool Grant(uintptr_t agent, uintptr_t type) {
+            __try {
+                const uintptr_t s = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                if (!s) {
+                    return false;
+                }
+                gGrantVanity(s, type);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Vanity unlocks given per character (granted once).
+        std::mutex gGrantedMutex;
+        std::set<std::pair<uintptr_t, uintptr_t>> gGranted;
+    } // namespace
+
+    std::string RequestOutfit(uintptr_t agent, const Shared::Entities::PlayerLook &look) {
+        if (!gToggleLookRequests.load() || !agent || !Resolve()) {
+            return {};
+        }
+        const auto catalog = GetCatalog();
+        int requested = 0, granted = 0, failed = 0;
+        for (uint8_t i = 0; i < look.itemCount && i < Shared::Entities::PlayerLook::kMaxItems; ++i) {
+            bool outfit = false;
+            for (const auto &item : catalog) {
+                if (std::memcmp(item.guid, look.items[i], 16) == 0) {
+                    outfit = item.overrideKey >= 0;
+                    break;
+                }
+            }
+            if (!outfit) {
+                continue;
+            }
+            const uintptr_t type = FindItemType(look.items[i]);
+            if (!type) {
+                ++failed;
+                continue;
+            }
+            {
+                std::lock_guard lock(gGrantedMutex);
+                if (gGranted.insert({agent, type}).second) {
+                    if (!Grant(agent, type)) {
+                        ++failed;
+                        Core::Trace("requests: unlocking an outfit piece on %p CRASHED (caught)", reinterpret_cast<void *>(agent));
+                        continue;
+                    }
+                    ++granted;
+                }
+            }
+            const uint8_t *guid = look.items[i];
+            const int result    = Inject(agent, kOverrideMetaRva, [guid](uint8_t *msg) {
+                std::memcpy(msg + 0x30, guid, 16);
+            });
+            if (result == 1) {
+                ++requested;
+            }
+            else {
+                ++failed;
+                Core::Trace("requests: outfit piece request on %p: %s", reinterpret_cast<void *>(agent), result == -3 ? "CRASHED (caught)" : (result == 0 ? "no handler or refused" : "could not be made"));
+            }
+        }
+        char report[96];
+        std::snprintf(report, sizeof(report), "%d outfit pieces requested, %d unlocked, %d failed", requested, granted, failed);
+        return report;
+    }
+} // namespace AvatarMP::Game

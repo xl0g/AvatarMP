@@ -1103,6 +1103,10 @@ namespace AvatarMP::Core {
                 if (ImGui::Checkbox("Their movement, the co-op way", &nativeMove)) {
                     Game::gToggleNativeMove = nativeMove;
                 }
+                bool lookRequests = Game::gToggleLookRequests.load();
+                if (ImGui::Checkbox("Their outfit changes, the co-op way", &lookRequests)) {
+                    Game::gToggleLookRequests = lookRequests;
+                }
                 if (ImGui::Checkbox("Their weapons", &weapons)) {
                     Game::gToggleWeapons = weapons;
                 }

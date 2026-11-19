@@ -10,6 +10,7 @@
 #include "pvp.h"
 #include "server_world.h"
 #include "guest_movement.h"
+#include "guest_requests.h"
 #include "session_guard.h"
 
 #include "core/profile.h"
@@ -1554,8 +1555,13 @@ namespace AvatarMP::Game {
                 if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && OnlyOutfitChanged(it->look, wanted)) {
                     it->look   = wanted;
                     it->lookAt = now;
-                    Core::Trace("native: character %llu: player %llu's outfit changed, given live: %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId),
-                        ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true, false).c_str());
+                    // The game's own requests when usable (and the character has its own data).
+                    const bool own = std::find(gOwnData.begin(), gOwnData.end(), it->agent) != gOwnData.end();
+                    std::string report = own ? RequestOutfit(it->agent, wanted) : std::string();
+                    if (report.empty()) {
+                        report = "written: " + ApplyLook(it->agent, wanted, !own, true, false);
+                    }
+                    Core::Trace("native: character %llu: player %llu's outfit changed, given live: %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), report.c_str());
                 }
                 // Other changes: re-streaming does not work for players (they are relevant to every
                 // client at any distance, agent+0xAB8; docs/re/fake_client_v2.md 2): off until the
