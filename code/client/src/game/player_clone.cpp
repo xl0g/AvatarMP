@@ -1105,8 +1105,9 @@ namespace AvatarMP::Game {
                             if (!gServerLoadoutKnown.load() && GetTickCount64() - seenAt < 15000) {
                                 goto noLoadoutYet;
                             }
-                            if (!gServerLoadoutKnown.load()) {
-                                loadout = {"weapon_item_longbow_v1", "weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1"};
+                            // None from the server (or an empty list): this default.
+                            if (loadout.empty()) {
+                                loadout = {"weapon_item_longbow_v1", "weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1", "weapon_item_precisionrifle_v1", "weapon_item_heavybow_base", "weapon_item_shortbow_base"};
                             }
                             std::vector<std::pair<std::string, int>> starter;
                             for (const auto &name : loadout) {

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <intrin.h>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -487,6 +488,19 @@ namespace AvatarMP::Game {
             return HasAbility_original(self, id);
         }
 
+        // The call's placement check (0x140A9D370) refuses with code 7 ("unavailable in this area") when
+        // 0x14244BB50(agent, pos, 1) says the place is blocked: answered "not blocked" for that call only.
+        using Blocked_t                    = bool(__fastcall *)(uintptr_t, const float *, uint8_t);
+        Blocked_t CallBlockedHere_original = nullptr;
+        uintptr_t gPlacementCallSite       = 0;
+
+        bool __fastcall CallBlockedHere(uintptr_t agent, const float *position, uint8_t flag) {
+            if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == gPlacementCallSite) {
+                return false;
+            }
+            return CallBlockedHere_original(agent, position, flag);
+        }
+
         // CanCallMount(agent, int* type, u8 force) 0x14210BC80: also refuses in some areas ("unavailable
         // in this area"): allowed everywhere for the session.
         using CanCallMount_t                  = bool(__fastcall *)(uintptr_t, int *, uint8_t);
@@ -787,9 +801,11 @@ namespace AvatarMP::Game {
             const bool unlockOk = PrologueIs(perm, "\x48\x83\xEC\x38\x48\x8B\x41\x08\x0F\x57\xC0", 11) && PrologueIs(ability, "\x40\x55\x48\x8B\xEC\x48\x83\xEC\x30\x48\x8B\x41\x08", 13)
                                   && MH_CreateHook(reinterpret_cast<void *>(perm), reinterpret_cast<LPVOID>(&HasPerm), reinterpret_cast<void **>(&HasPerm_original)) == MH_OK
                                   && MH_CreateHook(reinterpret_cast<void *>(ability), reinterpret_cast<LPVOID>(&HasAbility), reinterpret_cast<void **>(&HasAbility_original)) == MH_OK;
-            const uintptr_t canCallMount = gBase + 0x210BC80;
-            const bool areaOk = PrologueIs(canCallMount, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x57\x41\x56\x41\x57\x48\x83\xEC\x20\x48\x8B\xE9\x45\x0F", 29)
-                                && MH_CreateHook(reinterpret_cast<void *>(canCallMount), reinterpret_cast<LPVOID>(&CanCallMount), reinterpret_cast<void **>(&CanCallMount_original)) == MH_OK;
+            // (CanCallMount left alone: it never refused, and dismounting stopped working with it hooked.)
+            const uintptr_t blocked = gBase + 0x244BB50;
+            gPlacementCallSite      = gBase + 0xA9D394;
+            const bool areaOk       = PrologueIs(blocked, "\x48\x8B\xC4\x48\x89\x68\x18\x57\x48\x83\xEC\x70", 12) && PrologueIs(gPlacementCallSite - 5, "\xE8", 1)
+                                && MH_CreateHook(reinterpret_cast<void *>(blocked), reinterpret_cast<LPVOID>(&CallBlockedHere), reinterpret_cast<void **>(&CallBlockedHere_original)) == MH_OK;
             Core::Trace("mount: mount calls everywhere: %s", areaOk ? "yes" : "NOT hooked");
             const uintptr_t failure = gBase + 0xBF97B0;
             const bool failureOk    = PrologueIs(failure, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x48\x89\x7C\x24\x20\x41\x56\x48\x83\xEC\x30", 26)
@@ -1058,6 +1074,22 @@ namespace AvatarMP::Game {
                 entry.linked   = it->linked;
                 shown.push_back(entry);
             }
+        }
+        // Players gone (or no longer listed): their mount put away too (a disconnect crashed the game).
+        for (auto it = gRidden.begin(); it != gRidden.end();) {
+            const bool listed = std::any_of(riders.begin(), riders.end(), [&](const RiderInfo &rider) {
+                return rider.playerId == it->playerId;
+            });
+            if (listed) {
+                ++it;
+                continue;
+            }
+            if (it->linked) {
+                Unlink(it->rider);
+            }
+            DespawnNpc(it->record);
+            Core::Trace("mount: player %llu gone: their mount put away", static_cast<unsigned long long>(it->playerId));
+            it = gRidden.erase(it);
         }
         std::lock_guard lock(gRemoteMutex);
         gShown    = std::move(shown);
