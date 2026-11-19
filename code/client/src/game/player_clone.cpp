@@ -592,6 +592,7 @@ namespace AvatarMP::Game {
         std::vector<std::pair<std::string, int>> gToGive; // item GUIDs (16 bytes) and counts
         std::unordered_map<uint64_t, Shared::Entities::PlayerMount> gRemoteMounts;
         std::unordered_map<uint64_t, uintptr_t> gReplicaOfPlayer; // under gLookMutex
+        std::unordered_map<uint64_t, ULONGLONG> gReplicaSeenAt;   // under gLookMutex: last frame drawn
         std::unordered_map<uint64_t, float> gRemoteHealth;        // under gLookMutex
         std::unordered_map<uint64_t, Shared::Entities::PlayerWeapon> gRemoteWeapons;
         ULONGLONG gLocalBodyReadAt = 0;
@@ -608,6 +609,10 @@ namespace AvatarMP::Game {
             Look_t pending;           // the player's look as last seen, applied once it holds
             ULONGLONG pendingSince = 0;
             uintptr_t hiddenReplica = 0; // parked: its replica, hidden where it stands
+            // Re-dressed out of sight: sent away until observers' replicas are gone, dressed, brought
+            // back (a new snapshot of what it wears; docs/re/remote_gear_v2.md 3.2).
+            ULONGLONG awaySince = 0;
+            Look_t awayLook;
             bool spent       = false; // died: parked for good (its body is gone on the client)
             bool playerDied  = false; // its player was reported dead since it died
             ULONGLONG diedAt = 0;
@@ -895,6 +900,7 @@ namespace AvatarMP::Game {
             {
                 std::lock_guard lock(gLookMutex);
                 gReplicaOfPlayer[playerId] = agent;
+                gReplicaSeenAt[playerId]   = GetTickCount64();
             }
             SetClientCharacter(playerId, agent);
             RemotePlayerPose pose;
@@ -1367,11 +1373,38 @@ namespace AvatarMP::Game {
                 std::lock_guard lock(gMutex);
                 gPlayerOfIndex[it->index] = pose.playerId;
             }
-            // Its player's look, once it is there (half a second on) and whenever it changes.
-            // (A character made mid-game gets its look 3 s on: the second character froze the game
-            // half a second after it was made, 2026-11-18.)
-            const ULONGLONG lookDelay = it->index > 1 ? 3000 : 500;
-            if (now - it->shownAt >= lookDelay && now - it->lookAt >= 500) {
+            // Its player's look: given before it entered the world (MakeAgent); a later change makes
+            // it leave this client's view, get dressed while no replica of it exists, and come back.
+            // (Items made, or a body rebuilt, on a character shown crashed or froze observers, and
+            // replicas never take items given after they were made; 2026-11-19.)
+            if (it->awaySince) {
+                ULONGLONG seenAt = 0;
+                {
+                    std::lock_guard lock(gLookMutex);
+                    if (const auto found = gReplicaSeenAt.find(pose.playerId); found != gReplicaSeenAt.end()) {
+                        seenAt = found->second;
+                    }
+                }
+                const bool gone    = now - it->awaySince >= 1000 && now - seenAt >= 1000;
+                const bool timeout = now - it->awaySince >= 10000;
+                if (gone || timeout) {
+                    if (gone) {
+                        Core::Trace("native: character %llu re-dressed out of sight: %s", static_cast<unsigned long long>(it->index),
+                            ApplyLook(it->agent, it->awayLook, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true, true).c_str());
+                    }
+                    else {
+                        Core::Trace("native: character %llu: its replica never went, not re-dressed", static_cast<unsigned long long>(it->index));
+                    }
+                    it->look      = it->awayLook;
+                    it->lookAt    = now;
+                    it->awaySince = 0;
+                    it->placedAt  = 0; // back on its player's pose below
+                }
+                else {
+                    continue; // kept away
+                }
+            }
+            else if (now - it->shownAt >= 3000 && now - it->lookAt >= 5000) {
                 Look_t wanted;
                 {
                     std::lock_guard lock(gLookMutex);
@@ -1379,30 +1412,22 @@ namespace AvatarMP::Game {
                         wanted = found->second;
                     }
                 }
-                // A look is given once it has held for 1.5 s (a player in the editor sends many).
-                // Its body (gender, face) and items (gear, hair, tattoos) are given before it enters
-                // the world (MakeAgent); here outfit pieces only. Body rebuilt on a character shown,
-                // the game crashed in its allocator (afop.exe+33172C0) or froze on the 2nd or 3rd
-                // rebuild, even 10 s apart (2026-11-19, other PC). Clothes follow every change.
+                // Once it has held for 1.5 s (a player in the editor sends many), at most every 5 s.
                 if (wanted.known && !(wanted == it->pending)) {
                     it->pending      = wanted;
                     it->pendingSince = now;
                 }
-                if (wanted.known && it->look.known) {
-                    wanted.isMale = it->look.isMale;
-                    std::memcpy(wanted.facial, it->look.facial, sizeof(wanted.facial));
-                }
-                const bool settled = !it->look.known || now - it->pendingSince >= 1500;
-                if (wanted.known && !(wanted == it->look) && settled) {
-                    // Items never here (only before it enters the world, in MakeAgent).
-                    const bool first = false;
-                    it->look   = wanted;
-                    it->lookAt = now;
-                    Core::Trace("native: character %llu: giving player %llu's look...", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId));
-                    Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
-                        ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true, first).c_str());
-                    // (RefreshWeapon: off. Putting its weapon away and giving it again around a change
-                    // of clothes was followed by a crash, 2026-11-17.)
+                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !IsRiding(pose.playerId) && !IsDeadHere(pose.playerId)) {
+                    it->awayLook  = wanted;
+                    it->awaySince = now;
+                    {
+                        std::lock_guard lock(gLookMutex);
+                        gReplicaOfPlayer.erase(pose.playerId);
+                    }
+                    ForgetReplicaOf(pose.playerId);
+                    Teleport(it->agent, kParking, 0.0f);
+                    Core::Trace("native: character %llu: player %llu's look changed, sent out of sight to be re-dressed", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId));
+                    continue;
                 }
             }
             // The server's copy follows too (5 times a second), so the game knows where it is (not

@@ -36,6 +36,8 @@ namespace AvatarMP::Game {
     // Client (animation) thread: our own character, and which replica shows which player.
     void SetLocalCharacter(uintptr_t agent);
     void SetReplicaOf(uint64_t playerId, uintptr_t replica);
+    // The player's replica is going (re-dressed out of sight): nothing more played on it.
+    void ForgetReplicaOf(uint64_t playerId);
     std::string TakeLocalArrows();
     void QueueRemoteArrows(uint64_t playerId, const std::string &records);
     // Main thread, once a frame: plays the queued arrows.

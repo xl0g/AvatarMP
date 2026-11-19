@@ -451,6 +451,11 @@ namespace AvatarMP::Game {
         gReplicaOf[playerId] = replica;
     }
 
+    void ForgetReplicaOf(uint64_t playerId) {
+        std::lock_guard lock(gShotsMutex);
+        gReplicaOf.erase(playerId);
+    }
+
     std::string TakeLocalArrows() {
         std::lock_guard lock(gShotsMutex);
         std::string out;
