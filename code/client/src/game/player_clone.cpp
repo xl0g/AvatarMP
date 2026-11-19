@@ -598,6 +598,10 @@ namespace AvatarMP::Game {
             ULONGLONG shownAt  = 0; // when it was given to its player
             Look_t look;          // as last given
             ULONGLONG lookAt = 0;
+            Look_t pending;           // the player's look as last seen, applied once it holds
+            ULONGLONG pendingSince = 0;
+            ULONGLONG bodyAt       = 0; // its body (gender, face) last rebuilt
+            uintptr_t hiddenReplica = 0; // parked: its replica, hidden where it stands
             bool spent       = false; // died: parked for good (its body is gone on the client)
             bool playerDied  = false; // its player was reported dead since it died
             ULONGLONG diedAt = 0;
@@ -1261,9 +1265,26 @@ namespace AvatarMP::Game {
             if (clone.playerId && std::none_of(poses.begin(), poses.end(), [&](const RemotePlayerPose &pose) {
                     return pose.playerId == clone.playerId;
                 })) {
-                Core::Trace("native: player %llu gone, character %llu parked", static_cast<unsigned long long>(clone.playerId), static_cast<unsigned long long>(clone.index));
+                // Left where it stands, its replica hidden: sent 2 km down (out of the world, and of
+                // this client's streaming), the game crashed half a second later in its allocator
+                // (afop.exe+3311F68, 2026-11-19, both PCs).
+                uintptr_t replica = 0;
+                {
+                    std::lock_guard lock(gLookMutex);
+                    if (const auto found = gReplicaOfPlayer.find(clone.playerId); found != gReplicaOfPlayer.end()) {
+                        replica = found->second;
+                        gReplicaOfPlayer.erase(found);
+                    }
+                }
+                const bool hidden = SetReplicaHidden(replica, true);
+                if (hidden) {
+                    clone.hiddenReplica = replica;
+                }
+                else {
+                    Teleport(clone.agent, kParking, 0.0f); // the old way, when it cannot be hidden
+                }
+                Core::Trace("native: player %llu gone, character %llu parked (%s)", static_cast<unsigned long long>(clone.playerId), static_cast<unsigned long long>(clone.index), hidden ? "hidden in place" : "sent away");
                 clone.playerId = 0;
-                Teleport(clone.agent, kParking, 0.0f);
                 std::lock_guard lock(gMutex);
                 gPlayerOfIndex.erase(clone.index);
             }
@@ -1291,7 +1312,13 @@ namespace AvatarMP::Game {
                     gClones.push_back({index, agent, 0, 0});
                     it = gClones.end() - 1;
                 }
+                if (it->hiddenReplica) {
+                    SetReplicaHidden(it->hiddenReplica, false);
+                    it->hiddenReplica = 0;
+                }
                 it->playerId = pose.playerId;
+                it->pending  = {};
+                it->pendingSince = 0;
                 it->placedAt = 0;
                 it->shownAt  = now;
                 it->look     = {};
@@ -1311,7 +1338,19 @@ namespace AvatarMP::Game {
                         wanted = found->second;
                     }
                 }
-                if (wanted.known && !(wanted == it->look)) {
+                // A look is given once it has held for 1.5 s (a player in the editor sends many), and
+                // a new body (gender, face) at most every 10 s: two body rebuilds 3 s apart on one
+                // character crashed the game in its allocator (afop.exe+33172C0, 2026-11-19).
+                if (wanted.known && !(wanted == it->pending)) {
+                    it->pending      = wanted;
+                    it->pendingSince = now;
+                }
+                const bool newBody = it->look.known && (wanted.isMale != it->look.isMale || std::memcmp(wanted.facial, it->look.facial, sizeof(wanted.facial)) != 0);
+                const bool settled = !it->look.known || now - it->pendingSince >= 1500;
+                if (wanted.known && !(wanted == it->look) && settled && (!newBody || now - it->bodyAt >= 10000)) {
+                    if (newBody || !it->look.known) {
+                        it->bodyAt = now;
+                    }
                     it->look   = wanted;
                     it->lookAt = now;
                     Core::Trace("native: character %llu: giving player %llu's look...", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId));

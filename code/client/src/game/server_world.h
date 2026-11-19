@@ -61,6 +61,9 @@ namespace AvatarMP::Game {
     // Client agent shown or hidden (photo mode's "Toggle Agent Visibility", 0x143819850; docs/re/
     // play_as_human.md). Re-applied every frame by whoever hides.
     bool SetAgentVisible(uintptr_t clientAgent, bool visible);
+    // A remote character's replica hidden where it stands (several at once, unlike the above), or
+    // shown again. False when the game's visibility check could not be hooked.
+    bool SetReplicaHidden(uintptr_t clientAgent, bool hidden);
 
     // The server's world rules (Shared::RPC::GameRules): time of day for everyone (negative: the
     // game's own), held there or not, and the game's ambient NPCs. Applied on the game's server.

@@ -1315,9 +1315,23 @@ namespace AvatarMP::Game {
         using SetVisible_t             = void(__fastcall *)(uintptr_t, uint8_t);
         SetVisible_t SetVisible_original = nullptr;
         std::atomic<uintptr_t> gHiddenAgent {0};
+        // Replicas of parked characters (their player left), hidden where they stand.
+        std::atomic<uintptr_t> gHiddenReplicas[16] {};
+
+        bool IsHiddenByUs(uintptr_t agent) {
+            if (agent == gHiddenAgent.load(std::memory_order_relaxed)) {
+                return true;
+            }
+            for (const auto &slot : gHiddenReplicas) {
+                if (slot.load(std::memory_order_relaxed) == agent) {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         void __fastcall SetVisible(uintptr_t agent, uint8_t visible) {
-            if (agent && agent == gHiddenAgent.load(std::memory_order_relaxed)) {
+            if (agent && IsHiddenByUs(agent)) {
                 visible = 0;
             }
             SetVisible_original(agent, visible);
@@ -1329,7 +1343,7 @@ namespace AvatarMP::Game {
         HiddenCheck_t HiddenCheck_original = nullptr;
 
         bool __fastcall HiddenCheck(uintptr_t ctx, uintptr_t agent) {
-            if (agent && agent == gHiddenAgent.load(std::memory_order_relaxed)) {
+            if (agent && IsHiddenByUs(agent)) {
                 return true;
             }
             return HiddenCheck_original(ctx, agent);
@@ -1386,6 +1400,30 @@ namespace AvatarMP::Game {
         }
         return WriteVisible(clientAgent, visible);
     }
+    bool SetReplicaHidden(uintptr_t clientAgent, bool hidden) {
+        if (!clientAgent || !HookSetVisible()) {
+            return false;
+        }
+        for (auto &slot : gHiddenReplicas) {
+            if (slot.load() == clientAgent) {
+                if (!hidden) {
+                    slot = 0;
+                }
+                return true;
+            }
+        }
+        if (!hidden) {
+            return true;
+        }
+        for (auto &slot : gHiddenReplicas) {
+            uintptr_t empty = 0;
+            if (slot.compare_exchange_strong(empty, clientAgent)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void SetWorldRules(float hour, bool frozen, bool ambient) {
         gRuleHour    = hour;
         gRuleFrozen  = frozen;
