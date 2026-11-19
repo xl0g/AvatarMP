@@ -600,7 +600,6 @@ namespace AvatarMP::Game {
             ULONGLONG lookAt = 0;
             Look_t pending;           // the player's look as last seen, applied once it holds
             ULONGLONG pendingSince = 0;
-            ULONGLONG bodyAt       = 0; // its body (gender, face) last rebuilt
             uintptr_t hiddenReplica = 0; // parked: its replica, hidden where it stands
             bool spent       = false; // died: parked for good (its body is gone on the client)
             bool playerDied  = false; // its player was reported dead since it died
@@ -1338,19 +1337,20 @@ namespace AvatarMP::Game {
                         wanted = found->second;
                     }
                 }
-                // A look is given once it has held for 1.5 s (a player in the editor sends many), and
-                // a new body (gender, face) at most every 10 s: two body rebuilds 3 s apart on one
-                // character crashed the game in its allocator (afop.exe+33172C0, 2026-11-19).
+                // A look is given once it has held for 1.5 s (a player in the editor sends many).
+                // Its body (gender, face) only the first time: rebuilt on a character already shown,
+                // the game crashed in its allocator (afop.exe+33172C0) or froze on the 2nd or 3rd
+                // rebuild, even 10 s apart (2026-11-19, other PC). Clothes follow every change.
                 if (wanted.known && !(wanted == it->pending)) {
                     it->pending      = wanted;
                     it->pendingSince = now;
                 }
-                const bool newBody = it->look.known && (wanted.isMale != it->look.isMale || std::memcmp(wanted.facial, it->look.facial, sizeof(wanted.facial)) != 0);
+                if (wanted.known && it->look.known) {
+                    wanted.isMale = it->look.isMale;
+                    std::memcpy(wanted.facial, it->look.facial, sizeof(wanted.facial));
+                }
                 const bool settled = !it->look.known || now - it->pendingSince >= 1500;
-                if (wanted.known && !(wanted == it->look) && settled && (!newBody || now - it->bodyAt >= 10000)) {
-                    if (newBody || !it->look.known) {
-                        it->bodyAt = now;
-                    }
+                if (wanted.known && !(wanted == it->look) && settled) {
                     it->look   = wanted;
                     it->lookAt = now;
                     Core::Trace("native: character %llu: giving player %llu's look...", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId));
