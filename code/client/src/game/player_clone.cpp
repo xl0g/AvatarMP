@@ -59,6 +59,7 @@ namespace AvatarMP::Game {
         constexpr uint64_t kGuidTag  = 0x415641544152504DULL;
         constexpr size_t kMaxClones  = 64; // including those retired after dying
         constexpr float kParking[3]  = {0.0f, -2000.0f, 0.0f};
+        constexpr bool kRestreamLooks = false;
         constexpr float kAwayHeight  = 200.0f; // above, so it never lands, while re-dressed
 
         using OperatorNew_t        = void *(__fastcall *)(size_t);
@@ -1067,6 +1068,47 @@ namespace AvatarMP::Game {
     }
 
     namespace {
+        using Drain_t = bool(__fastcall *)(uintptr_t, void **);
+        Drain_t gDrain        = nullptr;
+        bool gDrainResolved   = false;
+
+        bool DrainOne(uintptr_t client) {
+            __try {
+                if (*reinterpret_cast<const uint8_t *>(client + 0x610)) {
+                    return false; // closing: the game would not drain it either
+                }
+                void *head = nullptr;
+                gDrain(client, &head);
+                if (head && _InterlockedDecrement(reinterpret_cast<volatile long *>(static_cast<char *>(head) + 8)) == 0) {
+                    (*reinterpret_cast<void(__fastcall **)(void *, int)>(*reinterpret_cast<void **>(head)))(head, 1);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void DrainFakeClients() {
+            if (!gDrainResolved) {
+                gDrainResolved   = true;
+                const auto found = FindPattern("41 55 41 57 B8 D8 45 00");
+                gDrain           = found == gBase + 0x9D2250 ? reinterpret_cast<Drain_t>(found) : nullptr;
+                Core::Trace("native: fake client drain %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0x9D2250));
+            }
+            if (!gDrain) {
+                return;
+            }
+            for (const auto &clone : gClones) {
+                if (clone.client && !DrainOne(clone.client)) {
+                    static int traces = 0;
+                    if (traces++ < 4) {
+                        Core::Trace("native: character %llu: its client not drained (closing or CRASHED, caught)", static_cast<unsigned long long>(clone.index));
+                    }
+                }
+            }
+        }
+
         // True when two looks differ in outfit pieces only (same body, same other items).
         bool OnlyOutfitChanged(const Look_t &before, const Look_t &after) {
             if (!before.known || before.isMale != after.isMale || std::memcmp(before.facial, after.facial, sizeof(before.facial)) != 0) {
@@ -1095,8 +1137,10 @@ namespace AvatarMP::Game {
     } // namespace
 
     void ProcessNativePlayers(uintptr_t worldOwner) {
-        // Packets for our characters' own (fake) clients: never sent anywhere, they may pile up
-        // (docs/re/coop_live_gear.md T3). Traced every 10 s.
+        // Packets for our characters' own (fake) clients: the world tick queues each client's view
+        // there every tick, and only the real client is flushed (docs/re/fake_client_v2.md 1): ours
+        // are drained here, the game's own way, and released. Traced every 10 s.
+        DrainFakeClients();
         {
             static ULONGLONG lastPackets = 0;
             const ULONGLONG tick         = GetTickCount64();
@@ -1508,7 +1552,10 @@ namespace AvatarMP::Game {
                     Core::Trace("native: character %llu: player %llu's outfit changed, given live: %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId),
                         ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true, false).c_str());
                 }
-                else if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !IsRiding(pose.playerId) && !IsDeadHere(pose.playerId)) {
+                // Other changes: re-streaming does not work for players (they are relevant to every
+                // client at any distance, agent+0xAB8; docs/re/fake_client_v2.md 2): off until the
+                // native guest requests are in (docs/re/guest_requests_looks.md).
+                else if (kRestreamLooks && wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !IsRiding(pose.playerId) && !IsDeadHere(pose.playerId)) {
                     it->awayLook  = wanted;
                     it->awaySince = now;
                     {
