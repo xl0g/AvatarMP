@@ -62,7 +62,13 @@ namespace AvatarMP::Game {
                 return ok ? found : 0;
             };
             gMsgCreate   = reinterpret_cast<MsgCreate_t>(gBase + 0x2A7BD90); // a VMProtect stub: by address
-            gMapFind     = reinterpret_cast<MapFind_t>(check("handler map find", "48 89 5C 24 08 57 48 83 EC 20 83 79 08 00 48 8B FA 48 8B D9 74 71 45 33 C0 48 8B CF 41 8D 50 02 E8", 0x2A6AAB0));
+            // (Its pattern is not unique: a twin comes first. Its bytes are checked where it is.)
+            {
+                const auto *at = reinterpret_cast<const uint8_t *>(gBase + 0x2A6AAB0);
+                const bool ok  = std::memcmp(at, "\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x20\x83\x79\x08\x00\x48\x8B\xFA\x48\x8B\xD9\x74\x71", 22) == 0;
+                Core::Trace("requests: handler map find %s", ok ? "found" : "NOT where expected");
+                gMapFind = ok ? reinterpret_cast<MapFind_t>(gBase + 0x2A6AAB0) : nullptr;
+            }
             gValidate    = reinterpret_cast<Validate_t>(check("validator", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 81 08", 0x2A604E0));
             gGrantVanity = reinterpret_cast<GrantVanity_t>(check("GrantVanity", "48 89 5C 24 20 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 F0 48 81 EC 10 01 00 00 4C 8B EA", 0xD08D80));
             gUsable      = gMapFind && gValidate && gGrantVanity;
