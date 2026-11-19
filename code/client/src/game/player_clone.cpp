@@ -429,7 +429,7 @@ namespace AvatarMP::Game {
 
         // Makes one player agent; 0 if it failed. Sets broken when the game may be left with a
         // half-made one (no more tries then).
-        uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, bool *broken) {
+        uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, bool *broken) {
             uintptr_t rogueServer = 0, manager = 0, managerVtable = 0, real = 0;
             int realState = -1;
             ReadPointer(worldOwner + kOwnerRogueServer, &rogueServer);
@@ -494,6 +494,13 @@ namespace AvatarMP::Game {
                 Core::Trace("native: creating agent %p CRASHED (caught)", reinterpret_cast<void *>(agent));
                 *broken = true;
                 return 0;
+            }
+            // Dressed before it enters the world, as the game's own loadout is: what observers'
+            // replicas wear comes from the snapshot taken when it enters their view, once; items
+            // made later never reach them, and made on a character already shown, crashed them
+            // (docs/re/remote_gear_v2.md, 2026-11-19).
+            if (look && look->known) {
+                Core::Trace("native: character %llu dressed before entering the world: %s", static_cast<unsigned long long>(index), ApplyLook(agent, *look, shared, true, !shared).c_str());
             }
             uintptr_t world = 0;
             if (!AddToWorld(rogueServer, real, client, agent, &world)) {
@@ -1294,9 +1301,27 @@ namespace AvatarMP::Game {
                 return clone.playerId == pose.playerId;
             });
             if (it == gClones.end()) {
-                it = std::find_if(gClones.begin(), gClones.end(), [](const Clone &clone) {
-                    return clone.playerId == 0 && !clone.spent;
-                });
+                // A parked character keeps the items its replicas were given (they cannot change
+                // once shown): never reused for another player, a new one is dressed for them.
+                it = gClones.end();
+                Look_t dressing;
+                {
+                    std::lock_guard lock(gLookMutex);
+                    if (const auto found = gRemoteLooks.find(pose.playerId); found != gRemoteLooks.end()) {
+                        dressing = found->second;
+                    }
+                }
+                {
+                    // Its player's look is waited for, up to 3 s.
+                    static std::unordered_map<uint64_t, ULONGLONG> waitingSince;
+                    auto &since = waitingSince[pose.playerId];
+                    if (!since) {
+                        since = now;
+                    }
+                    if (!dressing.known && now - since < 3000) {
+                        continue;
+                    }
+                }
                 if (it == gClones.end()) {
                     // A new character: at most one try a second, none once one has gone wrong.
                     if (gBroken || gClones.size() >= kMaxClones || now - gLastAttempt < 1000 || !Resolve()) {
@@ -1304,13 +1329,14 @@ namespace AvatarMP::Game {
                     }
                     gLastAttempt     = now;
                     const auto index = static_cast<uint64_t>(gClones.size() + 1);
-                    const uintptr_t agent = MakeAgent(worldOwner, index, pose.position, pose.heading, &gBroken);
+                    const uintptr_t agent = MakeAgent(worldOwner, index, pose.position, pose.heading, &dressing, &gBroken);
                     if (!agent) {
                         continue;
                     }
                     gClones.push_back({index, agent, 0, 0});
                     it = gClones.end() - 1;
                 }
+                const Look_t dressedWith = dressing;
                 if (it->hiddenReplica) {
                     SetReplicaHidden(it->hiddenReplica, false);
                     it->hiddenReplica = 0;
@@ -1320,7 +1346,7 @@ namespace AvatarMP::Game {
                 it->pendingSince = 0;
                 it->placedAt = 0;
                 it->shownAt  = now;
-                it->look     = {};
+                it->look     = dressedWith; // given before it entered the world (or nothing yet)
                 Core::Trace("native: player %llu shown by character %llu", static_cast<unsigned long long>(pose.playerId), static_cast<unsigned long long>(it->index));
                 std::lock_guard lock(gMutex);
                 gPlayerOfIndex[it->index] = pose.playerId;
@@ -1338,8 +1364,8 @@ namespace AvatarMP::Game {
                     }
                 }
                 // A look is given once it has held for 1.5 s (a player in the editor sends many).
-                // Its body (gender, face) and items (gear, hair, tattoos) only the first time, before
-                // its replica is there; then outfit pieces only. Body rebuilt on a character shown,
+                // Its body (gender, face) and items (gear, hair, tattoos) are given before it enters
+                // the world (MakeAgent); here outfit pieces only. Body rebuilt on a character shown,
                 // the game crashed in its allocator (afop.exe+33172C0) or froze on the 2nd or 3rd
                 // rebuild, even 10 s apart (2026-11-19, other PC). Clothes follow every change.
                 if (wanted.known && !(wanted == it->pending)) {
@@ -1352,12 +1378,8 @@ namespace AvatarMP::Game {
                 }
                 const bool settled = !it->look.known || now - it->pendingSince >= 1500;
                 if (wanted.known && !(wanted == it->look) && settled) {
-                    // Items only while this client has no replica for the player yet.
-                    bool first = !it->look.known;
-                    if (first) {
-                        std::lock_guard lock(gLookMutex);
-                        first = gReplicaOfPlayer.find(pose.playerId) == gReplicaOfPlayer.end();
-                    }
+                    // Items never here (only before it enters the world, in MakeAgent).
+                    const bool first = false;
                     it->look   = wanted;
                     it->lookAt = now;
                     Core::Trace("native: character %llu: giving player %llu's look...", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId));
