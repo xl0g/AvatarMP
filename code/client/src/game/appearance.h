@@ -50,5 +50,5 @@ namespace AvatarMP::Game {
     // pieces only: items there froze the game). clone: any remote character with data of its own:
     // its items are added with a reason the game does not replicate (loadout) and its gear swapped
     // as the crafting bench does, so its replica only sees equips (docs/re/remote_gear.md).
-    std::string ApplyLook(uintptr_t agent, const Look &look, bool shared, bool clone);
+    std::string ApplyLook(uintptr_t agent, const Look &look, bool shared, bool clone, bool items = true);
 } // namespace AvatarMP::Game

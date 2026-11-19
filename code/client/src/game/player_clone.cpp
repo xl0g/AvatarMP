@@ -1338,7 +1338,8 @@ namespace AvatarMP::Game {
                     }
                 }
                 // A look is given once it has held for 1.5 s (a player in the editor sends many).
-                // Its body (gender, face) only the first time: rebuilt on a character already shown,
+                // Its body (gender, face) and items (gear, hair, tattoos) only the first time, before
+                // its replica is there; then outfit pieces only. Body rebuilt on a character shown,
                 // the game crashed in its allocator (afop.exe+33172C0) or froze on the 2nd or 3rd
                 // rebuild, even 10 s apart (2026-11-19, other PC). Clothes follow every change.
                 if (wanted.known && !(wanted == it->pending)) {
@@ -1351,11 +1352,17 @@ namespace AvatarMP::Game {
                 }
                 const bool settled = !it->look.known || now - it->pendingSince >= 1500;
                 if (wanted.known && !(wanted == it->look) && settled) {
+                    // Items only while this client has no replica for the player yet.
+                    bool first = !it->look.known;
+                    if (first) {
+                        std::lock_guard lock(gLookMutex);
+                        first = gReplicaOfPlayer.find(pose.playerId) == gReplicaOfPlayer.end();
+                    }
                     it->look   = wanted;
                     it->lookAt = now;
                     Core::Trace("native: character %llu: giving player %llu's look...", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId));
                     Core::Trace("native: character %llu given player %llu's look (%s): %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), wanted.isMale ? "male" : "female",
-                        ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true).c_str());
+                        ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true, first).c_str());
                     // (RefreshWeapon: off. Putting its weapon away and giving it again around a change
                     // of clothes was followed by a crash, 2026-11-17.)
                 }

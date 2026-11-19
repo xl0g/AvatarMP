@@ -957,7 +957,7 @@ namespace AvatarMP::Game {
         return gBodyUsable && BodyOf(agent, &look);
     }
 
-    std::string ApplyLook(uintptr_t agent, const Look &look, bool remote, bool clone) {
+    std::string ApplyLook(uintptr_t agent, const Look &look, bool remote, bool clone, bool items) {
         Resolve();
         std::string report;
         Dressed &dressed = gDressed[agent];
@@ -1012,6 +1012,11 @@ namespace AvatarMP::Game {
             Core::Trace("look: agent %p wears %s (kind %u, slot %u%s)...", reinterpret_cast<void *>(agent), name, kind, slot, overrideKey >= 0 ? ", outfit" : (gearBase ? ", gear base" : ""));
             uintptr_t created = 0, removedOld = 0;
             // On remote characters, each kind behind its F8 switch.
+            // Items (gear, features) only while allowed: made on a character already shown, the
+            // other player's game died at once (2026-11-19). Outfit pieces restyle the gear worn.
+            if (clone && !items && overrideKey < 0) {
+                continue;
+            }
             if (clone && ((overrideKey >= 0 && !gToggleLooks.load()) || (gearBase && !gToggleGear.load()) || (overrideKey < 0 && !gearBase && !gToggleFeatures.load()))) {
                 continue;
             }
