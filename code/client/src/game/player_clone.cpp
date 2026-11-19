@@ -59,7 +59,7 @@ namespace AvatarMP::Game {
         constexpr uint64_t kGuidTag  = 0x415641544152504DULL;
         constexpr size_t kMaxClones  = 64; // including those retired after dying
         constexpr float kParking[3]  = {0.0f, -2000.0f, 0.0f};
-        constexpr float kAwayHeight  = 600.0f; // out of observers' view while re-dressed
+        constexpr float kAwayHeight  = 200.0f; // above, so it never lands, while re-dressed
 
         using OperatorNew_t        = void *(__fastcall *)(size_t);
         using ClientCtor_t         = void *(__fastcall *)(void *, const void *);
@@ -144,6 +144,32 @@ namespace AvatarMP::Game {
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
+            }
+        }
+
+        // Where a character waits while re-dressed: past this client's relevance radius
+        // (*(int*)(own agent+0x8A8), docs/re/remote_gear_v2.md 1.1), sideways and up. 600 m
+        // straight up was still in view (2026-11-19).
+        std::atomic<float> gAwayDistance {1500.0f};
+
+        void AwayFrom(const float *position, float *out) {
+            out[0] = position[0] + gAwayDistance.load();
+            out[1] = position[1] + kAwayHeight;
+            out[2] = position[2];
+        }
+
+        void ReadViewRadius(uintptr_t worldOwner) {
+            static bool traced = false;
+            uintptr_t manager = 0, real = 0, own = 0;
+            int radius = 0;
+            if (ReadPointer(worldOwner + kOwnerClientManager, &manager) && manager && ReadPointer(manager + kManagerClient, &real) && real && ReadPointer(real + 0xA0, &own) && own && ReadInt(own + 0x8A8, &radius)) {
+                if (radius > 0 && radius < 20000) {
+                    gAwayDistance = static_cast<float>(radius) * 1.5f + 100.0f;
+                }
+                if (!traced) {
+                    traced = true;
+                    Core::Trace("native: relevance radius %d: re-dressed characters wait %.0f m away", radius, gAwayDistance.load());
+                }
             }
         }
 
@@ -1402,13 +1428,14 @@ namespace AvatarMP::Game {
                     it->placedAt  = 0; // back on its player's pose below
                 }
                 else {
-                    // Kept away, high above its player (held there: it would fall), not 2 km under
-                    // the map: every quick crash of the evening followed a teleport into that void
+                    // Kept away, in the air (held there: it would fall), not 2 km under the map:
+                    // every quick crash of the evening followed a teleport into that void
                     // (2026-11-19: parking 01:01, re-dressing 19:23 and 19:42).
                     if (now - it->placedAt >= 200) {
                         it->placedAt     = now;
-                        const float up[3] = {pose.position[0], pose.position[1] + kAwayHeight, pose.position[2]};
-                        Teleport(it->agent, up, pose.heading);
+                        float away[3];
+                        AwayFrom(pose.position, away);
+                        Teleport(it->agent, away, pose.heading);
                     }
                     continue;
                 }
@@ -1434,8 +1461,10 @@ namespace AvatarMP::Game {
                         gReplicaOfPlayer.erase(pose.playerId);
                     }
                     ForgetReplicaOf(pose.playerId);
-                    const float up[3] = {pose.position[0], pose.position[1] + kAwayHeight, pose.position[2]};
-                    Teleport(it->agent, up, pose.heading);
+                    ReadViewRadius(worldOwner);
+                    float away[3];
+                    AwayFrom(pose.position, away);
+                    Teleport(it->agent, away, pose.heading);
                     it->placedAt = now;
                     Core::Trace("native: character %llu: player %llu's look changed, sent out of sight to be re-dressed", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId));
                     continue;
