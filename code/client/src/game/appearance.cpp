@@ -888,6 +888,84 @@ namespace AvatarMP::Game {
         }
     }
 
+    bool WornForGearBase(uintptr_t agent, const uint8_t *baseGuid, uint8_t *iid) {
+        Resolve();
+        if (!gFn.assembledOf) {
+            return false;
+        }
+        __try {
+            const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
+            const uintptr_t baseType = gFn.findType(database, baseGuid);
+            const uintptr_t asmType  = baseType ? gFn.assembledOf(baseType) : 0;
+            const uintptr_t inv      = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+            if (!asmType || !inv) {
+                return false;
+            }
+            const uint32_t slot = *reinterpret_cast<const uint32_t *>(asmType + 0x130);
+            if (slot >= 0x10) {
+                return false;
+            }
+            const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(inv + 0xA8 + slot * 8);
+            const uintptr_t item   = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
+            if (!item) {
+                return false;
+            }
+            std::memcpy(iid, reinterpret_cast<const void *>(*reinterpret_cast<const uintptr_t *>(item + 0x10) + 0x18), 16);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    uintptr_t OwnItem(uintptr_t agent, const uint8_t *typeGuid, uint8_t *iid, bool *worn) {
+        Resolve();
+        *worn = false;
+        if (!gItemsUsable) {
+            return 0;
+        }
+        __try {
+            const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
+            const uintptr_t type     = gFn.findType(database, typeGuid);
+            const uintptr_t inv      = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+            if (!type || !inv) {
+                return 0;
+            }
+            gFn.setNotifications(inv, 0);
+            const int pouch = *reinterpret_cast<const int *>(type + 0x12C);
+            uintptr_t item  = gFn.findInPouch(inv, &pouch, type);
+            if (!item) {
+                alignas(16) uint8_t info[0x30] {};
+                alignas(16) uint8_t ctx[0x80] {};
+                const int source = 5, reason = kReasonLoadout;
+                gFn.makeItemInfo(info, type, &source);
+                item = gFn.createItem(agent, info);
+                if (!item) {
+                    return 0;
+                }
+                gFn.addCtxInit(ctx, &reason);
+                if (!gFn.addItem(inv, item, ctx)) {
+                    return 0;
+                }
+            }
+            *worn = gFn.isEquipped(inv, item) != 0;
+            std::memcpy(iid, reinterpret_cast<const void *>(*reinterpret_cast<const uintptr_t *>(item + 0x10) + 0x18), 16);
+            return item;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return 0;
+        }
+    }
+
+    uint32_t CatalogKind(const uint8_t *guid) {
+        for (const auto &item : GetCatalog()) {
+            if (std::memcmp(item.guid, guid, 16) == 0) {
+                return item.kind;
+            }
+        }
+        return 0;
+    }
+
     bool IsGearBase(const uint8_t *guid) {
         for (const auto &item : GetCatalog()) {
             if (std::memcmp(item.guid, guid, 16) == 0) {

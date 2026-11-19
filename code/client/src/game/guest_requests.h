@@ -17,5 +17,9 @@ namespace AvatarMP::Game {
     // Gear pieces of the look that the previous one did not have: each made in the character's
     // inventory, then the guest's equip request (the game unequips the old piece and tells observers,
     // with the new piece's full description).
+    // Hair, tattoos, warpaint... (customization feature items) of the look the previous one did not
+    // have: owned (made if needed), then equipped by the equip request; and the face's changed
+    // sliders by the facial requests. The gender is kept.
+    std::string RequestFeatures(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look);
     std::string RequestGear(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look);
 } // namespace AvatarMP::Game

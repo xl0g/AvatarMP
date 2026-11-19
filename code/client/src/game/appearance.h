@@ -38,6 +38,14 @@ namespace AvatarMP::Game {
     uintptr_t MakeGearPiece(uintptr_t agent, const uint8_t *baseGuid, uint8_t *iid, int *error);
     // True for a gear base of the catalog (the editor's "Gear:" slots).
     bool IsGearBase(const uint8_t *guid);
+    // The piece worn in the slot a gear base's pieces go to: its instance GUID (false if none).
+    bool WornForGearBase(uintptr_t agent, const uint8_t *baseGuid, uint8_t *iid);
+    // An item of this type in the character's inventory, made (reason 0x0B, not told to observers)
+    // if it has none, not worn by this call. Its instance GUID in iid; worn: whether it is worn now.
+    // 0 if it failed. Server thread.
+    uintptr_t OwnItem(uintptr_t agent, const uint8_t *typeGuid, uint8_t *iid, bool *worn);
+    // Catalog kind of an item type GUID (0 unknown): 11 customization feature, 12 outfit piece...
+    uint32_t CatalogKind(const uint8_t *guid);
 
     // Game's server thread only.
     void LoadCatalog();

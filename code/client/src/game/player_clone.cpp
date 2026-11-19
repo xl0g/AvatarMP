@@ -1555,7 +1555,8 @@ namespace AvatarMP::Game {
                 // wears since it entered the world; docs/re/coop_live_gear.md).
                 // (A character made before its player's look was known gets the outfit of the first
                 // one this way too: its body and items stay as made.)
-                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && (!it->look.known || OnlyOutfitChanged(it->look, wanted))) {
+                // Every change now (outfit, gear, features, face; the gender stays as it was made).
+                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500) {
                     const Look_t previous = it->look;
                     it->look   = wanted;
                     it->lookAt = now;
@@ -1564,6 +1565,7 @@ namespace AvatarMP::Game {
                     std::string report = own ? RequestOutfit(it->agent, wanted) : std::string();
                     if (!report.empty()) {
                         report += ", " + RequestGear(it->agent, previous, wanted);
+                        report += ", " + RequestFeatures(it->agent, previous, wanted);
                     }
                     if (report.empty()) {
                         report = "written: " + ApplyLook(it->agent, wanted, !own, true, false);

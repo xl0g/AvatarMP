@@ -48,6 +48,9 @@ namespace AvatarMP::Game {
 
         constexpr uintptr_t kOverrideMetaRva = 0x99A2310; // vanity override request (field +0x30: item type GUID)
         constexpr uintptr_t kEquipMetaRva    = 0x99A2220; // equip request (+0x30 instance GUID, +0x50 u8 equip)
+        constexpr uintptr_t kDiscardMetaRva  = 0x99A20B0; // discard request (+0x30 instance GUID)
+        constexpr uintptr_t kFacialMetaRva   = 0x99A0D30; // facial value request (+0x30 int type, +0x48 float)
+
 
         bool Resolve() {
             if (gResolved) {
@@ -113,6 +116,20 @@ namespace AvatarMP::Game {
             }
         }
 
+        int Equip(uintptr_t agent, const uint8_t *iid, bool on) {
+            return Inject(agent, kEquipMetaRva, [iid, on](uint8_t *msg) {
+                std::memcpy(msg + 0x30, iid, 16);
+                msg[0x50] = on ? 1 : 0;
+            });
+        }
+
+        int Discard(uintptr_t agent, const uint8_t *iid) {
+            return Inject(agent, kDiscardMetaRva, [iid](uint8_t *msg) {
+                std::memcpy(msg + 0x30, iid, 16);
+            });
+        }
+
+
         bool Grant(uintptr_t agent, uintptr_t type) {
             __try {
                 const uintptr_t s = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
@@ -150,15 +167,24 @@ namespace AvatarMP::Game {
             }
             uint8_t iid[16] {};
             int error = 0;
-            if (!MakeGearPiece(agent, look.items[i], iid, &error)) {
+            if (!MakeGearPiece(agent, look.items[i], iid, &error) && error == -23) {
+                // The gear pouch keeps one piece per slot on many saves: the worn one is taken off and
+                // thrown away first, the game's own way, in the same tick as the new one goes on (so
+                // observers get both at once).
+                uint8_t old[16] {};
+                if (WornForGearBase(agent, look.items[i], old)) {
+                    const int off = Equip(agent, old, false), gone = Discard(agent, old);
+                    Core::Trace("requests: worn gear piece of %p taken off (%d) and thrown away (%d) to make room", reinterpret_cast<void *>(agent), off, gone);
+                    error = 0;
+                    MakeGearPiece(agent, look.items[i], iid, &error);
+                }
+            }
+            if (error) {
                 ++failed;
                 Core::Trace("requests: gear piece for %p not made (%d)", reinterpret_cast<void *>(agent), error);
                 continue;
             }
-            const int result = Inject(agent, kEquipMetaRva, [&iid](uint8_t *msg) {
-                std::memcpy(msg + 0x30, iid, 16);
-                msg[0x50] = 1;
-            });
+            const int result = Equip(agent, iid, true);
             if (result == 1) {
                 ++requested;
             }
@@ -169,6 +195,58 @@ namespace AvatarMP::Game {
         }
         char report[80];
         std::snprintf(report, sizeof(report), "%d gear pieces requested, %d failed", requested, failed);
+        return report;
+    }
+
+    std::string RequestFeatures(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look) {
+        if (!gToggleLookRequests.load() || !agent || !Resolve()) {
+            return {};
+        }
+        int requested = 0, already = 0, failed = 0;
+        for (uint8_t i = 0; i < look.itemCount && i < Shared::Entities::PlayerLook::kMaxItems; ++i) {
+            if (CatalogKind(look.items[i]) != 11) {
+                continue;
+            }
+            bool had = false;
+            for (uint8_t j = 0; j < previous.itemCount && j < Shared::Entities::PlayerLook::kMaxItems; ++j) {
+                had = had || std::memcmp(previous.items[j], look.items[i], 16) == 0;
+            }
+            if (had) {
+                continue;
+            }
+            uint8_t iid[16] {};
+            bool worn = false;
+            if (!OwnItem(agent, look.items[i], iid, &worn)) {
+                ++failed;
+                continue;
+            }
+            if (worn) {
+                ++already;
+                continue;
+            }
+            if (Equip(agent, iid, true) == 1) {
+                ++requested;
+            }
+            else {
+                ++failed;
+            }
+        }
+        // The face: one request per changed slider (the gender stays: even the game rebuilds the
+        // whole body for that).
+        int faces = 0;
+        for (int t = 0; t < 18; ++t) {
+            if (!previous.known || previous.facial[t] != look.facial[t]) {
+                const float value = look.facial[t];
+                if (Inject(agent, kFacialMetaRva, [t, value](uint8_t *msg) {
+                        *reinterpret_cast<int *>(msg + 0x30)   = t;
+                        *reinterpret_cast<float *>(msg + 0x48) = value;
+                    }) == 1) {
+                    ++faces;
+                }
+            }
+        }
+        char report[112];
+        std::snprintf(report, sizeof(report), "%d features requested, %d already worn, %d failed, %d face values", requested, already, failed, faces);
         return report;
     }
 
