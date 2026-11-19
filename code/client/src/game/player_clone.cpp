@@ -936,8 +936,9 @@ namespace AvatarMP::Game {
             SetClientCharacter(playerId, agent);
             RemotePlayerPose pose;
             // While riding, the game attaches the character to its mount's saddle: not placed here.
-            // Moved the co-op way, the replica is left to the game (it interpolates the replicated pose).
-            if (!IsRiding(playerId) && !IsDeadHere(playerId) && !IsNativelyMoved(playerId) && PoseOf(playerId, pose)) {
+            // (Moved the co-op way, the replica still is not moved by the game: our characters' block
+            // writer does not run, docs/design/remote_players.md. Placed here until it does.)
+            if (!IsRiding(playerId) && !IsDeadHere(playerId) && PoseOf(playerId, pose)) {
                 // A remote player's pose comes from its owner's game; ours have none, so their
                 // replicas are put on the player's pose here, every frame.
                 PlaceEntity(agent, pose.position, pose.heading);

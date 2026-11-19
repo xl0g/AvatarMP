@@ -138,6 +138,18 @@ namespace AvatarMP::Game {
             }
         }
 
+        void ReadDiagnostics(uintptr_t agent, int *control, int *mode, uintptr_t *context, uintptr_t *vtable) {
+            __try {
+                *control              = *reinterpret_cast<const int *>(agent + 0x510);
+                *mode                 = *reinterpret_cast<const int *>(agent + 0x514);
+                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
+                *context              = holder ? *reinterpret_cast<const uintptr_t *>(holder + 0x1C0) : 0;
+                *vtable               = *context ? *reinterpret_cast<const uintptr_t *>(*context) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
         bool CopyLookState(uintptr_t agent, uint8_t *block) {
             const uintptr_t own = OnFootBlock(agent);
             if (!own) {
@@ -234,10 +246,14 @@ namespace AvatarMP::Game {
         std::memcpy(hdr + 0x28, &clock, 8);
         hdr[0x44] = 1;
         const bool ok = CallReceiver(recv, hdr, block);
-        static int traces = 0;
-        if (!ok || traces < 3) {
-            ++traces;
-            Core::Trace("move: player %llu's block handed to the game for %p: %s", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(agent), ok ? "done" : "CRASHED (caught)");
+        static ULONGLONG lastTrace = 0;
+        if (!ok || now - lastTrace >= 5000) {
+            lastTrace = now;
+            int control = -1, mode = -1;
+            uintptr_t context = 0, contextVtable = 0;
+            ReadDiagnostics(agent, &control, &mode, &context, &contextVtable);
+            Core::Trace("move: player %llu's block handed to the game for %p: %s (agent+0x510 %d, +0x514 %d, context %p vtable rva %llx)", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(agent),
+                ok ? "done" : "CRASHED (caught)", control, mode, reinterpret_cast<void *>(context), static_cast<unsigned long long>(contextVtable ? contextVtable - gBase : 0));
         }
         if (!ok) {
             gToggleNativeMove = false; // the old way from now on
