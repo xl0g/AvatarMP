@@ -746,10 +746,20 @@ namespace {
     }
 
     // Every minute while the launcher is open: a newer published build shows the Update button.
+    // Every 10 s: a session's trace still to send once the game is closed (a launcher restarted by
+    // its own update while the game ran never saw the game close).
     void WatchUpdates() {
-        for (;;) {
-            Sleep(60000);
-            if (gUpdating) {
+        for (int tick = 1;; ++tick) {
+            Sleep(10000);
+            bool watching = false;
+            {
+                std::lock_guard lock(gState.mutex);
+                watching = gState.phase == "launching" || gState.phase == "ingame";
+            }
+            if (!watching && !Setting("report_api").empty() && !GameRunning()) {
+                SendReport();
+            }
+            if (tick % 6 != 0 || gUpdating) {
                 continue;
             }
             std::string text;
