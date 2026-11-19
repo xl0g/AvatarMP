@@ -181,7 +181,14 @@ namespace AvatarMP::Game {
             }
             if (error) {
                 ++failed;
-                Core::Trace("requests: gear piece for %p not made (%d)", reinterpret_cast<void *>(agent), error);
+                std::string name = "?";
+                for (const auto &item : GetCatalog()) {
+                    if (std::memcmp(item.guid, look.items[i], 16) == 0) {
+                        name = item.name;
+                        break;
+                    }
+                }
+                Core::Trace("requests: gear piece %s for %p not made (%d)", name.c_str(), reinterpret_cast<void *>(agent), error);
                 continue;
             }
             const int result = Equip(agent, iid, true);

@@ -61,7 +61,6 @@ namespace AvatarMP::Game {
         constexpr uint64_t kGuidTag  = 0x415641544152504DULL;
         constexpr size_t kMaxClones  = 64; // including those retired after dying
         constexpr float kParking[3]  = {0.0f, -2000.0f, 0.0f};
-        constexpr bool kRestreamLooks = false;
         constexpr float kAwayHeight  = 200.0f; // above, so it never lands, while re-dressed
 
         using OperatorNew_t        = void *(__fastcall *)(size_t);
@@ -1114,6 +1113,17 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Player agents are in the "everywhere" cell of every client's view (agent+0xAB8, set for kind
+        // 2 at construction; docs/re/fake_client_v2.md 2): cleared, the agent is seen by distance as
+        // NPCs are.
+        void SetSeenEverywhere(uintptr_t agent, bool everywhere) {
+            __try {
+                *reinterpret_cast<uint8_t *>(agent + 0xAB8) = everywhere ? 1 : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
         // True when two looks differ in outfit pieces only (same body, same other items).
         bool OnlyOutfitChanged(const Look_t &before, const Look_t &after) {
             if (!before.known || before.isMale != after.isMale || std::memcmp(before.facial, after.facial, sizeof(before.facial)) != 0) {
@@ -1519,7 +1529,9 @@ namespace AvatarMP::Game {
                     }
                     else {
                         Core::Trace("native: character %llu: its replica never went, not re-dressed", static_cast<unsigned long long>(it->index));
+                        it->awayLook.isMale = it->look.isMale; // not tried again
                     }
+                    SetSeenEverywhere(it->agent, true);
                     it->look      = it->awayLook;
                     it->lookAt    = now;
                     it->awaySince = 0;
@@ -1556,7 +1568,9 @@ namespace AvatarMP::Game {
                 // (A character made before its player's look was known gets the outfit of the first
                 // one this way too: its body and items stay as made.)
                 // Every change now (outfit, gear, features, face; the gender stays as it was made).
-                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500) {
+                // (A new gender: below, the character leaves and comes back.)
+                const bool newGender = it->look.known && wanted.known && wanted.isMale != it->look.isMale;
+                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !newGender) {
                     const Look_t previous = it->look;
                     it->look   = wanted;
                     it->lookAt = now;
@@ -1575,7 +1589,12 @@ namespace AvatarMP::Game {
                 // Other changes: re-streaming does not work for players (they are relevant to every
                 // client at any distance, agent+0xAB8; docs/re/fake_client_v2.md 2): off until the
                 // native guest requests are in (docs/re/guest_requests_looks.md).
-                else if (kRestreamLooks && wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !IsRiding(pose.playerId) && !IsDeadHere(pose.playerId)) {
+                // A new gender rebuilds the whole body: done while no replica of it exists. Its "seen by
+                // everyone" flag (agent+0xAB8) is cleared, so sent away it leaves this client's view as
+                // an NPC does (the replica is destroyed), is dressed, and comes back (a new replica, with
+                // the new snapshot); docs/re/fake_client_v2.md R1.
+                else if (newGender && now - it->pendingSince >= 1500 && !IsRiding(pose.playerId) && !IsDeadHere(pose.playerId)) {
+                    SetSeenEverywhere(it->agent, false);
                     it->awayLook  = wanted;
                     it->awaySince = now;
                     {
