@@ -18,6 +18,54 @@ namespace AvatarMP::Core {
         std::atomic_uint64_t gExceptionsRaised {0};
         constexpr int kMaxExceptionsTraced = 64;
 
+        void Describe(uintptr_t address, char *out, size_t size) {
+            HMODULE module = nullptr;
+            char name[MAX_PATH] {"?"};
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(address), &module)) {
+                GetModuleBaseNameA(GetCurrentProcess(), module, name, sizeof(name));
+            }
+            snprintf(out, size, "%s+%llx", name, static_cast<unsigned long long>(address - reinterpret_cast<uintptr_t>(module)));
+        }
+
+        // The calls that led there, unwound from the faulting context (up to 24 frames).
+        int WalkStack(const CONTEXT *start, uintptr_t *frames, int max) {
+            CONTEXT context = *start;
+            int count       = 0;
+            __try {
+                while (count < max && context.Rip) {
+                    frames[count++] = context.Rip;
+                    DWORD64 imageBase = 0;
+                    if (const auto function = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr)) {
+                        void *handlerData   = nullptr;
+                        DWORD64 establisher = 0;
+                        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, function, &context, &handlerData, &establisher, nullptr);
+                    }
+                    else {
+                        context.Rip = *reinterpret_cast<const DWORD64 *>(context.Rsp);
+                        context.Rsp += 8;
+                    }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+            return count;
+        }
+
+        void TraceStack(const EXCEPTION_POINTERS *info) {
+            uintptr_t frames[24];
+            const int count = WalkStack(info->ContextRecord, frames, 24);
+            char line[24 * 48] {};
+            size_t used = 0;
+            for (int i = 1; i < count && used + 48 < sizeof(line); ++i) {
+                char one[64];
+                Describe(frames[i], one, sizeof(one));
+                used += snprintf(line + used, sizeof(line) - used, "%s%s", i > 1 ? " < " : "", one);
+            }
+            const CONTEXT *c = info->ContextRecord;
+            Trace("  stack: %s", line);
+            Trace("  registers: rax %llx rbx %llx rcx %llx rdx %llx rsi %llx rdi %llx r8 %llx r9 %llx", c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->R8, c->R9);
+        }
+
         LONG CALLBACK TraceException(EXCEPTION_POINTERS *info) {
             const auto code = info->ExceptionRecord->ExceptionCode;
             gExceptionsRaised.fetch_add(1, std::memory_order_relaxed);
@@ -38,6 +86,9 @@ namespace AvatarMP::Core {
             Trace("exception %08lx at %p (%s+%llx), info %llx %llx", code, address, name, static_cast<unsigned long long>(offset),
                 info->ExceptionRecord->NumberParameters > 0 ? static_cast<unsigned long long>(info->ExceptionRecord->ExceptionInformation[0]) : 0ull,
                 info->ExceptionRecord->NumberParameters > 1 ? static_cast<unsigned long long>(info->ExceptionRecord->ExceptionInformation[1]) : 0ull);
+            if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_STACK_OVERFLOW || code == STATUS_HEAP_CORRUPTION) {
+                TraceStack(info);
+            }
             return EXCEPTION_CONTINUE_SEARCH;
         }
     } // namespace
