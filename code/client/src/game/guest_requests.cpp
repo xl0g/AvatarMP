@@ -206,6 +206,19 @@ namespace AvatarMP::Game {
             // crashed the observer, who deleted a piece still drawn, 2026-11-20. The characters'
             // gear pouches have room instead: player_clone.cpp LiftGearSlotLimit.)
             const uintptr_t piece = MakeGearPiece(agent, look.items[i], iid, &error);
+            if (error == -23) {
+                // No room (one piece per slot): the worn piece modified in place, as at the crafting
+                // bench (observers get the unequip/equip pair, nothing worn is deleted for them).
+                const int replaced = ReplaceWornGear(agent, look.items[i]);
+                if (replaced == 0) {
+                    ++requested;
+                }
+                else {
+                    ++failed;
+                    Core::Trace("requests: worn gear piece of %p not replaced (%d)", reinterpret_cast<void *>(agent), replaced);
+                }
+                continue;
+            }
             if (error) {
                 ++failed;
                 std::string name = "?";

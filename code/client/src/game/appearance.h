@@ -48,6 +48,10 @@ namespace AvatarMP::Game {
     uint32_t CatalogKind(const uint8_t *guid);
     // Whether this item of the character's inventory is worn (false if it cannot tell).
     bool IsItemWorn(uintptr_t agent, uintptr_t item);
+    // The worn gear piece of a base's slot replaced in place by a new one built from the base, as the
+    // crafting bench modifies worn gear (unequip, ReplaceItem reason 0x3D, equip: observers get the
+    // pair). 0 done, negative as WearGearBase. Server thread.
+    int ReplaceWornGear(uintptr_t agent, const uint8_t *baseGuid);
     // Items the game refused to our own character (unique quest pieces, items the save lacks): left
     // out of the editor and of Random.
     bool IsRefusedItem(const uint8_t *guid);

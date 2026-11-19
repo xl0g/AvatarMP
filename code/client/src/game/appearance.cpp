@@ -965,6 +965,12 @@ namespace AvatarMP::Game {
         return gRefused.count(std::string(reinterpret_cast<const char *>(guid), 16)) != 0;
     }
 
+    int ReplaceWornGear(uintptr_t agent, const uint8_t *baseGuid) {
+        Resolve();
+        uintptr_t made = 0, removed = 0;
+        return WearGearBase(agent, baseGuid, &made, &removed, true);
+    }
+
     bool IsItemWorn(uintptr_t agent, uintptr_t item) {
         Resolve();
         if (!gFn.isEquipped || !item) {

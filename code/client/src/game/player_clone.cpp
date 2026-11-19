@@ -464,11 +464,8 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 *reinterpret_cast<uint8_t *>(pouch + 0x48) = 1;
-                // (Not through the pouch's refresh, vt+0x08: every gear piece was then refused,
-                // 2026-11-20.) Its capacity never less than room for a few pieces per slot.
-                if (*reinterpret_cast<const int *>(pouch + 0x40) < 100) {
-                    *reinterpret_cast<int *>(pouch + 0x40) = 100;
-                }
+                // (Neither through the pouch's refresh, vt+0x08, nor by raising its capacity +0x40 to
+                // 100: every gear piece was then refused, 2026-11-20.)
                 *capacity = *reinterpret_cast<const int *>(pouch + 0x40);
                 return true;
             }
