@@ -27,6 +27,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <array>
+#include <sstream>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -46,6 +49,29 @@ namespace AvatarMP {
                 root["max_players"] = maxPlayers;
                 res.set_header("Access-Control-Allow-Origin", "*");
                 res.set_content(root.dump(), "application/json");
+                res.status = 200;
+            });
+            // Tests run from this machine (scripts, never players): bot commands and bot items.
+            web->RegisterPostRequest("/avatarmp/test", [this](const httplib::Request &req, httplib::Response &res, const httplib::ContentReader &reader) {
+                std::string body;
+                reader([&body](const char *data, size_t length) {
+                    if (body.size() < 64 * 1024) {
+                        body.append(data, length);
+                    }
+                    return true;
+                });
+                if (req.remote_addr != "127.0.0.1" && req.remote_addr != "::1") {
+                    res.status = 403;
+                    return;
+                }
+                std::istringstream lines(body);
+                std::lock_guard lock(_testMutex);
+                for (std::string line; std::getline(lines, line);) {
+                    if (!line.empty()) {
+                        _testCommands.push_back(line);
+                    }
+                }
+                res.set_content("ok", "text/plain");
                 res.status = 200;
             });
             // The launcher sends the mod's trace of each session when the game closes (crash or
@@ -207,10 +233,47 @@ namespace AvatarMP {
     } // namespace
 
     void Server::PostUpdate() {
+        RunTestCommands();
         UpdateBot();
         LogPlayerPositions();
         UpdateInfo();
         SendRules();
+    }
+
+    void Server::RunTestCommands() {
+        std::vector<std::string> commands;
+        {
+            std::lock_guard lock(_testMutex);
+            commands.swap(_testCommands);
+        }
+        for (const auto &line : commands) {
+            std::istringstream in(line);
+            std::string word;
+            in >> word;
+            std::vector<std::string> args;
+            for (std::string arg; in >> arg;) {
+                args.push_back(arg);
+            }
+            if (word == "bot") {
+                OnChatCommand(_anchorId, "", "bot", args);
+            }
+            else if (word == "items") {
+                _botItems.clear();
+                for (const auto &hex : args) {
+                    if (hex.size() != 32) {
+                        continue;
+                    }
+                    std::array<uint8_t, 16> guid {};
+                    // As item_catalog.txt prints them: the GUID's first qword, then its second.
+                    const uint64_t high = std::stoull(hex.substr(0, 16), nullptr, 16), low = std::stoull(hex.substr(16), nullptr, 16);
+                    std::memcpy(guid.data(), &high, 8);
+                    std::memcpy(guid.data() + 8, &low, 8);
+                    _botItems.push_back(guid);
+                }
+                _botItemsOn = !_botItems.empty();
+            }
+            Framework::Logging::GetLogger("AvatarMP")->info("test: {}", line);
+        }
     }
 
     void Server::UpdateBot() {
@@ -349,6 +412,15 @@ namespace AvatarMP {
         bot->health    = _botHealth;
         bot->maxHealth = anchor->maxHealth;
         bot->weapon    = anchor->weapon;
+        if (_botItemsOn) {
+            bot->look.known     = 1;
+            bot->look.itemCount = 0;
+            for (const auto &item : _botItems) {
+                if (bot->look.itemCount < Shared::Entities::PlayerLook::kMaxItems) {
+                    std::memcpy(bot->look.items[bot->look.itemCount++], item.data(), 16);
+                }
+            }
+        }
         if (_botLook >= 0 && _botLook <= 1) {
             bot->look.known  = 1;
             bot->look.isMale = static_cast<uint8_t>(_botLook);

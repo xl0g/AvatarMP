@@ -15,15 +15,16 @@ namespace AvatarMP::Game {
     namespace {
         uintptr_t gBase = 0;
 
-        // The on-foot block's value fields (docs/re/guest_requests_mounts.md 1.3), in this order on
-        // the network. Left out: +0x2E0 (look sub-state, layout unknown: taken from the character's
-        // own block on our server) and the moving platform (+0x3A8..: ids differ between games).
+        // The on-foot block's value fields (docs/re/guest_requests_mounts.md 1.3,
+        // docs/re/clone_context_tick.md 2), in this order on the network. Left out: the moving
+        // platform (+0x3A8..: ids differ between games).
         struct Field {
             uint16_t offset;
             uint16_t size;
         };
         constexpr Field kOnFoot[] = {{0x48, 12}, {0x68, 8}, {0x80, 4}, {0x98, 1}, {0xB0, 1}, {0xC8, 1}, {0xE0, 1}, {0xF8, 4}, {0x110, 4}, {0x128, 4},
-            {0x160, 8}, {0x178, 4}, {0x190, 4}, {0x1A8, 4}, {0x220, 4}, {0x238, 1}, {0x250, 1}, {0x268, 1}, {0x280, 1}, {0x390, 1}};
+            {0x160, 8}, {0x178, 4}, {0x190, 4}, {0x1A8, 4}, {0x220, 4}, {0x238, 1}, {0x250, 1}, {0x268, 1}, {0x280, 1}, {0x390, 1},
+            {0x298, 4}, {0x2B0, 4}, {0x2C8, 4}, {0x2E0, 8}, {0x2F8, 4}, {0x310, 4}, {0x328, 4}, {0x30, 1}};
         constexpr size_t kPacked = [] {
             size_t total = 0;
             for (const auto &field : kOnFoot) {
@@ -31,7 +32,7 @@ namespace AvatarMP::Game {
             }
             return total;
         }();
-        constexpr uint8_t kVersion   = 1;
+        constexpr uint8_t kVersion   = 2;
         constexpr uint8_t kKindOnFoot = 2;
         constexpr size_t kBlockSize  = 0x400;
 
@@ -41,6 +42,9 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kOnFootRecvRva   = 0x1082D00;
 
         using GetBlock_t = uintptr_t(__fastcall *)(uintptr_t, uint16_t);
+        using MarkDirty_t = void(__fastcall *)(uintptr_t);
+        using SelectContext_t = void(__fastcall *)(uintptr_t);
+        MarkDirty_t gMarkDirty = nullptr;
         using Recv_t     = void(__fastcall *)(uintptr_t, const void *, const void *);
         GetBlock_t gGetBlock = nullptr;
         Recv_t gOnFootRecv   = nullptr;
@@ -57,6 +61,7 @@ namespace AvatarMP::Game {
             const uintptr_t getBlock = gBase + kGetBlockRva;
             const uintptr_t recv     = gBase + kOnFootRecvRva;
             gGetBlock   = reinterpret_cast<GetBlock_t>(getBlock);
+            gMarkDirty  = reinterpret_cast<MarkDirty_t>(gBase + 0x90A9B0);
             gOnFootRecv = reinterpret_cast<Recv_t>(recv);
             gUsable     = true;
             Core::Trace("move: on-foot receiver %p, GetBlock %p", reinterpret_cast<void *>(recv), reinterpret_cast<void *>(getBlock));
@@ -150,13 +155,54 @@ namespace AvatarMP::Game {
             }
         }
 
-        bool CopyLookState(uintptr_t agent, uint8_t *block) {
-            const uintptr_t own = OnFootBlock(agent);
-            if (!own) {
-                return false;
-            }
+        // The sender's values into the character's own block, each changed one marked dirty as the
+        // game's writers do (so the server relays the block to observers), then the receiver called
+        // with that block, as the network layer does; then the movement context's update.
+        struct Drive {
+            int teleportState = -1;
+            float entity[3] {};
+        };
+
+        bool DriveBlock(uintptr_t agent, uintptr_t recv, const uint8_t *values, const uint8_t *hdr, Drive *drive) {
             __try {
-                std::memcpy(block + 0x2E0, reinterpret_cast<const void *>(own + 0x2E0), 0xB0);
+                const uintptr_t block = OnFootBlock(agent);
+                if (!block) {
+                    return false;
+                }
+                // A teleport nobody acknowledges (our characters have no game client): answered as the
+                // client's "teleport done" would.
+                if (const uintptr_t tp = *reinterpret_cast<const uintptr_t *>(agent + 0x6A8)) {
+                    const int state      = *reinterpret_cast<const int *>(tp + 0xC8);
+                    drive->teleportState = state;
+                    if (state == 5) {
+                        *reinterpret_cast<uint8_t *>(tp + 0xD4) = 1;
+                    }
+                    if (state == 6 && *reinterpret_cast<const int *>(tp + 0xD0) == 6) {
+                        *reinterpret_cast<int *>(tp + 0xD0) = 0;
+                    }
+                }
+                size_t at = 0;
+                for (const auto &field : kOnFoot) {
+                    const void *source = values + at;
+                    at += field.size;
+                    void *target = reinterpret_cast<void *>(block + field.offset);
+                    if (std::memcmp(target, source, field.size) == 0) {
+                        continue;
+                    }
+                    std::memcpy(target, source, field.size);
+                    *reinterpret_cast<uint8_t *>(block + field.offset - 8) = 1;
+                    if (const uintptr_t node = *reinterpret_cast<const uintptr_t *>(block + field.offset - 0x10)) {
+                        gMarkDirty(node);
+                    }
+                }
+                // No moving platform: ids differ between games.
+                std::memset(reinterpret_cast<void *>(block + 0x3A8), 0, 16);
+                gOnFootRecv(recv, hdr, reinterpret_cast<const void *>(block));
+                // The context update the server's agent pass would run (harmless if it runs too).
+                if (const uintptr_t comp = *reinterpret_cast<const uintptr_t *>(agent + 0x388)) {
+                    reinterpret_cast<SelectContext_t>((*reinterpret_cast<void ***>(comp))[0xA8 / sizeof(void *)])(comp);
+                }
+                std::memcpy(drive->entity, reinterpret_cast<const void *>(agent + 0x94), 12);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -214,18 +260,14 @@ namespace AvatarMP::Game {
             return false;
         }
         const ULONGLONG now = GetTickCount64();
-        alignas(16) uint8_t block[kBlockSize] {};
+        uint8_t values[kPacked];
         {
             std::lock_guard lock(gRemoteMutex);
             const auto it = gRemote.find(playerId);
             if (it == gRemote.end() || now - it->second.at > 500) {
                 return false;
             }
-            size_t at = 0;
-            for (const auto &field : kOnFoot) {
-                std::memcpy(block + field.offset, it->second.packed + at, field.size);
-                at += field.size;
-            }
+            std::memcpy(values, it->second.packed, kPacked);
         }
         uintptr_t recv = 0;
         float position[3] {};
@@ -235,25 +277,23 @@ namespace AvatarMP::Game {
         }
         // Far from where it is (a respawn, a teleport, the first block): moved there the old way.
         float target[3];
-        std::memcpy(target, block + 0x48, 12);
+        std::memcpy(target, values, 12); // +0x48 comes first
         const float dx = target[0] - position[0], dy = target[1] - position[1], dz = target[2] - position[2];
         if (!std::isfinite(dx + dy + dz) || dx * dx + dy * dy + dz * dz > 20.0f * 20.0f) {
             return false;
         }
-        CopyLookState(agent, block);
         alignas(16) uint8_t hdr[0x50] {};
         std::memcpy(hdr + 0x20, &clock, 8);
         std::memcpy(hdr + 0x28, &clock, 8);
         hdr[0x44] = 1;
-        const bool ok = CallReceiver(recv, hdr, block);
+        Drive drive;
+        const bool ok = DriveBlock(agent, recv, values, hdr, &drive);
         static ULONGLONG lastTrace = 0;
         if (!ok || now - lastTrace >= 5000) {
             lastTrace = now;
-            int control = -1, mode = -1;
-            uintptr_t context = 0, contextVtable = 0;
-            ReadDiagnostics(agent, &control, &mode, &context, &contextVtable);
-            Core::Trace("move: player %llu's block handed to the game for %p: %s (agent+0x510 %d, +0x514 %d, context %p vtable rva %llx)", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(agent),
-                ok ? "done" : "CRASHED (caught)", control, mode, reinterpret_cast<void *>(context), static_cast<unsigned long long>(contextVtable ? contextVtable - gBase : 0));
+            const float ex = drive.entity[0] - target[0], ez = drive.entity[2] - target[2];
+            Core::Trace("move: player %llu's block given to %p: %s (teleport state %d, entity %.2f m from the block)", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(agent),
+                ok ? "done" : "CRASHED (caught)", drive.teleportState, std::sqrt(ex * ex + ez * ez));
         }
         if (!ok) {
             gToggleNativeMove = false; // the old way from now on

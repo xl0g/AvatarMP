@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -70,6 +71,14 @@ namespace AvatarMP {
         const std::string *_botAnimationSent[2] {};
         // /bot look: -1 the anchor's look, else this gender (1 male) and face.
         int _botLook = -1;
+        // Test control from this machine only (POST /avatarmp/test): commands run on the next update.
+        //   "bot <args>" as /bot; "items <32 hex> ..." the bot wears these items (its look, else the
+        //   player's); "items" alone back to the player's.
+        std::mutex _testMutex;
+        std::vector<std::string> _testCommands;
+        std::vector<std::array<uint8_t, 16>> _botItems;
+        bool _botItemsOn = false;
+        void RunTestCommands();
         // The followed player's shots, replayed by the bot 3 s later.
         std::deque<std::pair<double, std::string>> _botShots;
         std::deque<std::pair<double, std::string>> _botArrows;
