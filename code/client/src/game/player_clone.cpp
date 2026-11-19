@@ -458,7 +458,7 @@ namespace AvatarMP::Game {
 
         // Makes one player agent; 0 if it failed. Sets broken when the game may be left with a
         // half-made one (no more tries then).
-        uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, bool *broken, uintptr_t *clientOut) {
+        uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, bool *broken, uintptr_t *clientOut, uintptr_t *worldOut) {
             uintptr_t rogueServer = 0, manager = 0, managerVtable = 0, real = 0;
             int realState = -1;
             ReadPointer(worldOwner + kOwnerRogueServer, &rogueServer);
@@ -542,6 +542,7 @@ namespace AvatarMP::Game {
                 gOwnData.push_back(agent);
             }
             *clientOut = client;
+            *worldOut  = world;
             Core::Trace("native: character %llu made: client %p, agent %p, world %p, character data %s", static_cast<unsigned long long>(index), reinterpret_cast<void *>(client), reinterpret_cast<void *>(agent),
                 reinterpret_cast<void *>(world), shared ? "SHARED with the real player" : "its own copy");
             return agent;
@@ -644,6 +645,7 @@ namespace AvatarMP::Game {
             ULONGLONG awaySince = 0;
             Look_t awayLook;
             uintptr_t client = 0; // its fake game client
+            uintptr_t world  = 0; // the world it was added to
             bool spent       = false; // died: parked for good (its body is gone on the client)
             bool playerDied  = false; // its player was reported dead since it died
             ULONGLONG diedAt = 0;
@@ -1113,6 +1115,105 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Our client's sets of agents it has a replica of (docs/re/fake_client_v2.md R2).
+        using QueueLeft_t  = void(__fastcall *)(uintptr_t, void *);
+        using KnownSet_t   = uintptr_t(__fastcall *)(uintptr_t, const uint32_t *);
+        using SetRemove_t  = bool(__fastcall *)(uintptr_t, const void *);
+        QueueLeft_t gQueueLeft = nullptr;
+        KnownSet_t gKnownSet   = nullptr;
+        SetRemove_t gSetRemove = nullptr;
+        bool gSetsResolved     = false;
+
+        uintptr_t CallTarget(uintptr_t site) {
+            if (*reinterpret_cast<const uint8_t *>(site) != 0xE8) {
+                return 0;
+            }
+            return site + 5 + *reinterpret_cast<const int32_t *>(site + 1);
+        }
+
+        bool ResolveSets() {
+            if (!gSetsResolved) {
+                gSetsResolved     = true;
+                const auto queue  = FindPattern("40 53 48 83 EC 40 48 89 6C 24 58 48 8D 99 00");
+                gQueueLeft        = queue == gBase + 0x968630 ? reinterpret_cast<QueueLeft_t>(queue) : nullptr;
+                const auto known  = CallTarget(gBase + 0x9295A0);
+                gKnownSet         = known == gBase + 0x8CC8D0 ? reinterpret_cast<KnownSet_t>(known) : nullptr;
+                const auto remove = CallTarget(gBase + 0x9A7046);
+                gSetRemove        = remove == gBase + 0x4AD8E0 ? reinterpret_cast<SetRemove_t>(remove) : nullptr;
+                Core::Trace("native: client sets: left %s, known %s, remove %s", gQueueLeft ? "ok" : "NO", gKnownSet ? "ok" : "NO", gSetRemove ? "ok" : "NO");
+            }
+            return gQueueLeft && gKnownSet && gSetRemove;
+        }
+
+        bool AgentGuid(uintptr_t agent, uint64_t *guid) {
+            __try {
+                const uintptr_t id = *reinterpret_cast<const uintptr_t *>(agent + 0x28);
+                guid[0]            = *reinterpret_cast<const uint64_t *>(id + 0x18);
+                guid[1]            = *reinterpret_cast<const uint64_t *>(id + 0x20);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        uintptr_t RealClient(uintptr_t worldOwner) {
+            uintptr_t manager = 0, real = 0;
+            ReadPointer(worldOwner + kOwnerClientManager, &manager);
+            if (manager) {
+                ReadPointer(manager + kManagerClient, &real);
+            }
+            return real;
+        }
+
+        bool QueueLeft(uintptr_t worldOwner, uintptr_t agent) {
+            const uintptr_t real = RealClient(worldOwner);
+            uint64_t guid[2] {};
+            if (!ResolveSets() || !real || !AgentGuid(agent, guid)) {
+                return false;
+            }
+            __try {
+                struct {
+                    void *data;
+                    uint32_t count, capacity;
+                } list {guid, 1, 1};
+                gQueueLeft(real, &list);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool ForgetKnown(uintptr_t worldOwner, uintptr_t world, uintptr_t agent) {
+            const uintptr_t real = RealClient(worldOwner);
+            uint64_t guid[2] {};
+            if (!ResolveSets() || !real || !world || !AgentGuid(agent, guid)) {
+                return false;
+            }
+            __try {
+                const uintptr_t own = *reinterpret_cast<const uintptr_t *>(real + 0xA0);
+                if (!own) {
+                    return false;
+                }
+                // The known set of the client's current phase (it would add one for an unknown phase).
+                const int phase = *reinterpret_cast<const int *>(own + 0xF0);
+                const uint32_t *phasePtr = reinterpret_cast<const uint32_t *>(world + 0xD8);
+                if (*reinterpret_cast<const int *>(phasePtr) != phase) {
+                    const uintptr_t inner = *reinterpret_cast<const uintptr_t *>(world);
+                    phasePtr              = inner ? reinterpret_cast<const uint32_t *>(inner + 0xD8) : nullptr;
+                    if (!phasePtr || *reinterpret_cast<const int *>(phasePtr) != phase) {
+                        return false;
+                    }
+                }
+                const uintptr_t set = gKnownSet(own + 0x868, phasePtr);
+                return set && gSetRemove(set, guid);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // Player agents are in the "everywhere" cell of every client's view (agent+0xAB8, set for kind
         // 2 at construction; docs/re/fake_client_v2.md 2): cleared, the agent is seen by distance as
         // NPCs are.
@@ -1484,13 +1585,14 @@ namespace AvatarMP::Game {
                     }
                     gLastAttempt     = now;
                     const auto index = static_cast<uint64_t>(gClones.size() + 1);
-                    uintptr_t client      = 0;
-                    const uintptr_t agent = MakeAgent(worldOwner, index, pose.position, pose.heading, &dressing, &gBroken, &client);
+                    uintptr_t client = 0, world = 0;
+                    const uintptr_t agent = MakeAgent(worldOwner, index, pose.position, pose.heading, &dressing, &gBroken, &client, &world);
                     if (!agent) {
                         continue;
                     }
                     gClones.push_back({index, agent, 0, 0});
                     gClones.back().client = client;
+                    gClones.back().world  = world;
                     it = gClones.end() - 1;
                 }
                 const Look_t dressedWith = dressing;
@@ -1520,34 +1622,23 @@ namespace AvatarMP::Game {
                         seenAt = found->second;
                     }
                 }
-                const bool gone    = now - it->awaySince >= 1000 && now - seenAt >= 1000;
+                // Our client's replica gone (no frame drawn for it lately): dressed with no replica
+                // around, then "unknown" to our client again, so the next pass sends a new one.
+                const bool gone    = now - it->awaySince >= 300 && now - seenAt >= 500;
                 const bool timeout = now - it->awaySince >= 10000;
                 if (gone || timeout) {
                     if (gone) {
-                        Core::Trace("native: character %llu re-dressed out of sight: %s", static_cast<unsigned long long>(it->index),
+                        Core::Trace("native: character %llu re-dressed with no replica: %s", static_cast<unsigned long long>(it->index),
                             ApplyLook(it->agent, it->awayLook, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true, true).c_str());
                     }
                     else {
                         Core::Trace("native: character %llu: its replica never went, not re-dressed", static_cast<unsigned long long>(it->index));
                         it->awayLook.isMale = it->look.isMale; // not tried again
                     }
-                    SetSeenEverywhere(it->agent, true);
+                    Core::Trace("native: character %llu: known again to our client: %s", static_cast<unsigned long long>(it->index), ForgetKnown(worldOwner, it->world, it->agent) ? "yes" : "NO");
                     it->look      = it->awayLook;
                     it->lookAt    = now;
                     it->awaySince = 0;
-                    it->placedAt  = 0; // back on its player's pose below
-                }
-                else {
-                    // Kept away, in the air (held there: it would fall), not 2 km under the map:
-                    // every quick crash of the evening followed a teleport into that void
-                    // (2026-11-19: parking 01:01, re-dressing 19:23 and 19:42).
-                    if (now - it->placedAt >= 200) {
-                        it->placedAt     = now;
-                        float away[3];
-                        AwayFrom(pose.position, away);
-                        Teleport(it->agent, away, pose.heading);
-                    }
-                    continue;
                 }
             }
             else if (now - it->shownAt >= 3000 && now - it->lookAt >= 5000) {
@@ -1589,26 +1680,26 @@ namespace AvatarMP::Game {
                 // Other changes: re-streaming does not work for players (they are relevant to every
                 // client at any distance, agent+0xAB8; docs/re/fake_client_v2.md 2): off until the
                 // native guest requests are in (docs/re/guest_requests_looks.md).
-                // A new gender rebuilds the whole body: done while no replica of it exists. Its "seen by
-                // everyone" flag (agent+0xAB8) is cleared, so sent away it leaves this client's view as
-                // an NPC does (the replica is destroyed), is dressed, and comes back (a new replica, with
-                // the new snapshot); docs/re/fake_client_v2.md R1.
+                // A new gender rebuilds the whole body: done while no replica of it exists. The game's own
+                // sets do it, as for any agent leaving and coming back into a client's view: its GUID
+                // on our client's "left" list (the replica is destroyed), dressed, then taken out of the
+                // "known" set (a new replica with the new snapshot); docs/re/fake_client_v2.md R2.
+                // (Sent away with its seen-everywhere flag cleared, the replica stayed, 2026-11-19.)
                 else if (newGender && now - it->pendingSince >= 1500 && !IsRiding(pose.playerId) && !IsDeadHere(pose.playerId)) {
-                    SetSeenEverywhere(it->agent, false);
-                    it->awayLook  = wanted;
-                    it->awaySince = now;
                     {
                         std::lock_guard lock(gLookMutex);
                         gReplicaOfPlayer.erase(pose.playerId);
                     }
                     ForgetReplicaOf(pose.playerId);
-                    ReadViewRadius(worldOwner);
-                    float away[3];
-                    AwayFrom(pose.position, away);
-                    Teleport(it->agent, away, pose.heading);
-                    it->placedAt = now;
-                    Core::Trace("native: character %llu: player %llu's look changed, sent out of sight to be re-dressed", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId));
-                    continue;
+                    const bool queued = QueueLeft(worldOwner, it->agent);
+                    Core::Trace("native: character %llu: player %llu's gender changed, its replica on our client let go: %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), queued ? "yes" : "NO");
+                    if (queued) {
+                        it->awayLook  = wanted;
+                        it->awaySince = now;
+                    }
+                    else {
+                        it->look.isMale = wanted.isMale; // not tried again
+                    }
                 }
             }
             // The server's copy follows too (5 times a second), so the game knows where it is (not
