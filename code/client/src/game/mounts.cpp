@@ -606,7 +606,11 @@ namespace AvatarMP::Game {
         }
         // The ikran: called the game's way, as the whistle does: it flies in to us and we mount it
         // with the game's own interaction (mounting it straight away left it flying off).
-        if (type == 0 && gCallRequest) {
+        // (The whistle's call brought an ikran the player could not mount: a save not yet bonded. It is
+        // spawned beside us and mounted at once instead, as the direhorse, with the up type that lets
+        // the local player fly, docs/re/mounts_v3.md B.)
+        constexpr bool kWhistle = false;
+        if (kWhistle && type == 0 && gCallRequest) {
             int error = 0;
             bool allowed = false;
             const bool sent = RequestBanshee(localAgent, &error, &allowed);
