@@ -574,6 +574,10 @@ namespace AvatarMP::Game {
         std::atomic<int> gSummon {-1};
     }
 
+    void RequestDismount() {
+        gSummon = -2;
+    }
+
     void RequestSummon(int type) {
         gSummon = type;
     }
@@ -601,6 +605,10 @@ namespace AvatarMP::Game {
             }
         }
         const int type = gSummon.exchange(-1);
+        if (type == -2 && gDismount && localAgent) {
+            Core::Trace("mount: we get off our mount: %s", Unlink(localAgent) ? "done" : "CRASHED (caught)");
+            return;
+        }
         if (type < 0 || !gSpawnMount || !gMountUp || !localAgent) {
             return;
         }
@@ -626,12 +634,15 @@ namespace AvatarMP::Game {
         state.euler[0] = euler[0];
         state.position[0] += 3.0f * std::sin(euler[0]);
         state.position[2] += 3.0f * std::cos(euler[0]);
-        // Our own: its order to come to us kept, and mounted with the game's own interaction (as a
-        // called mount). Cancelling the order and mounting at once left a mount in its slot that
-        // the game's mount-up then always picked (the ikran, slot 0, first), and skipped the flow
-        // that offers dismounting (docs/re/mounts_v4.md B).
-        const uintptr_t mount = SpawnFor(localAgent, state, false);
-        Core::Trace("mount: summoned our %s: mount %p, coming to us (mount it with the game's key)", type == 0 ? "ikran" : "direhorse", reinterpret_cast<void *>(mount));
+        // Mounted at once: left to come to us, the game's key did not mount it (2026-11-19).
+        // Getting off: the menu's Dismount (the game's key does not offer it after this mount-up).
+        const uintptr_t mount = SpawnFor(localAgent, state);
+        Core::Trace("mount: summoned our %s: mount %p, mounting once it has a GUID", type == 0 ? "ikran" : "direhorse", reinterpret_cast<void *>(mount));
+        if (mount) {
+            gPendingMount = mount;
+            gPendingType  = type;
+            gPendingSince = GetTickCount64();
+        }
     }
 
     // --- Remote riding (docs/re/riding.md) ---

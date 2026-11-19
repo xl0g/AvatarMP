@@ -1076,6 +1076,9 @@ namespace AvatarMP::Core {
                     Game::RequestSummon(0);
                 }
                 Hint("Ikran: still unstable (it may fly off without you).");
+                if (WideButton("Dismount")) {
+                    Game::RequestDismount();
+                }
                 ImGui::EndTabItem();
             }
 

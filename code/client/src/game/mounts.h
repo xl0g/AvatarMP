@@ -42,6 +42,8 @@ namespace AvatarMP::Game {
     // Our own mount, on request from the overlay (type 0 ikran, 1 direhorse): spawned beside our
     // character on the next server tick and mounted at once. Server thread: SummonPending.
     void RequestSummon(int type);
+    // Our character gets off its mount (on the next server tick).
+    void RequestDismount();
     // Client: which replica shows which remote player (for their riding), and whether that rider
     // is attached to its mount by the game (then it is not placed by hand).
     void SetRiderReplica(uint64_t playerId, uintptr_t replica);
