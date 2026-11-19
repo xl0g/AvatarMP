@@ -389,6 +389,7 @@ namespace {
         std::vector<Server> servers;
         std::string joining;
         bool gameStarted = false;
+        std::string available; // a newer published build, seen while running
     };
     State gState;
 
@@ -462,6 +463,7 @@ namespace {
         std::snprintf(progress, sizeof(progress), "%.4f", gState.progress);
         json += ",\"progress\":" + std::string(progress);
         json += ",\"version\":" + JsonString(gState.version);
+        json += ",\"available\":" + JsonString(gState.available);
         json += ",\"nickname\":" + JsonString(nickname);
         json += ",\"launchMode\":" + JsonString(launchMode);
         json += ",\"game\":" + JsonString(Narrow(gGame.wstring()));
@@ -658,8 +660,9 @@ namespace {
         }
         {
             std::lock_guard lock(gState.mutex);
-            gState.version = gManifest.version;
-            gState.notes   = gManifest.notes;
+            gState.version   = gManifest.version;
+            gState.notes     = gManifest.notes;
+            gState.available.clear();
         }
         if (UpdateLauncher()) {
             return; // restarting
@@ -740,6 +743,33 @@ namespace {
         }
         Set("ready", needed.empty() ? "Up to date. Ready to play." : "Updated. Ready to play.", 1.0);
         gUpdating = false;
+    }
+
+    // Every minute while the launcher is open: a newer published build shows the Update button.
+    void WatchUpdates() {
+        for (;;) {
+            Sleep(60000);
+            if (gUpdating) {
+                continue;
+            }
+            std::string text;
+            if (!Download(gBase + "/manifest.txt?t=" + std::to_string(GetTickCount64()), &text, nullptr, nullptr, 8000)) {
+                continue;
+            }
+            const Manifest published = Parse(text);
+            bool changed = false;
+            {
+                std::lock_guard lock(gState.mutex);
+                if (!published.version.empty() && published.version != gState.version && published.version != gState.available) {
+                    gState.available = published.version;
+                    changed          = true;
+                }
+            }
+            if (changed) {
+                Log("a newer build is published: " + published.version);
+                Refresh();
+            }
+        }
     }
 
     void StartUpdate() {
@@ -991,6 +1021,16 @@ namespace {
                 std::thread(LoadServers).detach();
             }
         }
+        else if (type == "update") {
+            std::string phase;
+            {
+                std::lock_guard lock(gState.mutex);
+                phase = gState.phase;
+            }
+            if (phase == "ready" || phase == "failed") {
+                StartUpdate(); // a new launcher restarts itself, with the rights this one has
+            }
+        }
         else if (type == "nickname") {
             std::string name = JsonField(json, "value");
             if (name.size() > 32) {
@@ -1215,6 +1255,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     }
     else {
         StartUpdate();
+        std::thread(WatchUpdates).detach();
     }
 
     MSG msg;

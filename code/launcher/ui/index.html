@@ -199,6 +199,8 @@
   .status .prog { width: 260px; height: 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); overflow: hidden; }
   .status .prog i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .2s; }
   .status .ver { color: var(--faint); font-size: 12px; }
+  .status .update { height: 30px; padding: 0 14px; font-size: 13px; display: none; border-color: var(--good); color: var(--good); }
+  .status .update.on { display: inline-block; }
   .status.ready .text b { color: var(--good); }
   .status.failed .text b { color: var(--bad); }
 
@@ -315,6 +317,7 @@
       <div class="text" id="statusText"><b>Starting...</b></div>
       <div class="prog"><i id="progress"></i></div>
       <div class="ver" id="version"></div>
+      <button class="ghost update" id="update" title="Download the new build now">Update</button>
     </footer>
   </main>
 </div>
@@ -413,6 +416,8 @@
     $("statusText").innerHTML = `<b>${escape(state.status)}</b>`;
     $("progress").style.width = Math.round((state.progress || 0) * 100) + "%";
     $("version").textContent = state.version ? "Build " + state.version : "";
+    $("update").classList.toggle("on", !!state.available && (state.phase === "ready" || state.phase === "failed"));
+    $("update").textContent = state.available ? "Update to " + state.available.split(" ")[0] : "Update";
     if (document.activeElement !== $("nickname")) $("nickname").value = state.nickname || "";
     $("gamePath").value = state.game || "Not found";
     $("buildInfo").value = state.version || "";
@@ -435,6 +440,7 @@
 
   $("search").addEventListener("input", renderServers);
   $("refresh").addEventListener("click", () => send({ type: "refresh" }));
+  $("update").addEventListener("click", () => send({ type: "update" }));
   $("chooseFolder").addEventListener("click", () => send({ type: "chooseFolder" }));
   $("back").addEventListener("click", () => { send({ type: "back" }); if (!host) { state.phase = "ready"; render(); } });
   $("launchDirect").addEventListener("click", () => { send({ type: "launchMode", value: "direct" }); if (!host) { state.launchMode = "direct"; render(); } });
