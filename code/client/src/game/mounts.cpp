@@ -762,6 +762,16 @@ namespace AvatarMP::Game {
         gRiderPlayer[replica] = playerId;
     }
 
+    bool RemoteMounted(uint64_t playerId) {
+        std::lock_guard lock(gRemoteMutex);
+        for (const auto &shown : gShown) {
+            if (shown.playerId == playerId && shown.mount.mounted) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool IsRiding(uint64_t playerId) {
         {
             std::lock_guard lock(gRemoteMutex);

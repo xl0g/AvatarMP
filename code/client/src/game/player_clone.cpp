@@ -9,6 +9,7 @@
 #include "toggles.h"
 #include "pvp.h"
 #include "server_world.h"
+#include "guest_movement.h"
 #include "session_guard.h"
 
 #include "core/profile.h"
@@ -935,7 +936,8 @@ namespace AvatarMP::Game {
             SetClientCharacter(playerId, agent);
             RemotePlayerPose pose;
             // While riding, the game attaches the character to its mount's saddle: not placed here.
-            if (!IsRiding(playerId) && !IsDeadHere(playerId) && PoseOf(playerId, pose)) {
+            // Moved the co-op way, the replica is left to the game (it interpolates the replicated pose).
+            if (!IsRiding(playerId) && !IsDeadHere(playerId) && !IsNativelyMoved(playerId) && PoseOf(playerId, pose)) {
                 // A remote player's pose comes from its owner's game; ours have none, so their
                 // replicas are put on the player's pose here, every frame.
                 PlaceEntity(agent, pose.position, pose.heading);
@@ -1035,6 +1037,7 @@ namespace AvatarMP::Game {
             if (kind == 2) {
                 Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 ReadLocal(self, agent);
+                CaptureLocalMovement(agent, GetLocalMount().mounted != 0);
                 ReadLocalRider(agent);
                 SetLocalCharacter(agent);
                 SetClientPlayer(agent);
@@ -1427,6 +1430,7 @@ namespace AvatarMP::Game {
                 else {
                     Teleport(clone.agent, kParking, 0.0f); // the old way, when it cannot be hidden
                 }
+                ForgetRemoteMovement(clone.playerId);
                 Core::Trace("native: player %llu gone, character %llu parked (%s)", static_cast<unsigned long long>(clone.playerId), static_cast<unsigned long long>(clone.index), hidden ? "hidden in place" : "sent away");
                 clone.playerId = 0;
                 std::lock_guard lock(gMutex);
@@ -1579,6 +1583,10 @@ namespace AvatarMP::Game {
             // context), every tick: its riding context does not move it (it stayed where it was made).
             if (IsSeatedCharacter(it->agent)) {
                 PlaceEntity(it->agent, pose.position, pose.heading);
+            }
+            // The co-op way: the player's own movement block to the game's receiver, every tick.
+            else if (!IsDeadHere(pose.playerId) && !RemoteMounted(pose.playerId) && DriveOnFoot(it->agent, pose.playerId)) {
+                it->placedAt = now;
             }
             else if (now - it->placedAt >= 200 && !IsDeadHere(pose.playerId)) {
                 it->placedAt = now;

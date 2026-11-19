@@ -6,6 +6,7 @@
 #include "client_player.h"
 #include "trace.h"
 
+#include "game/guest_movement.h"
 #include "game/player_clone.h"
 #include "game/session_guard.h"
 #include "game/session_start.h"
@@ -193,6 +194,9 @@ namespace AvatarMP::Core {
                 if (payload.playerId && !payload.data.empty()) {
                     if (payload.part == 1) {
                         Game::ApplyMountAnimation(payload.playerId, payload.data);
+                    }
+                    else if (payload.part == 2) {
+                        Game::ApplyRemoteMovement(payload.playerId, payload.data);
                     }
                     else {
                         Game::ApplyRemoteAnimation(payload.playerId, payload.data);
@@ -515,10 +519,11 @@ namespace AvatarMP::Core {
         }
         // Our character's animation variables, then our mount's while we ride. A client's only peer
         // is the server.
-        for (uint8_t part = 0; part < 2; ++part) {
+        // Part 2: our movement block, for the co-op way (game/guest_movement.h).
+        for (uint8_t part = 0; part < 3; ++part) {
             Shared::RPC::AnimationState message;
             message.part = part;
-            message.data = part == 0 ? Game::CaptureLocalAnimation(all) : Game::CaptureMountAnimation(all);
+            message.data = part == 0 ? Game::CaptureLocalAnimation(all) : (part == 1 ? Game::CaptureMountAnimation(all) : Game::TakeLocalMovement());
             if (!message.data.empty()) {
                 net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
             }
@@ -1094,6 +1099,10 @@ namespace AvatarMP::Core {
                 ImGui::SeparatorText("What you see of others");
                 bool weapons = Game::gToggleWeapons.load(), riding = Game::gToggleRiding.load(), looks = Game::gToggleLooks.load();
                 bool features = Game::gToggleFeatures.load(), gear = Game::gToggleGear.load();
+                bool nativeMove = Game::gToggleNativeMove.load();
+                if (ImGui::Checkbox("Their movement, the co-op way", &nativeMove)) {
+                    Game::gToggleNativeMove = nativeMove;
+                }
                 if (ImGui::Checkbox("Their weapons", &weapons)) {
                     Game::gToggleWeapons = weapons;
                 }

@@ -112,7 +112,7 @@ namespace AvatarMP {
                 }
                 Shared::RPC::AnimationState relayed;
                 relayed.playerId = sender->GetNetworkID();
-                relayed.part     = payload.part > 1 ? 0 : payload.part;
+                relayed.part     = payload.part > 2 ? 0 : payload.part; // 2: movement block
                 relayed.data     = payload.data;
                 net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, packet->guid, Framework::Networking::Channel::Presentation);
                 OnAnimationState(relayed.playerId, relayed.part, payload.data);
@@ -396,7 +396,7 @@ namespace AvatarMP {
     }
 
     void Server::OnAnimationState(uint64_t senderId, uint8_t part, const std::string &data) {
-        if (senderId != _anchorId || data.size() < 6) {
+        if (senderId != _anchorId || data.size() < 6 || part > 1) {
             return;
         }
         // stance, count, then {index, size, bytes} records (shared/rpc/animation_state.h).
