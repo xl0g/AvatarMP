@@ -464,10 +464,8 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 *reinterpret_cast<uint8_t *>(pouch + 0x48) = 1;
-                // The flag counts at the pouch's refresh (vt+0x08: capacity from the stat, x10 with it).
-                using Refresh_t = void(__fastcall *)(uintptr_t);
-                reinterpret_cast<Refresh_t>((*reinterpret_cast<void ***>(pouch))[0x08 / sizeof(void *)])(pouch);
-                // And never less than room for a few pieces per slot.
+                // (Not through the pouch's refresh, vt+0x08: every gear piece was then refused,
+                // 2026-11-20.) Its capacity never less than room for a few pieces per slot.
                 if (*reinterpret_cast<const int *>(pouch + 0x40) < 100) {
                     *reinterpret_cast<int *>(pouch + 0x40) = 100;
                 }
