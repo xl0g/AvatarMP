@@ -456,6 +456,21 @@ namespace AvatarMP::Game {
             }
         }
 
+        bool LiftGearSlotLimit(uintptr_t agent) {
+            __try {
+                const uintptr_t inv   = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                const uintptr_t pouch = inv ? *reinterpret_cast<const uintptr_t *>(inv + 0x28 + 13 * 8) : 0;
+                if (!pouch) {
+                    return false;
+                }
+                *reinterpret_cast<uint8_t *>(pouch + 0x48) = 1;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // Makes one player agent; 0 if it failed. Sets broken when the game may be left with a
         // half-made one (no more tries then).
         uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, bool *broken, uintptr_t *clientOut, uintptr_t *worldOut) {
@@ -519,6 +534,9 @@ namespace AvatarMP::Game {
             const bool initialised = created && agent && CallClientFn(gFn.initAgent, client);
             const bool quiet = agent && QuietInventory(agent);
             Core::Trace("native: character %llu: inventory notifications off: %s", static_cast<unsigned long long>(index), quiet ? "yes" : "NO");
+            // Its gear pouch without the one-piece-per-slot limit (the game's own flag for it,
+            // docs/re/neutral_character.md 2): a new piece goes in before the worn one comes off.
+            Core::Trace("native: character %llu: gear slot limit lifted: %s", static_cast<unsigned long long>(index), agent && LiftGearSlotLimit(agent) ? "yes" : "NO");
             if (!initialised) {
                 Core::Trace("native: creating agent %p CRASHED (caught)", reinterpret_cast<void *>(agent));
                 *broken = true;
@@ -1660,7 +1678,10 @@ namespace AvatarMP::Game {
                 // one this way too: its body and items stay as made.)
                 // Every change now (outfit, gear, features, face; the gender stays as it was made).
                 // (A new gender: below, the character leaves and comes back.)
-                const bool newGender = it->look.known && wanted.known && wanted.isMale != it->look.isMale;
+                // (Re-creating the replica for it crashed, one change in two, 2026-11-20: off. The
+                // gender now goes with the other changes, by the game's own gender request.)
+                constexpr bool kRecreateForGender = false;
+                const bool newGender = kRecreateForGender && it->look.known && wanted.known && wanted.isMale != it->look.isMale;
                 if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !newGender) {
                     const Look_t previous = it->look;
                     it->look   = wanted;
@@ -1668,6 +1689,9 @@ namespace AvatarMP::Game {
                     // The game's own requests when usable (and the character has its own data).
                     const bool own = std::find(gOwnData.begin(), gOwnData.end(), it->agent) != gOwnData.end();
                     std::string report = own ? RequestOutfit(it->agent, wanted) : std::string();
+                    if (!report.empty() && previous.known && previous.isMale != wanted.isMale) {
+                        report = RequestGender(it->agent, wanted.isMale != 0) + ", " + report;
+                    }
                     if (!report.empty()) {
                         report += ", " + RequestGear(it->agent, previous, wanted);
                         report += ", " + RequestFeatures(it->agent, previous, wanted);

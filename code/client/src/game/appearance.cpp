@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 
 namespace AvatarMP::Game {
@@ -410,6 +411,8 @@ namespace AvatarMP::Game {
             bool bodySet = false;
         };
         std::unordered_map<uintptr_t, Dressed> gDressed;
+        std::mutex gRefusedMutex;
+        std::set<std::string> gRefused;
 
         // An outfit piece: an override in the customization component's overrides block, keyed by
         // the visual slot; the client redraws the gear worn there with it
@@ -957,6 +960,11 @@ namespace AvatarMP::Game {
         }
     }
 
+    bool IsRefusedItem(const uint8_t *guid) {
+        std::lock_guard lock(gRefusedMutex);
+        return gRefused.count(std::string(reinterpret_cast<const char *>(guid), 16)) != 0;
+    }
+
     uint32_t CatalogKind(const uint8_t *guid) {
         for (const auto &item : GetCatalog()) {
             if (std::memcmp(item.guid, guid, 16) == 0) {
@@ -1200,6 +1208,10 @@ namespace AvatarMP::Game {
                 ++failed;
                 uint64_t g[2];
                 std::memcpy(g, look.items[i], 16);
+                if (!clone && (result == -2 || result == -23)) {
+                    std::lock_guard lock(gRefusedMutex);
+                    gRefused.insert(std::string(reinterpret_cast<const char *>(look.items[i]), 16));
+                }
                 Core::Trace("look: item %s %016llX%016llX not worn (%d)", name, static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]), result);
             }
         }

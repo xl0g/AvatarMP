@@ -50,6 +50,7 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kEquipMetaRva    = 0x99A2220; // equip request (+0x30 instance GUID, +0x50 u8 equip)
         constexpr uintptr_t kDiscardMetaRva  = 0x99A20B0; // discard request (+0x30 instance GUID)
         constexpr uintptr_t kFacialMetaRva   = 0x99A0D30; // facial value request (+0x30 int type, +0x48 float)
+        constexpr uintptr_t kGenderMetaRva   = 0x99A1668; // gender request (+0x30 u8 isMale, +0x48 int pronoun)
 
 
         bool Resolve() {
@@ -129,6 +130,15 @@ namespace AvatarMP::Game {
             });
         }
 
+
+        int ReadPronoun(uintptr_t agent) {
+            __try {
+                return *reinterpret_cast<const int *>(agent + 0x208);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
 
         bool Grant(uintptr_t agent, uintptr_t type) {
             __try {
@@ -255,6 +265,18 @@ namespace AvatarMP::Game {
         char report[112];
         std::snprintf(report, sizeof(report), "%d features requested, %d already worn, %d failed, %d face values", requested, already, failed, faces);
         return report;
+    }
+
+    std::string RequestGender(uintptr_t agent, bool isMale) {
+        if (!gToggleLookRequests.load() || !agent || !Resolve()) {
+            return {};
+        }
+        const int pronoun = ReadPronoun(agent); // kept as it is
+        const int result = Inject(agent, kGenderMetaRva, [isMale, pronoun](uint8_t *msg) {
+            msg[0x30]                             = isMale ? 1 : 0;
+            *reinterpret_cast<int *>(msg + 0x48) = pronoun;
+        });
+        return result == 1 ? "gender requested" : (result == -3 ? "gender request CRASHED (caught)" : "gender request refused");
     }
 
     std::string RequestOutfit(uintptr_t agent, const Shared::Entities::PlayerLook &look) {

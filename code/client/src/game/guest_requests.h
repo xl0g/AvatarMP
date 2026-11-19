@@ -21,5 +21,7 @@ namespace AvatarMP::Game {
     // have: owned (made if needed), then equipped by the equip request; and the face's changed
     // sliders by the facial requests. The gender is kept.
     std::string RequestFeatures(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look);
+    // The gender, by the game's own request (also its pronoun field and character data refresh).
+    std::string RequestGender(uintptr_t agent, bool isMale);
     std::string RequestGear(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look);
 } // namespace AvatarMP::Game

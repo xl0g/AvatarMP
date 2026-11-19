@@ -1261,6 +1261,9 @@ namespace AvatarMP::Core {
         }
         std::map<uint32_t, std::vector<size_t>> bySlot;
         for (size_t i = 0; i < catalog.size(); ++i) {
+            if (Game::IsRefusedItem(catalog[i].guid)) {
+                continue; // the game refused it to our character
+            }
             bySlot[catalog[i].slot].push_back(i);
         }
         const auto label = [](const Game::CatalogItem &item) {

@@ -46,6 +46,9 @@ namespace AvatarMP::Game {
     uintptr_t OwnItem(uintptr_t agent, const uint8_t *typeGuid, uint8_t *iid, bool *worn);
     // Catalog kind of an item type GUID (0 unknown): 11 customization feature, 12 outfit piece...
     uint32_t CatalogKind(const uint8_t *guid);
+    // Items the game refused to our own character (unique quest pieces, items the save lacks): left
+    // out of the editor and of Random.
+    bool IsRefusedItem(const uint8_t *guid);
 
     // Game's server thread only.
     void LoadCatalog();
