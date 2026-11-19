@@ -456,7 +456,7 @@ namespace AvatarMP::Game {
 
         // Makes one player agent; 0 if it failed. Sets broken when the game may be left with a
         // half-made one (no more tries then).
-        uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, bool *broken) {
+        uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, bool *broken, uintptr_t *clientOut) {
             uintptr_t rogueServer = 0, manager = 0, managerVtable = 0, real = 0;
             int realState = -1;
             ReadPointer(worldOwner + kOwnerRogueServer, &rogueServer);
@@ -539,6 +539,7 @@ namespace AvatarMP::Game {
             if (!shared) {
                 gOwnData.push_back(agent);
             }
+            *clientOut = client;
             Core::Trace("native: character %llu made: client %p, agent %p, world %p, character data %s", static_cast<unsigned long long>(index), reinterpret_cast<void *>(client), reinterpret_cast<void *>(agent),
                 reinterpret_cast<void *>(world), shared ? "SHARED with the real player" : "its own copy");
             return agent;
@@ -640,6 +641,7 @@ namespace AvatarMP::Game {
             // back (a new snapshot of what it wears; docs/re/remote_gear_v2.md 3.2).
             ULONGLONG awaySince = 0;
             Look_t awayLook;
+            uintptr_t client = 0; // its fake game client
             bool spent       = false; // died: parked for good (its body is gone on the client)
             bool playerDied  = false; // its player was reported dead since it died
             ULONGLONG diedAt = 0;
@@ -1064,7 +1066,50 @@ namespace AvatarMP::Game {
         gAnyPose = count > 0;
     }
 
+    namespace {
+        // True when two looks differ in outfit pieces only (same body, same other items).
+        bool OnlyOutfitChanged(const Look_t &before, const Look_t &after) {
+            if (!before.known || before.isMale != after.isMale || std::memcmp(before.facial, after.facial, sizeof(before.facial)) != 0) {
+                return false;
+            }
+            const auto catalog = GetCatalog();
+            auto others = [&](const Look_t &look) {
+                std::vector<std::string> list;
+                for (uint8_t i = 0; i < look.itemCount && i < Look_t::kMaxItems; ++i) {
+                    bool outfit = false;
+                    for (const auto &item : catalog) {
+                        if (std::memcmp(item.guid, look.items[i], 16) == 0) {
+                            outfit = item.overrideKey >= 0;
+                            break;
+                        }
+                    }
+                    if (!outfit) {
+                        list.emplace_back(reinterpret_cast<const char *>(look.items[i]), 16);
+                    }
+                }
+                std::sort(list.begin(), list.end());
+                return list;
+            };
+            return others(before) == others(after);
+        }
+    } // namespace
+
     void ProcessNativePlayers(uintptr_t worldOwner) {
+        // Packets for our characters' own (fake) clients: never sent anywhere, they may pile up
+        // (docs/re/coop_live_gear.md T3). Traced every 10 s.
+        {
+            static ULONGLONG lastPackets = 0;
+            const ULONGLONG tick         = GetTickCount64();
+            if (tick - lastPackets >= 10000 && !gClones.empty()) {
+                lastPackets = tick;
+                for (const auto &clone : gClones) {
+                    int count = -1;
+                    if (clone.client && ReadInt(clone.client + 0x670, &count)) {
+                        Core::Trace("native: character %llu: %d packets waiting on its client", static_cast<unsigned long long>(clone.index), count);
+                    }
+                }
+            }
+        }
         // Our own character: the catalog once the world is up, its body for the editor every 2
         // seconds, and the look chosen in the editor.
         {
@@ -1378,11 +1423,13 @@ namespace AvatarMP::Game {
                     }
                     gLastAttempt     = now;
                     const auto index = static_cast<uint64_t>(gClones.size() + 1);
-                    const uintptr_t agent = MakeAgent(worldOwner, index, pose.position, pose.heading, &dressing, &gBroken);
+                    uintptr_t client      = 0;
+                    const uintptr_t agent = MakeAgent(worldOwner, index, pose.position, pose.heading, &dressing, &gBroken, &client);
                     if (!agent) {
                         continue;
                     }
                     gClones.push_back({index, agent, 0, 0});
+                    gClones.back().client = client;
                     it = gClones.end() - 1;
                 }
                 const Look_t dressedWith = dressing;
@@ -1453,7 +1500,15 @@ namespace AvatarMP::Game {
                     it->pending      = wanted;
                     it->pendingSince = now;
                 }
-                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !IsRiding(pose.playerId) && !IsDeadHere(pose.playerId)) {
+                // Only outfit pieces changed: given live, as co-op does (state writes over the gear it
+                // wears since it entered the world; docs/re/coop_live_gear.md).
+                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && OnlyOutfitChanged(it->look, wanted)) {
+                    it->look   = wanted;
+                    it->lookAt = now;
+                    Core::Trace("native: character %llu: player %llu's outfit changed, given live: %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId),
+                        ApplyLook(it->agent, wanted, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true, false).c_str());
+                }
+                else if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !IsRiding(pose.playerId) && !IsDeadHere(pose.playerId)) {
                     it->awayLook  = wanted;
                     it->awaySince = now;
                     {
