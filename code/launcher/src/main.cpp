@@ -641,7 +641,7 @@ namespace {
         return true;
     }
 
-    void SendReport();
+    void SendReport(bool force = false);
 
     void UpdateThread() {
         gUpdating = true;
@@ -668,7 +668,7 @@ namespace {
             return; // restarting
         }
         if (gWindow) {
-            std::thread(SendReport).detach();
+            std::thread([] { SendReport(); }).detach();
             std::thread(LoadServers).detach();
         }
         if (!HasGame(gGame)) {
@@ -816,14 +816,27 @@ namespace {
         SetSetting("report_api", api);
     }
 
-    void SendReport() {
+    // force (the Send logs button): the end of the traces and of launcher.log, whatever was sent
+    // before, to the server last joined (or the first listed with an API).
+    void SendReport(bool force) {
         static std::mutex sending;
         std::lock_guard lock(sending);
-        const std::string api = Setting("report_api");
-        if (api.empty() || GameRunning()) {
+        std::string api = Setting(force ? "last_api" : "report_api");
+        if (force && api.empty()) {
+            std::lock_guard stateLock(gState.mutex);
+            for (const auto &server : gState.servers) {
+                if (!server.api.empty()) {
+                    api = server.api;
+                    break;
+                }
+            }
+        }
+        if (api.empty() || (!force && GameRunning())) {
+            if (force) {
+                Set("ready", "No server to send the logs to.", 1.0);
+            }
             return;
         }
-        SetSetting("report_api", "");
         std::string trace;
         const auto files = TraceFiles();
         for (size_t i = 0; i < files.size(); ++i) {
@@ -832,7 +845,7 @@ namespace {
                 continue;
             }
             const uint64_t size = fs::file_size(files[i], error);
-            uint64_t from       = std::strtoull(Setting("report_from" + std::to_string(i)).c_str(), nullptr, 10);
+            uint64_t from       = force ? 0 : std::strtoull(Setting("report_from" + std::to_string(i)).c_str(), nullptr, 10);
             if (error || size == from) {
                 continue;
             }
@@ -850,8 +863,25 @@ namespace {
             part.resize(static_cast<size_t>(in.gcount()));
             trace += "==== " + files[i].filename().string() + " from byte " + std::to_string(from) + " ====\n" + part + "\n";
         }
+        if (force) {
+            std::error_code error;
+            const fs::path log = ExePath().parent_path() / L"launcher.log";
+            const uint64_t size = fs::exists(log, error) ? fs::file_size(log, error) : 0;
+            if (size && !error) {
+                const uint64_t from = size > 64 * 1024 ? size - 64 * 1024 : 0;
+                std::ifstream in(log, std::ios::binary);
+                in.seekg(static_cast<std::streamoff>(from));
+                std::string part(static_cast<size_t>(size - from), '\0');
+                in.read(part.data(), static_cast<std::streamsize>(part.size()));
+                part.resize(static_cast<size_t>(in.gcount()));
+                trace += "==== launcher.log from byte " + std::to_string(from) + " ====\n" + part + "\n";
+            }
+        }
         if (trace.empty()) {
             Log("no trace to report");
+            if (!force) {
+                SetSetting("report_api", "");
+            }
             return;
         }
         // Rough guess for the file name; the trace says what happened.
@@ -865,8 +895,15 @@ namespace {
                 query += static_cast<char>(c);
             }
         }
-        const bool sent = Post("http://" + api + "/avatarmp/report?name=" + (query.empty() ? "player" : query) + "&crash=" + (crash ? "1" : "0"), head + trace, 15000);
+        const bool sent = Post("http://" + api + "/avatarmp/report?name=" + (query.empty() ? "player" : query) + (force ? "_manual" : "") + "&crash=" + (crash ? "1" : "0"), head + trace, 15000);
         Log(std::string(sent ? "sent" : "could not send") + " the session's trace (" + std::to_string(trace.size()) + " bytes) to " + api);
+        // Kept for another try (every 10 s) until it went.
+        if (sent && !force) {
+            SetSetting("report_api", "");
+        }
+        if (force) {
+            Set("ready", sent ? "Logs sent. Thank you!" : "Could not send the logs: is the server up?", 1.0);
+        }
     }
 
     // Waits for the game to start, then to close, and shows the browser again.
@@ -902,7 +939,7 @@ namespace {
                 }).detach();
             }
             if (seen && !running) {
-                std::thread(SendReport).detach();
+                std::thread([] { SendReport(); }).detach();
                 Set("ready", "Welcome back.", 1.0);
                 if (gWindow) {
                     ShowWindow(gWindow, SW_RESTORE);
@@ -958,6 +995,7 @@ namespace {
         }
         if (!api.empty()) {
             MarkReport(api);
+            SetSetting("last_api", api);
         }
         Log("connect to " + name + " (" + host + ":" + std::to_string(port) + ") as " + nickname);
         // launch=direct (the default): afop.exe started here; launch=uplay: through Ubisoft Connect.
@@ -1040,6 +1078,10 @@ namespace {
             if (phase == "ready" || phase == "failed") {
                 StartUpdate(); // a new launcher restarts itself, with the rights this one has
             }
+        }
+        else if (type == "sendLogs") {
+            Set("ready", "Sending the logs...", 1.0);
+            std::thread([] { SendReport(true); }).detach();
         }
         else if (type == "nickname") {
             std::string name = JsonField(json, "value");

@@ -306,6 +306,10 @@
             <button class="ghost" id="launchUplay">Through Ubisoft Connect</button>
           </div>
         </div>
+        <div class="field">
+          <label>Logs</label>
+          <div class="row"><button class="ghost" id="sendLogs">Send logs to the server</button></div>
+        </div>
         <div class="field" style="margin-bottom:0">
           <label>Build</label>
           <div class="row"><input class="input" id="buildInfo" readonly></div>
@@ -441,6 +445,7 @@
   $("search").addEventListener("input", renderServers);
   $("refresh").addEventListener("click", () => send({ type: "refresh" }));
   $("update").addEventListener("click", () => send({ type: "update" }));
+  $("sendLogs").addEventListener("click", () => send({ type: "sendLogs" }));
   $("chooseFolder").addEventListener("click", () => send({ type: "chooseFolder" }));
   $("back").addEventListener("click", () => { send({ type: "back" }); if (!host) { state.phase = "ready"; render(); } });
   $("launchDirect").addEventListener("click", () => { send({ type: "launchMode", value: "direct" }); if (!host) { state.launchMode = "direct"; render(); } });
