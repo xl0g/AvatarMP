@@ -1,6 +1,6 @@
 #pragma once
 
-#include "shared/entities/player_entity.h"
+#include "shared/features/player/player_entity.h"
 
 #include <networking/rpc/rpc.h>
 

@@ -3,7 +3,7 @@
 #include <integrations/server/instance.h>
 #include <networking/replication/world.h>
 
-#include "shared/entities/player_entity.h"
+#include "shared/features/player/player_entity.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>

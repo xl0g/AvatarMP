@@ -7,7 +7,7 @@
 
 #include <glm/vec3.hpp>
 
-#include "shared/entities/player_entity.h"
+#include "shared/features/player/player_entity.h"
 
 #include <atomic>
 #include <map>

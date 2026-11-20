@@ -1,7 +1,7 @@
 #include "core/server.h"
 
 #include "shared/constants.h"
-#include "shared/entities/register_entities.h"
+#include "shared/register_entities.h"
 #include "shared/version.h"
 
 #include <logging/logger.h>

@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <string>
 
+// TODO: the namespace becomes AvatarMP::Shared::Features with the rest of the feature move; kept as
+// Shared::Entities for now, because PlayerLook/PlayerWeapon/PlayerMount are named by about every file.
 namespace AvatarMP::Shared::Entities {
     namespace Replication = Framework::Networking::Replication;
 
@@ -76,6 +78,13 @@ namespace AvatarMP::Shared::Entities {
     class PlayerEntity : public Replication::NetworkEntity {
       public:
         static constexpr const char *kTypeName = "AvatarMP::Player";
+        // How far (metres, on the ground plane) a player is streamed to the others, and how far a
+        // player's own avatar sees them: a client shows exactly the players within it, each one
+        // a native character that costs a spawn when it enters and a native leave when it goes.
+        static constexpr float kStreamRange = 400.0f;
+        // Hysteresis: a streamed player only goes past kStreamRange + this, so a player walking
+        // along the edge does not spawn and despawn every few steps.
+        static constexpr float kStreamOutMargin = 50.0f;
 
         std::string nickname;
         uint16_t playerIndex = 0xFFFF;

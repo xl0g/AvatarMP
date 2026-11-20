@@ -1,6 +1,6 @@
 #include "register_entities.h"
 
-#include "player_entity.h"
+#include "shared/features/player/player_entity.h"
 
 #include <networking/replication/entity_registry.h>
 

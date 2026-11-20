@@ -1,7 +1,7 @@
 set(AVATARMP_SERVER_FILES
     src/main.cpp
     src/core/server.cpp
-    ../shared/entities/register_entities.cpp
+    ../shared/register_entities.cpp
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
 )
 

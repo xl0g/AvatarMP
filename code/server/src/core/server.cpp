@@ -1,6 +1,6 @@
 #include "server.h"
 
-#include "shared/entities/player_entity.h"
+#include "shared/features/player/player_entity.h"
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/shots.h"
@@ -90,6 +90,16 @@ namespace AvatarMP {
     } // namespace
 
     void Server::PostInit() {
+        // Players stream within PlayerEntity::kStreamRange of each other (set on every avatar and bot
+        // below), with a margin before they stream out again.
+        if (auto *replication = Replication(*this)) {
+            replication->SetInterestStreamOutMargin(Shared::Entities::PlayerEntity::kStreamOutMargin);
+            Framework::Logging::GetLogger("AvatarMP")->info("Players stream within {:.0f} m (out past {:.0f} m)", Shared::Entities::PlayerEntity::kStreamRange,
+                Shared::Entities::PlayerEntity::kStreamRange + Shared::Entities::PlayerEntity::kStreamOutMargin);
+        }
+        else {
+            Framework::Logging::GetLogger("AvatarMP")->warn("No replication manager at PostInit: the stream-out margin is not set");
+        }
         // The launcher's server list asks each server who is on (GET /avatarmp).
         if (auto *web = GetWebserver()) {
             const int maxPlayers = GetOptions().maxPlayers;
@@ -508,7 +518,8 @@ namespace AvatarMP {
                 if (!bot) {
                     return;
                 }
-                bot->nickname = "Bot";
+                bot->nickname        = "Bot";
+                bot->streaming.range = Shared::Entities::PlayerEntity::kStreamRange;
                 _botId        = bot.Id();
                 // A new bot starts with full health.
                 _botHealth = -1.0f;
@@ -553,7 +564,8 @@ namespace AvatarMP {
             if (!twin) {
                 twin = world.Create<Shared::Entities::PlayerEntity>();
                 if (twin) {
-                    twin->nickname = "Bot 2";
+                    twin->nickname        = "Bot 2";
+                    twin->streaming.range = Shared::Entities::PlayerEntity::kStreamRange;
                     _twinId        = twin.Id();
                 }
             }
@@ -947,6 +959,8 @@ namespace AvatarMP {
         player->ownerGUID   = info.guid;
         player->nickname    = info.nickname;
         player->playerIndex = info.playerIndex;
+        // Its reach as the connection's viewer and its own range as an entity others see.
+        player->streaming.range = Shared::Entities::PlayerEntity::kStreamRange;
         // Their look from last time.
         {
             std::lock_guard lock(_looksMutex);

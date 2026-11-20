@@ -33,8 +33,8 @@
 #include "game/state_probe.h"
 #include "game/server_world.h"
 
-#include "shared/entities/player_entity.h"
-#include "shared/entities/register_entities.h"
+#include "shared/features/player/player_entity.h"
+#include "shared/register_entities.h"
 #include "shared/version.h"
 
 #include <cmath>

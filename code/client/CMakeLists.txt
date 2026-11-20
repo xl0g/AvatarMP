@@ -3,7 +3,7 @@ set(AVATARMP_CLIENT_FILES
     src/core/application.cpp
     src/core/profile.cpp
     src/core/client_player.cpp
-    ../shared/entities/register_entities.cpp
+    ../shared/register_entities.cpp
     src/core/dump.cpp
     src/core/trace.cpp
     src/core/hooks/direct_input.cpp
