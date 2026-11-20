@@ -266,6 +266,55 @@ namespace AvatarMP::Game {
             return storage ? storage[0] : 0;
         }
 
+        // A brand-new character, the same on every client (docs/re/neutral_character.md R1): the game's
+        // own AddNewCharacter on the clone's own login data, given a gpid of its own and the gender of
+        // its player, nothing copied from our save (a copy took the observer's progression: one
+        // client's character crashed where another's did not, 2026-11-20).
+        using AddNewCharacter_t = int(__fastcall *)(uintptr_t);
+        using SelectCurrent_t   = void(__fastcall *)(uintptr_t);
+        constexpr bool kNeutralCharacters = true;
+
+        bool NewCharacter(uintptr_t connection, uintptr_t realLogin, uintptr_t ownLogin, uint64_t index, bool isMale) {
+            __try {
+                const auto addNew = reinterpret_cast<AddNewCharacter_t>(gBase + 0x103B4A0);
+                const auto select = reinterpret_cast<SelectCurrent_t>(gBase + 0x108C5A0);
+                *reinterpret_cast<int *>(connection) = 0xC; // persistence parked
+                const int idx = addNew(ownLogin);
+                const uintptr_t list = FieldOf(ownLogin + 0x3D8);
+                const uintptr_t data = list ? *reinterpret_cast<const uintptr_t *>(list) : 0;
+                if (idx < 0 || !data) {
+                    Core::Trace("native: new character FAILED (index %d)", idx);
+                    return false;
+                }
+                const uintptr_t created = data + static_cast<uintptr_t>(idx) * 0x438;
+                const uintptr_t profile = FieldOf(created + 0x430);
+                const uint64_t gpid[2]  = {kGuidTag ^ 0x1ULL, index};
+                std::memcpy(reinterpret_cast<void *>(FieldOf(profile + 0x38)), gpid, 16);
+                *reinterpret_cast<uint8_t *>(FieldOf(profile + 0x5C)) = isMale ? 1 : 0; // myIsMale
+                *reinterpret_cast<uint8_t *>(FieldOf(profile + 0x58)) = 1;              // myIsCustomized
+                *reinterpret_cast<uint8_t *>(FieldOf(profile + 0x54)) = 0;              // myIsNewCharacter: the existing branch
+                auto *resources = reinterpret_cast<float *>(FieldOf(FieldOf(created + 0x3B0) + 0x50));
+                for (int i = 0; i < 9; ++i) {
+                    resources[i] = 1.0f; // full health and the rest
+                }
+                std::memcpy(reinterpret_cast<void *>(ownLogin + 0x3F8), gpid, 16);
+                *reinterpret_cast<uintptr_t *>(ownLogin + 0x408) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x408);
+                *reinterpret_cast<uintptr_t *>(ownLogin + 0x410) = *reinterpret_cast<const uintptr_t *>(realLogin + 0x410);
+                select(ownLogin);
+                const uintptr_t current = *reinterpret_cast<const uintptr_t *>(ownLogin + 0x3E0);
+                if (current != created) {
+                    Core::Trace("native: new character not selected (%p, made %p): NOT used", reinterpret_cast<void *>(current), reinterpret_cast<void *>(created));
+                    return false;
+                }
+                Core::Trace("native: new character %p made (%s), nothing copied from our save", reinterpret_cast<void *>(created), isMale ? "male" : "female");
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                Core::Trace("native: new character CRASHED (caught)");
+                return false;
+            }
+        }
+
         bool CopyCharacter(uintptr_t connection, uintptr_t realLogin, uintptr_t ownLogin, uintptr_t realChar, uintptr_t client) {
             __try {
                 *reinterpret_cast<int *>(connection) = 0xC;
@@ -314,7 +363,7 @@ namespace AvatarMP::Game {
         // Its own character data: the fresh one its constructor made, given a deep copy of the real
         // player's current character (same gpid), so nothing the game does to the character reaches
         // the real player's data. *shared tells whether it fell back to sharing the real one.
-        bool LinkToReal(uintptr_t client, uintptr_t real, bool *shared) {
+        bool LinkToReal(uintptr_t client, uintptr_t real, bool *shared, uint64_t index, bool isMale) {
             __try {
                 const uintptr_t connection     = *reinterpret_cast<const uintptr_t *>(client + kClientConnection);
                 const uintptr_t realConnection = *reinterpret_cast<const uintptr_t *>(real + kClientConnection);
@@ -331,7 +380,10 @@ namespace AvatarMP::Game {
                 // shared with the real player's items (shared ids froze or crashed the game). Its
                 // persistence is parked (state 0xC): it never loads or stores anything.
                 // (Earlier tries, off: sharing the real data; a NEW character, grey and crashing.)
-                if (gOwnCharacters && gAddCharacterCopy && gAccountCopy && gField && ownLogin && realChar && ownLogin != realLogin) {
+                if (kNeutralCharacters && gField && ownLogin && ownLogin != realLogin) {
+                    *shared = !NewCharacter(connection, realLogin, ownLogin, index, isMale);
+                }
+                if (*shared && gOwnCharacters && gAddCharacterCopy && gAccountCopy && gField && ownLogin && realChar && ownLogin != realLogin) {
                     *shared = !CopyCharacter(connection, realLogin, ownLogin, realChar, client);
                 }
                 if (*shared) {
@@ -522,7 +574,7 @@ namespace AvatarMP::Game {
             // forever (2026-11-16). Its stores are skipped like every other during a session
             // (session_guard.cpp); its load only touches the session's memory.
             bool shared = true;
-            if (!built || !client || !LinkToReal(client, real, &shared) || !RegisterConnection(rogueServer, client)) {
+            if (!built || !client || !LinkToReal(client, real, &shared, index, look && look->known ? look->isMale != 0 : true) || !RegisterConnection(rogueServer, client)) {
                 Core::Trace("native: client %p: building or linking it FAILED", reinterpret_cast<void *>(client));
                 *broken = true;
                 return 0;
