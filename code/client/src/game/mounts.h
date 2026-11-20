@@ -53,5 +53,9 @@ namespace AvatarMP::Game {
     // Game's server thread: whether that character is seated on its mount by the game (then it is
     // not teleported: its riding context places it).
     bool IsSeatedCharacter(uintptr_t agent);
+    // Game's server thread: that player's character is going (native leave, before it): its mount
+    // unlinked from it and put away, and its replicas' riding links forgotten. A short report.
+    // native false: the game session is gone, only our records are dropped.
+    std::string ReleaseMountOf(uint64_t playerId, uintptr_t agent, bool native);
     void SummonPending(uintptr_t localAgent);
 } // namespace AvatarMP::Game

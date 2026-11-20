@@ -38,6 +38,9 @@ namespace AvatarMP::Game {
     void SetReplicaOf(uint64_t playerId, uintptr_t replica);
     // The player's replica is going (re-dressed out of sight): nothing more played on it.
     void ForgetReplicaOf(uint64_t playerId);
+    // The player's character is going for good (native leave): its weapon block, shots and arrows
+    // are dropped.
+    void ForgetWeaponsOf(uint64_t playerId);
     std::string TakeLocalArrows();
     void QueueRemoteArrows(uint64_t playerId, const std::string &records);
     // Main thread, once a frame: plays the queued arrows.

@@ -624,6 +624,31 @@ namespace AvatarMP::Game {
         return ReadHealth(agent, &health) && health <= 0.0f;
     }
 
+    void ForgetPvpCharacter(uint64_t playerId, uintptr_t agent, uintptr_t replica) {
+        {
+            std::lock_guard lock(gHitOnMutex);
+            gHitOn.erase(agent);
+        }
+        {
+            std::lock_guard lock(gAgentsMutex);
+            gCharacterAgents.erase(std::remove(gCharacterAgents.begin(), gCharacterAgents.end(), agent), gCharacterAgents.end());
+        }
+        {
+            std::lock_guard lock(gMutex);
+            gDiedAgents.erase(std::remove(gDiedAgents.begin(), gDiedAgents.end(), agent), gDiedAgents.end());
+            gMirrored.erase(agent);
+            gRevivedAt.erase(agent);
+            gDead.erase(playerId);
+            gHitAt.erase(playerId);
+        }
+        for (int i = 0; i < kClientSlots; ++i) {
+            if (gClientPlayerIds[i].load(std::memory_order_relaxed) == playerId || (replica && gClientCharacters[i].load(std::memory_order_relaxed) == replica)) {
+                gClientPlayerIds[i].store(0, std::memory_order_relaxed);
+                gClientCharacters[i].store(0, std::memory_order_relaxed);
+            }
+        }
+    }
+
     void ForgetDeath(uintptr_t agent) {
         std::lock_guard lock(gMutex);
         gDiedAgents.erase(std::remove(gDiedAgents.begin(), gDiedAgents.end(), agent), gDiedAgents.end());

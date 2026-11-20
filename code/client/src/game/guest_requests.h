@@ -24,4 +24,6 @@ namespace AvatarMP::Game {
     // The gender, by the game's own request (also its pronoun field and character data refresh).
     std::string RequestGender(uintptr_t agent, bool isMale);
     std::string RequestGear(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look);
+    // A character going for good (native leave): the items made and unlocks granted for it forgotten.
+    void ForgetRequests(uintptr_t agent);
 } // namespace AvatarMP::Game

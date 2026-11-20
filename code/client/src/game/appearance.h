@@ -80,4 +80,6 @@ namespace AvatarMP::Game {
     // its items are added with a reason the game does not replicate (loadout) and its gear swapped
     // as the crafting bench does, so its replica only sees equips (docs/re/remote_gear.md).
     std::string ApplyLook(uintptr_t agent, const Look &look, bool shared, bool clone, bool items = true);
+    // A character going for good (native leave): what was made for it forgotten. Server thread.
+    void ForgetDressed(uintptr_t agent);
 } // namespace AvatarMP::Game

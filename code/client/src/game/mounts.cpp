@@ -786,6 +786,45 @@ namespace AvatarMP::Game {
         return it != gRiding.end() && it->second;
     }
 
+    std::string ReleaseMountOf(uint64_t playerId, uintptr_t agent, bool native) {
+        std::string report = "no mount";
+        for (auto it = gRidden.begin(); it != gRidden.end();) {
+            if (it->playerId != playerId && it->rider != agent) {
+                ++it;
+                continue;
+            }
+            // Unlinked while the rider still exists (the native leave dismounts it too, 0x140D28BF0).
+            if (native && it->linked && it->rider == agent) {
+                Unlink(it->rider);
+            }
+            if (native) {
+                DespawnNpc(it->record);
+            }
+            report = !native ? "mount forgotten" : (it->linked ? "mount unlinked and put away" : "mount put away");
+            it     = gRidden.erase(it);
+        }
+        {
+            std::lock_guard lock(gRidingMutex);
+            for (auto it = gRiderPlayer.begin(); it != gRiderPlayer.end();) {
+                if (it->second == playerId) {
+                    gLinkedType.erase(it->first);
+                    it = gRiderPlayer.erase(it);
+                }
+                else {
+                    ++it;
+                }
+            }
+            gMountReplica.erase(playerId);
+            gRiding.erase(playerId);
+        }
+        {
+            std::lock_guard lock(gRemoteMutex);
+            gShown.erase(std::remove_if(gShown.begin(), gShown.end(), [&](const Shown &shown) { return shown.playerId == playerId; }), gShown.end());
+            gAnyShown = !gShown.empty();
+        }
+        return report;
+    }
+
     bool IsSeatedCharacter(uintptr_t agent) {
         for (const auto &ridden : gRidden) {
             if (ridden.rider == agent && ridden.linked) {

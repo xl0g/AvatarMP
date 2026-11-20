@@ -36,6 +36,9 @@ namespace AvatarMP::Game {
     void SetClientCharacter(uint64_t playerId, uintptr_t replica);
     // Whether that character died here (game's server thread): it is then replaced, never reused.
     bool HasDied(uintptr_t agent);
+    // The character of that player is going (native leave): every pointer to it and its replica
+    // forgotten, server and client side.
+    void ForgetPvpCharacter(uint64_t playerId, uintptr_t agent, uintptr_t replica);
     // That character was brought back to life (its death forgotten).
     void ForgetDeath(uintptr_t agent);
     // Game's server thread: health back to the agent's maximum; whether it is dead.

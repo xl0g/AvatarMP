@@ -369,4 +369,15 @@ namespace AvatarMP::Game {
         std::snprintf(report, sizeof(report), "%d outfit pieces requested, %d unlocked, %d failed", requested, granted, failed);
         return report;
     }
+
+    void ForgetRequests(uintptr_t agent) {
+        {
+            std::lock_guard lock(gMadeMutex);
+            gMade.erase(agent);
+        }
+        std::lock_guard lock(gGrantedMutex);
+        for (auto it = gGranted.begin(); it != gGranted.end();) {
+            it = it->first == agent ? gGranted.erase(it) : std::next(it);
+        }
+    }
 } // namespace AvatarMP::Game

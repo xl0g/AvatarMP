@@ -164,6 +164,11 @@ namespace AvatarMP::Game {
         Core::Trace("session: persistence %p silenced", reinterpret_cast<void *>(pc));
     }
 
+    void UnsilencePersistence(uintptr_t pc) {
+        std::lock_guard lock(gSilencedMutex);
+        gSilenced.erase(std::remove(gSilenced.begin(), gSilenced.end(), pc), gSilenced.end());
+    }
+
     void BlockSaving() {
         if (!gBlocking.exchange(true)) {
             Core::Trace("session: saving blocked until the game exits");

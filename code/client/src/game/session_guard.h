@@ -11,4 +11,6 @@ namespace AvatarMP::Game {
 
     // A remote character's persistence component: never run, shown as loaded.
     void SilencePersistence(uintptr_t pc);
+    // That component is freed (its character left): a later object at the same address is not ours.
+    void UnsilencePersistence(uintptr_t pc);
 } // namespace AvatarMP::Game

@@ -1276,4 +1276,8 @@ namespace AvatarMP::Game {
         std::snprintf(counts, sizeof(counts), ", %d items worn, %d already, %d failed, %d taken back", worn, already, failed, removed);
         return report + counts;
     }
+
+    void ForgetDressed(uintptr_t agent) {
+        gDressed.erase(agent);
+    }
 } // namespace AvatarMP::Game
