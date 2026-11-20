@@ -1627,6 +1627,7 @@ namespace AvatarMP::Game {
             }
         }
 
+        bool lookStageThisTick = false; // one character's look per tick
         for (const auto &pose : poses) {
             auto it = std::find_if(gClones.begin(), gClones.end(), [&](const Clone &clone) {
                 return clone.playerId == pose.playerId;
@@ -1739,12 +1740,11 @@ namespace AvatarMP::Game {
                 // gender now goes with the other changes, by the game's own gender request.)
                 constexpr bool kRecreateForGender = false;
                 const bool newGender = kRecreateForGender && it->look.known && wanted.known && wanted.isMale != it->look.isMale;
-                // One character's look at a time, 1.5 s apart: two characters rebuilt in the same tick (a
-                // player and the bot copying them) crashed the game on the second gender change
-                // (2026-11-20, other PC).
-                static ULONGLONG lastLookStage = 0;
-                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !newGender && now - lastLookStage >= 1500) {
-                    lastLookStage = now;
+                // One character's look per server tick (about 30 a second): two characters rebuilt in the
+                // same tick (a player and the bot copying them) crashed the game on the second gender
+                // change (2026-11-20, other PC).
+                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !newGender && !lookStageThisTick) {
+                    lookStageThisTick = true;
                     const Look_t previous = it->look;
                     it->look   = wanted;
                     it->lookAt = now;

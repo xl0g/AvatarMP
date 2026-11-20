@@ -298,6 +298,10 @@ namespace AvatarMP {
             }
             _botId = 0;
             _botTrail.clear();
+            if (auto *twin = _twinId ? replication->GetEntityByNetworkID(_twinId) : nullptr) {
+                replication->DestroyEntity(twin);
+            }
+            _twinId = 0;
         };
         if (!anchor) {
             remove();
@@ -425,6 +429,38 @@ namespace AvatarMP {
             bot->look.known  = 1;
             bot->look.isMale = static_cast<uint8_t>(_botLook);
             std::copy(std::begin(_botFace), std::end(_botFace), std::begin(bot->look.facial));
+        }
+        // Its twin (test): the same character 1.5 m to its side, changing with it.
+        {
+            auto *twin = _twinId ? dynamic_cast<Shared::Entities::PlayerEntity *>(replication->GetEntityByNetworkID(_twinId)) : nullptr;
+            if (!_botTwin) {
+                if (twin) {
+                    replication->DestroyEntity(twin);
+                }
+                _twinId = 0;
+            }
+            else {
+                if (!twin) {
+                    twin = replication->CreateEntity<Shared::Entities::PlayerEntity>();
+                    if (twin) {
+                        twin->nickname = "Bot 2";
+                        _twinId        = twin->GetNetworkID();
+                    }
+                }
+                if (twin) {
+                    twin->position  = bot->position + bot->rotation * glm::vec3(1.5f, 0.0f, 0.0f);
+                    twin->velocity  = bot->velocity;
+                    twin->rotation  = bot->rotation;
+                    twin->crouched  = bot->crouched;
+                    twin->airType   = bot->airType;
+                    twin->traversal = bot->traversal;
+                    twin->charged   = bot->charged;
+                    twin->jumps     = bot->jumps;
+                    twin->look      = bot->look;
+                    twin->health    = bot->health;
+                    twin->maxHealth = bot->maxHealth;
+                }
+            }
         }
         // The shots the player fired then.
         if (_botMode == BotMode::Follow) {
@@ -670,8 +706,13 @@ namespace AvatarMP {
             _botDiedAt      = 0.0;
             Say("The bot stands still where you are now (step away to see it).");
         }
+        else if (what == "twin") {
+            _botTwin = !(args.size() > 1 && args[1] == "off");
+            Say(_botTwin ? "A second bot stands beside the first and changes with it." : "Second bot removed.");
+        }
         else if (what == "off") {
             _botMode = BotMode::Off;
+            _botTwin = false;
             Say("Bot removed.");
         }
         else if (what == "look") {

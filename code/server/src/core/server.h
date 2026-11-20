@@ -71,6 +71,9 @@ namespace AvatarMP {
         const std::string *_botAnimationSent[2] {};
         // /bot look: -1 the anchor's look, else this gender (1 male) and face.
         int _botLook = -1;
+        // /bot twin: a second bot beside the first, mirroring it (two characters changing at once).
+        bool _botTwin     = false;
+        uint64_t _twinId  = 0;
         // Test control from this machine only (POST /avatarmp/test): commands run on the next update.
         //   "bot <args>" as /bot; "items <32 hex> ..." the bot wears these items (its look, else the
         //   player's); "items" alone back to the player's.
