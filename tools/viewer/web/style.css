@@ -1,0 +1,40 @@
+:root {
+  --bg: #16181c; --panel: #1e2127; --line: #2c3038; --text: #d7dbe0; --muted: #8a919c;
+  --accent: #3fa7d6; --accent-bg: #1f3b4a; --warn: #e0a040;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+body { display: flex; }
+#side { width: 340px; min-width: 260px; display: flex; flex-direction: column; background: var(--panel);
+  border-right: 1px solid var(--line); padding: 10px; gap: 8px; }
+#side header { display: flex; align-items: center; justify-content: space-between; }
+h1 { font-size: 15px; margin: 0; }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 6px 0 4px; }
+.hint { margin: 0 0 4px; color: var(--muted); font-size: 11px; }
+section { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; border: 1px solid var(--line);
+  border-radius: 4px; background: var(--bg); }
+.list li { padding: 3px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border-bottom: 1px solid #1b1d22; }
+.list li:hover { background: #262a31; }
+.list li.active { background: var(--accent-bg); color: #fff; }
+.list li.added { background: #23332b; }
+.list li small { color: var(--muted); margin-left: 6px; }
+input[type=search] { width: 100%; padding: 6px 8px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--line); border-radius: 4px; }
+button, select { background: #2a2f37; color: var(--text); border: 1px solid #3a404a; border-radius: 4px;
+  padding: 4px 10px; cursor: pointer; font: inherit; }
+button:disabled { opacity: .5; cursor: default; }
+main { flex: 1; position: relative; min-width: 0; }
+#view { position: absolute; inset: 0 0 44px 0; }
+#view canvas { display: block; }
+#status { position: absolute; top: 8px; left: 10px; color: var(--warn); pointer-events: none; }
+#info { position: absolute; top: 8px; right: 10px; text-align: right; color: var(--muted); white-space: pre;
+  pointer-events: none; font: 12px/1.35 ui-monospace, monospace; }
+#toggles { position: absolute; left: 10px; bottom: 54px; display: flex; gap: 12px; align-items: center;
+  background: rgba(22,24,28,.8); padding: 4px 8px; border-radius: 4px; }
+#transport { position: absolute; left: 0; right: 0; bottom: 0; height: 44px; display: flex; gap: 10px;
+  align-items: center; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--line); }
+#timeline { flex: 1; }
+#frame { min-width: 120px; font: 12px ui-monospace, monospace; color: var(--muted); }

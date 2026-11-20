@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AvatarMP Asset Viewer</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+</head>
+<body>
+<aside id="side">
+  <header>
+    <h1>AFOP viewer</h1>
+    <button id="refresh" title="Rescan _external/viewer-out">Rescan</button>
+  </header>
+  <input id="filter" type="search" placeholder="Filter (e.g. body, dir_, ban_fly)">
+  <section>
+    <h2>Models <span id="model-count"></span></h2>
+    <p class="hint">Click to show. Ctrl+click adds to the scene (body + head + gear).</p>
+    <ul id="models" class="list"></ul>
+  </section>
+  <section>
+    <h2>Animations <span id="anim-count"></span></h2>
+    <ul id="anims" class="list"></ul>
+  </section>
+</aside>
+<main>
+  <div id="view"></div>
+  <div id="status"></div>
+  <div id="info"></div>
+  <div id="toggles">
+    <label><input type="checkbox" id="t-skel"> Skeleton</label>
+    <label><input type="checkbox" id="t-wire"> Wireframe</label>
+    <label><input type="checkbox" id="t-grid" checked> Grid</label>
+    <label><input type="checkbox" id="t-mesh" checked> Mesh</label>
+    <label><input type="checkbox" id="t-inplace" checked> In place</label>
+    <button id="t-rest" title="Stop the animation and show the bind pose">Bind pose</button>
+    <button id="t-frame" title="Frame the model">Frame</button>
+  </div>
+  <div id="transport">
+    <button id="play" disabled>Play</button>
+    <input id="timeline" type="range" min="0" max="0" step="0.01" value="0" disabled>
+    <span id="frame">-</span>
+    <label>Speed <select id="speed">
+      <option>0.1</option><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option>
+    </select></label>
+    <label><input type="checkbox" id="loop" checked> Loop</label>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
