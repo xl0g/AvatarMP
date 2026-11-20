@@ -3,7 +3,7 @@
 #include <cstring>
 #include <MinHook.h>
 
-#include "client_player.h"
+#include "features/player/player.h"
 #include "trace.h"
 
 #include "game/guest_movement.h"
@@ -135,7 +135,7 @@ namespace AvatarMP::Core {
             }
         }
         Shared::Entities::RegisterEntities();
-        ClientPlayer::Register();
+        Features::Player::PlayerService::Install();
         Game::InitLocalPlayer();
         Game::InitServerWorld();
         Game::InitCamera();
@@ -538,7 +538,7 @@ namespace AvatarMP::Core {
                 _remotePlayers.clear();
                 Game::SetRemotePlayers({});
                 Game::PublishAnimationPoses(nullptr, 0);
-                Game::SetNativePlayers(nullptr, 0);
+                Game::SetNativePoses(nullptr, 0);
             }
             return;
         }
@@ -553,7 +553,6 @@ namespace AvatarMP::Core {
         _remotePlayers.clear();
         _nametags.clear();
         std::vector<Game::RemotePlayerPose> poses;
-        std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts;
         std::vector<std::pair<uint64_t, float>> healths;
@@ -640,7 +639,7 @@ namespace AvatarMP::Core {
             }
             // Shown a fixed delay behind the newest pose, blended: smooth whatever the network does.
             Framework::Utils::TransformSnapshot shown {player->position, player->velocity, player->rotation};
-            if (auto *client = dynamic_cast<ClientPlayer *>(player); !client || !client->SamplePose(shown)) {
+            if (auto *client = dynamic_cast<Features::Player::Player *>(player); !client || !client->SamplePose(shown)) {
                 return;
             }
             Game::RemotePlayerPose pose;
@@ -670,7 +669,6 @@ namespace AvatarMP::Core {
                 pose.yawRate = turn.rate;
             }
             poses.push_back(pose);
-            looks.emplace_back(pose.playerId, player->look);
             weapons.emplace_back(pose.playerId, player->weapon);
             mounts.emplace_back(pose.playerId, player->mount);
             healths.emplace_back(pose.playerId, player->health);
@@ -725,14 +723,15 @@ namespace AvatarMP::Core {
                     _humanShown = false;
                 }
             }
-            Game::SetNativePlayers(poses.data(), poses.size());
-            Game::SetNativeLooks(std::move(looks));
+            // Poses for movement only: which players have a character comes from replication
+            // (Player's Replica3 hooks, PlayerService).
+            Game::SetNativePoses(poses.data(), poses.size());
             Game::SetNativeWeapons(std::move(weapons));
             Game::SetNativeMounts(std::move(mounts));
             Game::SetNativeHealths(std::move(healths));
         }
         else {
-            Game::SetNativePlayers(nullptr, 0);
+            Game::SetNativePoses(nullptr, 0);
             Game::PublishAnimationPoses(poses.data(), poses.size());
             Game::SetRemotePlayers(std::move(poses));
         }
@@ -1403,5 +1402,6 @@ namespace AvatarMP::Core {
             _errorAt      = GetTickCount64();
         }
         Framework::Logging::GetLogger("AvatarMP")->info("Disconnected: {}", reason);
+        _playerService.Reset();
     }
 } // namespace AvatarMP::Core

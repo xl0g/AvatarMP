@@ -9,6 +9,9 @@ namespace AvatarMP::Game {
     // The game runs its own Rogue server in the process, on a thread of its own: NPCs exist there
     // (docs/re/spawn.md). Installs a hook on that thread's tick (WorldOwner::Tick).
     bool InitServerWorld();
+    // Called on the game's server thread after each of its ticks (WorldOwner::Tick, after ours).
+    using ServerTickListener = void (*)(uintptr_t worldOwner);
+    void SetServerTickListener(ServerTickListener listener);
 
     struct RemotePlayerPose {
         uint64_t playerId = 0;

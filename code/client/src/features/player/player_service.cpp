@@ -1,0 +1,560 @@
+#include <utils/safe_win32.h>
+
+#include "player_service.h"
+
+#include "player.h"
+#include "player_native.h"
+
+#include "core/trace.h"
+#include "game/player_clone.h"
+#include "game/pvp.h"
+
+#include <networking/replication/entity_registry.h>
+
+#include <algorithm>
+#include <chrono>
+
+namespace AvatarMP::Features::Player {
+    namespace {
+        unsigned long long U(uint64_t value) {
+            return static_cast<unsigned long long>(value);
+        }
+
+        void *P(uintptr_t value) {
+            return reinterpret_cast<void *>(value);
+        }
+    } // namespace
+
+    const char *PlayerService::KindName(JobKind kind) {
+        switch (kind) {
+        case JobKind::Spawn: return "spawn";
+        case JobKind::Despawn: return "despawn";
+        case JobKind::Look: return "look";
+        case JobKind::Free: return "free";
+        }
+        return "?";
+    }
+
+    void PlayerService::Install() {
+        // The client half replaces the shared type for the player entity (the server keeps the shared one).
+        Framework::Networking::Replication::EntityRegistry::Get().Register<Player>(Shared::Entities::PlayerEntity::kTypeName);
+    }
+
+    // --- Main thread ---
+
+    void PlayerService::NotifyStreamedIn(uint64_t playerId, const std::string &nickname, bool isLocal, const Look &look, float health, const glm::vec3 &position) {
+        Core::Trace("player: %llu (%s) streamed in at %.1f %.1f %.1f%s, look %s", U(playerId), nickname.c_str(), position.x, position.y, position.z, isLocal ? " (our own avatar: no character)" : "",
+            look.known ? "known" : "not known yet");
+        if (isLocal) {
+            return;
+        }
+        Event event {EventKind::StreamedIn, playerId, nickname, look, health, {position.x, position.y, position.z}};
+        std::lock_guard lock(_inboxMutex);
+        _inbox.push_back(std::move(event));
+    }
+
+    void PlayerService::NotifyState(uint64_t playerId, const Look &look, float health) {
+        std::lock_guard lock(_inboxMutex);
+        // Only the latest state counts: one waiting for this player is replaced (the inbox does not
+        // grow while the game's server does not tick, in menus and loading screens).
+        for (auto it = _inbox.rbegin(); it != _inbox.rend(); ++it) {
+            if (it->playerId != playerId) {
+                continue;
+            }
+            if (it->kind == EventKind::State || it->kind == EventKind::StreamedIn) {
+                it->look   = look;
+                it->health = health;
+                return;
+            }
+            break;
+        }
+        Event event {EventKind::State, playerId, {}, look, health};
+        _inbox.push_back(std::move(event));
+    }
+
+    void PlayerService::NotifyStreamedOut(uint64_t playerId, bool isLocal) {
+        Core::Trace("player: %llu streamed out%s", U(playerId), isLocal ? " (our own avatar)" : "");
+        if (isLocal) {
+            return;
+        }
+        std::lock_guard lock(_inboxMutex);
+        _inbox.push_back({EventKind::StreamedOut, playerId});
+    }
+
+    void PlayerService::Reset() {
+        Core::Trace("player: reset (session ended): every character leaves");
+        std::lock_guard lock(_inboxMutex);
+        _inbox.push_back({EventKind::Reset});
+    }
+
+    // --- Game's server thread ---
+
+    void PlayerService::Queue(JobKind kind, uint64_t playerId, uint64_t index, uint64_t now) {
+        _staged.push_back({kind, playerId, index, now});
+        Core::Trace("player: job %s queued for player %llu (character %llu), %zu waiting", KindName(kind), U(playerId), U(index), _jobs.size() + _staged.size());
+    }
+
+    bool PlayerService::HasJob(JobKind kind, uint64_t playerId) const {
+        const auto match = [&](const Job &job) {
+            return job.kind == kind && job.playerId == playerId;
+        };
+        return std::any_of(_jobs.begin(), _jobs.end(), match) || std::any_of(_staged.begin(), _staged.end(), match);
+    }
+
+    void PlayerService::CancelJobs(uint64_t playerId) {
+        // A despawn cancels that player's other pending jobs; the despawn itself stays.
+        const auto cancelled = [&](const Job &job) {
+            const bool cancel = job.playerId == playerId && job.kind != JobKind::Despawn && job.kind != JobKind::Free;
+            if (cancel) {
+                Core::Trace("player: job %s for player %llu cancelled", KindName(job.kind), U(playerId));
+            }
+            return cancel;
+        };
+        _jobs.erase(std::remove_if(_jobs.begin(), _jobs.end(), cancelled), _jobs.end());
+        _staged.erase(std::remove_if(_staged.begin(), _staged.end(), cancelled), _staged.end());
+    }
+
+    void PlayerService::TakeInbox(uint64_t now) {
+        std::vector<Event> events;
+        {
+            std::lock_guard lock(_inboxMutex);
+            events.swap(_inbox);
+        }
+        const auto goes = [&](uint64_t playerId, Slot &slot) {
+            slot.streamed = false;
+            CancelJobs(playerId);
+            if (slot.agent) {
+                if (!HasJob(JobKind::Despawn, playerId)) {
+                    Queue(JobKind::Despawn, playerId, slot.index, now);
+                }
+                return false;
+            }
+            return true; // no character: the slot simply goes
+        };
+        for (auto &event : events) {
+            switch (event.kind) {
+            case EventKind::StreamedIn: {
+                auto &slot       = _slots[event.playerId];
+                slot.streamed    = true;
+                slot.nickname    = event.nickname;
+                slot.look        = event.look;
+                slot.health      = event.health;
+                slot.requestedAt = now;
+                std::copy(std::begin(event.position), std::end(event.position), std::begin(slot.position));
+                // With a character still there (its despawn pending), the despawn queues the new one.
+                if (!slot.agent && !HasJob(JobKind::Spawn, event.playerId)) {
+                    Queue(JobKind::Spawn, event.playerId, 0, now);
+                }
+                break;
+            }
+            case EventKind::State:
+                if (const auto it = _slots.find(event.playerId); it != _slots.end()) {
+                    it->second.look   = event.look;
+                    it->second.health = event.health;
+                }
+                break;
+            case EventKind::StreamedOut:
+                if (const auto it = _slots.find(event.playerId); it != _slots.end() && goes(event.playerId, it->second)) {
+                    _slots.erase(it);
+                }
+                break;
+            case EventKind::Reset:
+                for (auto it = _slots.begin(); it != _slots.end();) {
+                    it = goes(it->first, it->second) ? _slots.erase(it) : std::next(it);
+                }
+                break;
+            }
+        }
+    }
+
+    void PlayerService::DropNativeContext(const char *why) {
+        // The characters belong to a game session that is gone: forgotten without a native call
+        // (their objects may not exist any more), and made again for the players still streamed.
+        size_t dropped = 0;
+        for (auto &[playerId, slot] : _slots) {
+            if (!slot.agent) {
+                continue;
+            }
+            ++dropped;
+            Game::ForgetCharacter(playerId, slot.index, slot.agent, false);
+            slot.agent  = 0;
+            slot.client = 0;
+            slot.index  = 0;
+        }
+        Core::Trace("player: native context changed (%s): %zu characters, %zu leaving and %zu kept clients forgotten without native calls", why, dropped, _leaving.size(), _kept.size());
+        _leaving.clear();
+        _kept.clear();
+        _forgetAgain.clear();
+        const auto native = [](const Job &job) {
+            return job.kind == JobKind::Free || job.kind == JobKind::Look;
+        };
+        _jobs.erase(std::remove_if(_jobs.begin(), _jobs.end(), native), _jobs.end());
+        _staged.erase(std::remove_if(_staged.begin(), _staged.end(), native), _staged.end());
+        const uint64_t now = GetTickCount64();
+        for (auto it = _slots.begin(); it != _slots.end();) {
+            if (!it->second.streamed) {
+                it = _slots.erase(it);
+                continue;
+            }
+            if (!HasJob(JobKind::Spawn, it->first)) {
+                Queue(JobKind::Spawn, it->first, 0, now);
+            }
+            ++it;
+        }
+        _realClient = 0;
+    }
+
+    void PlayerService::PlanLooksAndDeaths(uint64_t now) {
+        for (auto &[playerId, slot] : _slots) {
+            if (!slot.agent || !slot.streamed || HasJob(JobKind::Despawn, playerId)) {
+                continue;
+            }
+            // Died here, once its player lives again (or 8 s on, alive for its player): a dead
+            // character's body does not come back on the client, so it leaves and a new one comes.
+            if (Game::HasDied(slot.agent)) {
+                if (!slot.diedAt) {
+                    slot.diedAt = now;
+                }
+                if (slot.health <= 0.0f && slot.health > -0.5f) {
+                    slot.playerDied = true;
+                }
+                if (slot.health > 0.0f && (slot.playerDied || now - slot.diedAt > 8000)) {
+                    Core::Trace("player: %llu lives again: character %llu replaced (native leave, then a new one)", U(playerId), U(slot.index));
+                    CancelJobs(playerId);
+                    Queue(JobKind::Despawn, playerId, slot.index, now);
+                }
+                continue;
+            }
+            // Its player's look: given before it entered the world; a later change once it has held
+            // for 1.5 s (a player in the editor sends many), 3 s after it was made, at most every 2 s.
+            if (now - slot.madeAt < 3000 || now - slot.lookAt < 2000 || HasJob(JobKind::Look, playerId)) {
+                continue;
+            }
+            if (slot.look.known && !(slot.look == slot.pending)) {
+                slot.pending      = slot.look;
+                slot.pendingSince = now;
+            }
+            if (slot.look.known && !(slot.look == slot.given) && now - slot.pendingSince >= 1500) {
+                Queue(JobKind::Look, playerId, slot.index, now);
+            }
+        }
+    }
+
+    void PlayerService::WatchLeaving(uintptr_t worldOwner, uint64_t now) {
+        for (auto it = _leaving.begin(); it != _leaving.end();) {
+            if (it->freeQueued) {
+                ++it;
+                continue;
+            }
+            const uint64_t elapsed = now - it->closedAt;
+            const int found        = Native::FindAgentGuid(worldOwner, it->index);
+            if (found != it->lastFound) {
+                it->lastFound = found;
+                Core::Trace("player: T6: character %llu's GUID in the agent map: %d, %llu ms after its close, %d packets waiting", U(it->index), found, U(elapsed), Native::PacketsWaiting(it->client));
+            }
+            // Gone from the map (or the map unreadable, then 2 s as a plain wait), and as many ticks
+            // as the game's own 13 -> 17: the client may be freed.
+            if (elapsed >= kFreeAfterMs && (found == -1 || (found == -2 && elapsed >= 2 * kFreeAfterMs))) {
+                it->freeQueued = true;
+                Queue(JobKind::Free, it->playerId, it->index, now);
+                ++it;
+                continue;
+            }
+            if (elapsed >= kFreeCapMs) {
+                Core::Trace("player: character %llu still in the agent map %llu ms after its close: its client kept for good (R2)", U(it->index), U(elapsed));
+                _kept.push_back(it->client);
+                it = _leaving.erase(it);
+                continue;
+            }
+            ++it;
+        }
+    }
+
+    bool PlayerService::RunSpawn(uintptr_t worldOwner, const Job &job, uint64_t now, bool &used) {
+        const auto it = _slots.find(job.playerId);
+        if (it == _slots.end() || !it->second.streamed || it->second.agent) {
+            Core::Trace("player: spawn for %llu dropped: %s", U(job.playerId), it == _slots.end() || !it->second.streamed ? "no longer streamed" : "it has a character");
+            return true;
+        }
+        Slot &slot = it->second;
+        if (_broken) {
+            Core::Trace("player: spawn for %llu refused: an earlier spawn went wrong", U(job.playerId));
+            return true;
+        }
+        // Its look is waited for (it is dressed before entering the world), up to kLookWaitMs.
+        if (!slot.look.known && now - slot.requestedAt < kLookWaitMs) {
+            return false;
+        }
+        if (now - _lastSpawnTry < kSpawnRetryMs) {
+            return false;
+        }
+        _lastSpawnTry = now;
+        Game::RemotePlayerPose pose;
+        if (!Game::PoseOfPlayer(job.playerId, pose)) {
+            std::copy(std::begin(slot.position), std::end(slot.position), std::begin(pose.position));
+        }
+        const uint64_t index = _nextIndex;
+        Game::MadeCharacter made;
+        const auto result = Game::MakeCharacter(worldOwner, index, pose.position, pose.heading, &slot.look, made);
+        if (result == Game::MakeResult::NotReady) {
+            return false;
+        }
+        used = true;
+        ++_nextIndex;
+        if (result == Game::MakeResult::Broken) {
+            _broken = true;
+            Core::Trace("player: spawn of character %llu for %llu FAILED: no more spawns this session", U(index), U(job.playerId));
+            return true;
+        }
+        slot.index        = index;
+        slot.agent        = made.agent;
+        slot.client       = made.client;
+        slot.realClient   = made.realClient;
+        slot.ownLogin     = made.ownLogin;
+        slot.shared       = made.shared;
+        slot.madeAt       = now;
+        slot.given        = slot.look.known ? slot.look : Look {};
+        slot.lookAt       = 0;
+        slot.pending      = {};
+        slot.pendingSince = 0;
+        slot.checkAt      = 0;
+        slot.diedAt       = 0;
+        slot.playerDied   = false;
+        slot.leaveWaitSince = 0;
+        _realClient       = made.realClient;
+        Game::SetCharacterPlayer(index, job.playerId);
+        Core::Trace("player: %llu (%s) shown by character %llu: agent %p, client %p, %s, at %.1f %.1f %.1f", U(job.playerId), slot.nickname.c_str(), U(index), P(made.agent), P(made.client),
+            made.shared ? "SHARED character data" : "its own character data", pose.position[0], pose.position[1], pose.position[2]);
+        return true;
+    }
+
+    bool PlayerService::RunDespawn(uintptr_t worldOwner, const Job &job, uint64_t now, bool &used) {
+        (void)worldOwner;
+        const auto it = _slots.find(job.playerId);
+        if (it == _slots.end()) {
+            return true;
+        }
+        Slot &slot = it->second;
+        if (!slot.agent) {
+            if (!slot.streamed) {
+                _slots.erase(it);
+            }
+            return true;
+        }
+        // Step b first (read only, but for parking the persistence): the game itself waits while
+        // the agent is alive with pending profile operations.
+        std::string gateTrace = "leave path not resolved";
+        const Native::Gate gate = Native::Resolve() ? Native::CheckLeave(slot.client, gateTrace) : Native::Gate::Impossible;
+        if (gate == Native::Gate::Wait) {
+            if (!slot.leaveWaitSince) {
+                slot.leaveWaitSince = now;
+                Core::Trace("player: despawn of character %llu waits (pending profile operations): %s", U(slot.index), gateTrace.c_str());
+            }
+            if (now - slot.leaveWaitSince < kLeaveWaitCapMs) {
+                return false;
+            }
+            Core::Trace("player: despawn of character %llu waited %llu ms: closed anyway", U(slot.index), U(now - slot.leaveWaitSince));
+        }
+        used = true;
+        const uint64_t index = slot.index;
+        // a. Everything that names the character or its replica, on both sides, before the agent goes.
+        Core::Trace("player: despawn of %llu, character %llu: a. forgotten: %s", U(job.playerId), U(index), Game::ForgetCharacter(job.playerId, index, slot.agent, true).c_str());
+        _forgetAgain.push_back({job.playerId, index, slot.agent});
+        Core::Trace("player: despawn of character %llu: b. %s", U(index), gateTrace.c_str());
+        Leaving leaving;
+        leaving.playerId = job.playerId;
+        leaving.index    = index;
+        leaving.client   = slot.client;
+        leaving.ownLogin = slot.ownLogin;
+        leaving.shared   = slot.shared;
+        leaving.closedAt = now;
+        if (gate == Native::Gate::Ready || gate == Native::Gate::Wait) {
+            // c. The game's own close: the world removes the agent, observers get its destroy event.
+            std::string closeTrace;
+            const bool closed = Native::Close(slot.client, closeTrace);
+            Core::Trace("player: despawn of character %llu: c. %s", U(index), closeTrace.c_str());
+            if (closed) {
+                _leaving.push_back(leaving);
+            }
+            else {
+                Core::Trace("player: despawn of character %llu: its client kept for good (R2): the close did not complete", U(index));
+                _kept.push_back(slot.client);
+            }
+        }
+        else if (gate == Native::Gate::NoAgent) {
+            Core::Trace("player: despawn of character %llu: c. no agent to remove, only its client to free", U(index));
+            _leaving.push_back(leaving);
+        }
+        else {
+            Core::Trace("player: despawn of character %llu: c. NOT closed (cannot be): forgotten, its client kept (R2)", U(index));
+            _kept.push_back(slot.client);
+        }
+        slot.agent  = 0;
+        slot.client = 0;
+        slot.index  = 0;
+        if (!slot.streamed) {
+            _slots.erase(it);
+        }
+        else {
+            // Replaced (died) or streamed in again meanwhile: a new character, never the old index.
+            Queue(JobKind::Spawn, job.playerId, 0, now);
+        }
+        return true;
+    }
+
+    bool PlayerService::RunLook(const Job &job, uint64_t now, bool &used) {
+        const auto it = _slots.find(job.playerId);
+        if (it == _slots.end() || !it->second.agent || !it->second.look.known || it->second.look == it->second.given) {
+            return true;
+        }
+        Slot &slot = it->second;
+        used       = true;
+        const Look previous = slot.given;
+        Look given;
+        Game::ChangeLook(slot.index, job.playerId, slot.agent, !slot.shared, previous, slot.look, given);
+        slot.given   = given;
+        slot.lookAt  = now;
+        slot.checkAt = now + 3000;
+        return true;
+    }
+
+    bool PlayerService::RunFree(uintptr_t worldOwner, const Job &job, uint64_t now, bool &used) {
+        const auto it = std::find_if(_leaving.begin(), _leaving.end(), [&](const Leaving &leaving) {
+            return leaving.index == job.index;
+        });
+        if (it == _leaving.end()) {
+            return true;
+        }
+        used = true;
+        std::string trace;
+        Native::FreeResult result = Native::FreeResult::Kept;
+        if (_freeUnsafe) {
+            trace = "a free crashed earlier: kept (R2)";
+        }
+        else {
+            // f. Off the drain list first (it is erased below, before the next drain).
+            result = Native::Free(worldOwner, it->client, it->ownLogin, trace);
+        }
+        Core::Trace("player: free of character %llu's client %p (%llu ms after its close, %s): %s", U(it->index), P(it->client), U(now - it->closedAt), it->shared ? "shared data" : "own data", trace.c_str());
+        if (result == Native::FreeResult::Kept) {
+            _kept.push_back(it->client);
+        }
+        else if (result == Native::FreeResult::Crashed) {
+            _freeUnsafe = true;
+            Core::Trace("player: the free CRASHED: every later leave keeps its client (R2)");
+        }
+        _leaving.erase(it);
+        return true;
+    }
+
+    void PlayerService::RunJobs(uintptr_t worldOwner, uint64_t now) {
+        // Jobs queued while running go to the next tick (and a deque cannot grow under its iterators).
+        _jobs.insert(_jobs.end(), _staged.begin(), _staged.end());
+        _staged.clear();
+        int heavyLeft = kHeavyJobsPerTick;
+        // Players with an earlier job still waiting: their later jobs wait too (one player's jobs
+        // run in order).
+        std::vector<uint64_t> blocked;
+        const auto keyOf = [](const Job &job) {
+            return job.kind == JobKind::Free ? (job.index | (1ULL << 63)) : job.playerId;
+        };
+        for (auto it = _jobs.begin(); it != _jobs.end();) {
+            const uint64_t key = keyOf(*it);
+            if (std::find(blocked.begin(), blocked.end(), key) != blocked.end()) {
+                ++it;
+                continue;
+            }
+            if (heavyLeft <= 0) {
+                ++_deferredSinceSummary;
+                if (!it->deferredTraced) {
+                    it->deferredTraced = true;
+                    Core::Trace("player: budget: job %s for player %llu (character %llu) deferred to a later tick, %zu queued", KindName(it->kind), U(it->playerId), U(it->index), _jobs.size());
+                }
+                blocked.push_back(key);
+                ++it;
+                continue;
+            }
+            const Job job    = *it;
+            bool used        = false;
+            const auto start = std::chrono::steady_clock::now();
+            bool done        = true;
+            switch (job.kind) {
+            case JobKind::Spawn: done = RunSpawn(worldOwner, job, now, used); break;
+            case JobKind::Despawn: done = RunDespawn(worldOwner, job, now, used); break;
+            case JobKind::Look: done = RunLook(job, now, used); break;
+            case JobKind::Free: done = RunFree(worldOwner, job, now, used); break;
+            }
+            if (used) {
+                --heavyLeft;
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                Core::Trace("player: job %s for player %llu ran in %.2f ms (%llu ms after queued)%s", KindName(job.kind), U(job.playerId), ms, U(now - job.queuedAt), done ? "" : ", kept for a later tick");
+            }
+            if (done) {
+                it = _jobs.erase(it);
+            }
+            else {
+                blocked.push_back(key);
+                ++it;
+            }
+        }
+    }
+
+    void PlayerService::Update(uintptr_t worldOwner) {
+        const uint64_t now = GetTickCount64();
+        Native::Resolve();
+        // Characters made under another game client than ours now belong to a session that is gone.
+        const uintptr_t real = Game::RealGameClient(worldOwner);
+        if (_realClient && real && real != _realClient) {
+            DropNativeContext("our game client changed");
+        }
+        // Before any job: a new character for the same player is made from the next RunJobs on.
+        for (const auto &forgotten : _forgetAgain) {
+            Game::ForgetCharacter(forgotten.playerId, forgotten.index, forgotten.agent, false);
+        }
+        _forgetAgain.clear();
+        TakeInbox(now);
+        // Our fake clients' packets: the world queues each client's view every tick, and only the
+        // real client is flushed (docs/re/fake_client_v2.md 1): drained here, until freed.
+        for (const auto &[playerId, slot] : _slots) {
+            if (slot.client) {
+                Native::Drain(slot.client);
+            }
+        }
+        for (const auto &leaving : _leaving) {
+            Native::Drain(leaving.client);
+        }
+        for (const auto client : _kept) {
+            Native::Drain(client);
+        }
+        if (now - _lastPacketsAt >= 10000) {
+            _lastPacketsAt = now;
+            for (const auto &[playerId, slot] : _slots) {
+                if (slot.client) {
+                    Core::Trace("player: character %llu: %d packets waiting on its client", U(slot.index), Native::PacketsWaiting(slot.client));
+                }
+            }
+        }
+        PlanLooksAndDeaths(now);
+        WatchLeaving(worldOwner, now);
+        RunJobs(worldOwner, now);
+        // 3 s after a look change: what it wears here and on our client's replica (the worn check).
+        std::vector<Game::NativeCharacter> characters;
+        for (auto &[playerId, slot] : _slots) {
+            if (!slot.agent) {
+                continue;
+            }
+            if (slot.checkAt && now >= slot.checkAt) {
+                slot.checkAt = 0;
+                Game::CheckWorn(slot.index, playerId, slot.agent);
+            }
+            characters.push_back({playerId, slot.index, slot.agent});
+        }
+        Game::ProcessNativePlayers(worldOwner, characters);
+        if (now - _lastSummaryAt >= 5000 && (!_jobs.empty() || !_staged.empty() || _deferredSinceSummary || !_leaving.empty())) {
+            _lastSummaryAt = now;
+            Core::Trace("player: %zu characters, %zu leaving, %zu clients kept, %zu jobs queued, %zu budget deferrals in the last 5 s", characters.size(), _leaving.size(), _kept.size(), _jobs.size() + _staged.size(),
+                _deferredSinceSummary);
+            _deferredSinceSummary = 0;
+        }
+    }
+} // namespace AvatarMP::Features::Player

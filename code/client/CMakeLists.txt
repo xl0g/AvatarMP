@@ -1,8 +1,10 @@
+# Features are globbed: adding one never edits this file (project_architecture.md 2.1).
+file(GLOB_RECURSE AVATARMP_CLIENT_FEATURES CONFIGURE_DEPENDS "src/features/*/*.cpp")
+
 set(AVATARMP_CLIENT_FILES
     src/main.cpp
     src/core/application.cpp
     src/core/profile.cpp
-    src/core/client_player.cpp
     ../shared/register_entities.cpp
     src/core/dump.cpp
     src/core/trace.cpp
@@ -24,6 +26,7 @@ set(AVATARMP_CLIENT_FILES
     src/game/human_camera.cpp
     src/game/server_world.cpp
     src/game/state_probe.cpp
+    ${AVATARMP_CLIENT_FEATURES}
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
 )
 

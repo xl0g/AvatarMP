@@ -16,17 +16,61 @@ namespace AvatarMP::Game {
     // own. Its replica on this client is placed on the player's pose and animated with the
     // player's animation variables.
 
+    // Our characters' entity GUIDs: this tag, then the character's index. An index is never reused
+    // (docs/re/guest_disconnect.md 2.1): a departed character's GUID may still be known somewhere.
+    constexpr uint64_t kCharacterGuidTag = 0x415641544152504DULL;
+
     // Client side: hooks the per-agent animation update (placing and animating the replicas, and
     // reading the local player's variables).
     bool InitNativePlayers();
 
-    // On the game's server thread, from the WorldOwner::Tick hook: makes, moves and parks the
-    // player agents.
-    void ProcessNativePlayers(uintptr_t worldOwner);
+    // --- Remote players' native characters. When one is made and when it goes is decided by the
+    // PlayerService (features/player); these are the native steps and the per-tick drive of the
+    // characters it has. Game's server thread only, unless said otherwise. ---
 
-    // The remote players to show, every frame. Characters are kept and reused: a player who leaves
-    // has theirs parked out of sight for the next one.
-    void SetNativePlayers(const RemotePlayerPose *poses, size_t count);
+    enum class MakeResult : uint8_t {
+        Made,
+        NotReady, // our own game client is not in game yet: nothing was made, try again later
+        Broken,   // the game may hold a half-made character: no more tries
+    };
+    struct MadeCharacter {
+        uintptr_t agent      = 0;
+        uintptr_t client     = 0; // its fake RServer_Client
+        uintptr_t world      = 0;
+        uintptr_t realClient = 0; // our own game client when it was made (the native context)
+        uintptr_t ownLogin   = 0; // the login data its constructor made for it
+        bool shared          = true; // fell back to sharing the real player's character data
+    };
+    // A neutral character (docs/re/neutral_character.md), dressed in look before it enters the world.
+    MakeResult MakeCharacter(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, MadeCharacter &out);
+    // Our own game client (mgr+0x10) now, or 0.
+    uintptr_t RealGameClient(uintptr_t worldOwner);
+    // Which player a character's replica shows (its GUID's index), for the client side.
+    void SetCharacterPlayer(uint64_t index, uint64_t playerId);
+    // Every pointer kept for a character and its replica, here and in the other remote-player
+    // modules (pvp, mounts, appearance, guest requests, movement, weapons), forgotten before its
+    // native leave (docs/re/guest_disconnect.md 2.1). Its mount is put away (native: false when the
+    // game session it belonged to is gone: only our records are dropped). Returns a short report.
+    std::string ForgetCharacter(uint64_t playerId, uint64_t index, uintptr_t agent, bool native);
+    // A live character's look changed the co-op way: returns the report; given is what it wears now
+    // (a gender change goes alone first, the items on the next change).
+    std::string ChangeLook(uint64_t index, uint64_t playerId, uintptr_t agent, bool ownData, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &wanted, Shared::Entities::PlayerLook &given);
+    // What a character wears on our server and on our client's replica, slot by slot, traced.
+    void CheckWorn(uint64_t index, uint64_t playerId, uintptr_t agent);
+
+    // Every server tick: our own character (actions, loadout, look, PvP) and the characters the
+    // PlayerService has, moved to their player's pose; their mounts.
+    struct NativeCharacter {
+        uint64_t playerId;
+        uint64_t index;
+        uintptr_t agent;
+    };
+    void ProcessNativePlayers(uintptr_t worldOwner, const std::vector<NativeCharacter> &characters);
+
+    // Any thread: the remote players' shown poses, every frame (movement only: which players have a
+    // character is the PlayerService's, from replication).
+    void SetNativePoses(const RemotePlayerPose *poses, size_t count);
+    bool PoseOfPlayer(uint64_t playerId, RemotePlayerPose &pose);
 
     // The local player's animation variables, encoded for AnimationState: those changed since the
     // last call, or all of them. Empty when there is nothing to send.
@@ -54,7 +98,6 @@ namespace AvatarMP::Game {
     void SetNativeHealths(std::vector<std::pair<uint64_t, float>> healths);
     void SetNativeMounts(std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts);
     void SetNativeWeapons(std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons);
-    void SetNativeLooks(std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks);
 
     // A remote player's animation variables, applied to their character a little later, in step
     // with their pose (which is shown delayed too).

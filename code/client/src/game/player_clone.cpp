@@ -58,10 +58,7 @@ namespace AvatarMP::Game {
         constexpr size_t kCreateInfoSize        = 0x600;
         // Our agents' GUIDs: this tag, then the character's index. The client tells its replicas
         // apart by them.
-        constexpr uint64_t kGuidTag  = 0x415641544152504DULL;
-        constexpr size_t kMaxClones  = 64; // including those retired after dying
-        constexpr float kParking[3]  = {0.0f, -2000.0f, 0.0f};
-        constexpr float kAwayHeight  = 200.0f; // above, so it never lands, while re-dressed
+        constexpr uint64_t kGuidTag = kCharacterGuidTag;
 
         using OperatorNew_t        = void *(__fastcall *)(size_t);
         using ClientCtor_t         = void *(__fastcall *)(void *, const void *);
@@ -146,32 +143,6 @@ namespace AvatarMP::Game {
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
-            }
-        }
-
-        // Where a character waits while re-dressed: past this client's relevance radius
-        // (*(int*)(own agent+0x8A8), docs/re/remote_gear_v2.md 1.1), sideways and up. 600 m
-        // straight up was still in view (2026-11-19).
-        std::atomic<float> gAwayDistance {1500.0f};
-
-        void AwayFrom(const float *position, float *out) {
-            out[0] = position[0] + gAwayDistance.load();
-            out[1] = position[1] + kAwayHeight;
-            out[2] = position[2];
-        }
-
-        void ReadViewRadius(uintptr_t worldOwner) {
-            static bool traced = false;
-            uintptr_t manager = 0, real = 0, own = 0;
-            int radius = 0;
-            if (ReadPointer(worldOwner + kOwnerClientManager, &manager) && manager && ReadPointer(manager + kManagerClient, &real) && real && ReadPointer(real + 0xA0, &own) && own && ReadInt(own + 0x8A8, &radius)) {
-                if (radius > 0 && radius < 20000) {
-                    gAwayDistance = static_cast<float>(radius) * 1.5f + 100.0f;
-                }
-                if (!traced) {
-                    traced = true;
-                    Core::Trace("native: relevance radius %d: re-dressed characters wait %.0f m away", radius, gAwayDistance.load());
-                }
             }
         }
 
@@ -363,7 +334,7 @@ namespace AvatarMP::Game {
         // Its own character data: the fresh one its constructor made, given a deep copy of the real
         // player's current character (same gpid), so nothing the game does to the character reaches
         // the real player's data. *shared tells whether it fell back to sharing the real one.
-        bool LinkToReal(uintptr_t client, uintptr_t real, bool *shared, uint64_t index, bool isMale) {
+        bool LinkToReal(uintptr_t client, uintptr_t real, bool *shared, uint64_t index, bool isMale, uintptr_t *ownLoginOut) {
             __try {
                 const uintptr_t connection     = *reinterpret_cast<const uintptr_t *>(client + kClientConnection);
                 const uintptr_t realConnection = *reinterpret_cast<const uintptr_t *>(real + kClientConnection);
@@ -374,6 +345,9 @@ namespace AvatarMP::Game {
                 const uintptr_t ownLogin  = *reinterpret_cast<const uintptr_t *>(connection + kConnectionLogin);
                 const uintptr_t realChar  = realLogin ? *reinterpret_cast<const uintptr_t *>(realLogin + 0x3E0) : 0;
                 *shared                   = true;
+                // Its own login data, kept: a shared clone's pc+0x210 is overwritten below, and the
+                // native leave must never free the real player's (docs/re/guest_disconnect.md 2).
+                *ownLoginOut = ownLogin;
                 // Its own character data (docs/re/clone_character.md section 6): the game's own
                 // "one character to a fresh account" copy of the real player's character into the
                 // fresh data its constructor made, with every item instance id re-keyed so none is
@@ -487,8 +461,6 @@ namespace AvatarMP::Game {
         }
 
         uint8_t gCreateInfo[kCreateInfoSize];
-        // Characters with character data of their own (server thread): items can be made for them.
-        std::vector<uintptr_t> gOwnData;
 
         // Its inventory's notifications (0x140C06100): off, so it never mirrors into character data.
         using SetNotifications_t             = void(__fastcall *)(uintptr_t, uint8_t);
@@ -528,7 +500,7 @@ namespace AvatarMP::Game {
 
         // Makes one player agent; 0 if it failed. Sets broken when the game may be left with a
         // half-made one (no more tries then).
-        uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, bool *broken, uintptr_t *clientOut, uintptr_t *worldOut) {
+        uintptr_t MakeAgent(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, bool *broken, MadeCharacter &out) {
             uintptr_t rogueServer = 0, manager = 0, managerVtable = 0, real = 0;
             int realState = -1;
             ReadPointer(worldOwner + kOwnerRogueServer, &rogueServer);
@@ -573,8 +545,9 @@ namespace AvatarMP::Game {
             // Its persistence runs as the game's own does: stopping it kept the loading screen up
             // forever (2026-11-16). Its stores are skipped like every other during a session
             // (session_guard.cpp); its load only touches the session's memory.
-            bool shared = true;
-            if (!built || !client || !LinkToReal(client, real, &shared, index, look && look->known ? look->isMale != 0 : true) || !RegisterConnection(rogueServer, client)) {
+            bool shared        = true;
+            uintptr_t ownLogin = 0;
+            if (!built || !client || !LinkToReal(client, real, &shared, index, look && look->known ? look->isMale != 0 : true, &ownLogin) || !RegisterConnection(rogueServer, client)) {
                 Core::Trace("native: client %p: building or linking it FAILED", reinterpret_cast<void *>(client));
                 *broken = true;
                 return 0;
@@ -613,11 +586,12 @@ namespace AvatarMP::Game {
                 return 0;
             }
             Teleport(agent, position, heading);
-            if (!shared) {
-                gOwnData.push_back(agent);
-            }
-            *clientOut = client;
-            *worldOut  = world;
+            out.agent      = agent;
+            out.client     = client;
+            out.world      = world;
+            out.realClient = real;
+            out.ownLogin   = ownLogin;
+            out.shared     = shared;
             Core::Trace("native: character %llu made: client %p, agent %p, world %p, character data %s", static_cast<unsigned long long>(index), reinterpret_cast<void *>(client), reinterpret_cast<void *>(agent),
                 reinterpret_cast<void *>(world), shared ? "SHARED with the real player" : "its own copy");
             return agent;
@@ -654,27 +628,6 @@ namespace AvatarMP::Game {
             }
         }
 
-        // Returns the controller's state (-1 unreadable).
-        int PokeRespawn(uintptr_t agent) {
-            __try {
-                const uintptr_t tp = *reinterpret_cast<const uintptr_t *>(agent + 0x6A8);
-                if (!tp) {
-                    return -1;
-                }
-                const int state = *reinterpret_cast<const int *>(tp + 0xC8);
-                if (state == 5) {
-                    *reinterpret_cast<uint8_t *>(tp + 0xD4) = 1;
-                }
-                if (state == 6 && *reinterpret_cast<const int *>(tp + 0xD0) == 6) {
-                    *reinterpret_cast<int *>(tp + 0xD0) = 0;
-                }
-                return state;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return -1;
-            }
-        }
-
         // --- Actions on our own character from the server (/tp, /heal, /revive) ---
         struct LocalAction {
             int kind;
@@ -693,7 +646,6 @@ namespace AvatarMP::Game {
         bool gMyLookNew = false;
         Look_t gMyLookWorn;  // the last one given to it
         Look_t gLocalBody;   // what our character has now, for the editor
-        std::unordered_map<uint64_t, Look_t> gRemoteLooks;
         Shared::Entities::PlayerWeapon gLocalWeapon;
         std::vector<std::pair<std::string, int>> gToGive; // item GUIDs (16 bytes) and counts
         std::unordered_map<uint64_t, Shared::Entities::PlayerMount> gRemoteMounts;
@@ -703,43 +655,20 @@ namespace AvatarMP::Game {
         std::unordered_map<uint64_t, Shared::Entities::PlayerWeapon> gRemoteWeapons;
         ULONGLONG gLocalBodyReadAt = 0;
 
-        // The characters, on the server thread only.
-        struct Clone {
-            uint64_t index    = 0; // in the GUID, from 1
-            uintptr_t agent   = 0;
-            uint64_t playerId = 0; // 0: parked
-            ULONGLONG placedAt = 0;
-            ULONGLONG shownAt  = 0; // when it was given to its player
-            Look_t look;          // as last given
-            ULONGLONG lookAt = 0;
-            Look_t pending;           // the player's look as last seen, applied once it holds
-            ULONGLONG pendingSince = 0;
-            uintptr_t hiddenReplica = 0; // parked: its replica, hidden where it stands
-            // Re-dressed out of sight: sent away until observers' replicas are gone, dressed, brought
-            // back (a new snapshot of what it wears; docs/re/remote_gear_v2.md 3.2).
-            ULONGLONG awaySince = 0;
-            Look_t awayLook;
-            uintptr_t client = 0; // its fake game client
-            uintptr_t world  = 0; // the world it was added to
-            ULONGLONG checkAt = 0; // compare what it wears here and on our client's replica then
-            bool spent       = false; // died: parked for good (its body is gone on the client)
-            bool playerDied  = false; // its player was reported dead since it died
-            ULONGLONG diedAt = 0;
-            ULONGLONG respawnAt = 0; // the game's respawn running since (docs/re/respawn.md)
-        };
-        std::vector<Clone> gClones;
+        // Per remote player, on the server thread: when its character was last put on its pose.
+        std::unordered_map<uint64_t, ULONGLONG> gPlacedAt;
         // Our own game client is in the world (state 11), seen on the server thread.
         std::atomic_bool gLocalInWorld {false};
         // The server's starting loadout (GameRules), under gLookMutex.
         std::vector<std::string> gServerLoadout;
         std::atomic_bool gServerLoadoutKnown {false};
-        bool gBroken = false;
-        ULONGLONG gLastAttempt = 0;
 
-        // Shared between threads: the poses to show and which character shows whom.
+        // Shared between threads: the poses to show and which character shows whom (set by the
+        // PlayerService: SetCharacterPlayer, ForgetCharacter).
         std::mutex gMutex;
         std::vector<RemotePlayerPose> gPoses;
         std::unordered_map<uint64_t, uint64_t> gPlayerOfIndex; // character index -> player id
+        std::unordered_map<uint64_t, ULONGLONG> gOrphanSeen;   // under gMutex: T5 traces
         std::atomic_bool gAnyPose {false};
 
         // ---------------------------------------------------------------------------------------
@@ -974,7 +903,21 @@ namespace AvatarMP::Game {
             }
             std::lock_guard lock(gMutex);
             const auto it = gPlayerOfIndex.find(guid[1]);
-            return it == gPlayerOfIndex.end() ? 0 : it->second;
+            if (it == gPlayerOfIndex.end()) {
+                // T5 (docs/re/guest_disconnect.md 4): a replica of a character that left (or not yet
+                // given to its player), still drawn. Traced at most once a second per character.
+                const ULONGLONG now = GetTickCount64();
+                if (gOrphanSeen.size() > 256) {
+                    gOrphanSeen.clear();
+                }
+                auto &last = gOrphanSeen[guid[1]];
+                if (now - last >= 1000) {
+                    last = now;
+                    Core::Trace("native: replica %p of character %llu drawn with no player (left, or not given yet)", reinterpret_cast<void *>(agent), static_cast<unsigned long long>(guid[1]));
+                }
+                return 0;
+            }
+            return it->second;
         }
 
         bool PoseOf(uint64_t playerId, RemotePlayerPose &pose) {
@@ -989,11 +932,14 @@ namespace AvatarMP::Game {
         }
 
         // Each step done to a replica, traced the first time: the last line before a crash names it.
+        std::mutex gFirstStepMutex;
+        std::unordered_map<uintptr_t, uint32_t> gFirstSteps; // replica -> steps traced
+        // Replica -> when it was first drawn, under gLookMutex.
+        std::unordered_map<uintptr_t, ULONGLONG> gReplicaFirstSeen;
+
         void FirstStep(uintptr_t agent, int step, const char *name) {
-            static std::mutex mutex;
-            static std::unordered_map<uintptr_t, uint32_t> done;
-            std::lock_guard lock(mutex);
-            auto &bits = done[agent];
+            std::lock_guard lock(gFirstStepMutex);
+            auto &bits = gFirstSteps[agent];
             if (!(bits & (1u << step))) {
                 bits |= 1u << step;
                 Core::Trace("native: replica %p: first %s", reinterpret_cast<void *>(agent), name);
@@ -1025,8 +971,7 @@ namespace AvatarMP::Game {
             // character made for a respawn crashed 70 ms after it was given them (2026-11-18).
             {
                 std::lock_guard lock(gLookMutex);
-                static std::unordered_map<uintptr_t, ULONGLONG> firstSeen;
-                auto &at = firstSeen[agent];
+                auto &at = gReplicaFirstSeen[agent];
                 if (!at) {
                     at = GetTickCount64();
                 }
@@ -1143,210 +1088,146 @@ namespace AvatarMP::Game {
         return status == MH_OK;
     }
 
-    void SetNativePlayers(const RemotePlayerPose *poses, size_t count) {
+    void SetNativePoses(const RemotePlayerPose *poses, size_t count) {
         std::lock_guard lock(gMutex);
         gPoses.assign(poses, poses + count);
         gAnyPose = count > 0;
     }
 
-    namespace {
-        using Drain_t = bool(__fastcall *)(uintptr_t, void **);
-        Drain_t gDrain        = nullptr;
-        bool gDrainResolved   = false;
-
-        bool DrainOne(uintptr_t client) {
-            __try {
-                if (*reinterpret_cast<const uint8_t *>(client + 0x610)) {
-                    return false; // closing: the game would not drain it either
-                }
-                void *head = nullptr;
-                gDrain(client, &head);
-                if (head && _InterlockedDecrement(reinterpret_cast<volatile long *>(static_cast<char *>(head) + 8)) == 0) {
-                    (*reinterpret_cast<void(__fastcall **)(void *, int)>(*reinterpret_cast<void **>(head)))(head, 1);
-                }
-                return true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
+    MakeResult MakeCharacter(uintptr_t worldOwner, uint64_t index, const float *position, float heading, const Shared::Entities::PlayerLook *look, MadeCharacter &out) {
+        if (!Resolve()) {
+            return MakeResult::Broken;
         }
-
-        void DrainFakeClients() {
-            if (!gDrainResolved) {
-                gDrainResolved   = true;
-                const auto found = FindPattern("41 55 41 57 B8 D8 45 00");
-                gDrain           = found == gBase + 0x9D2250 ? reinterpret_cast<Drain_t>(found) : nullptr;
-                Core::Trace("native: fake client drain %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0x9D2250));
-            }
-            if (!gDrain) {
-                return;
-            }
-            for (const auto &clone : gClones) {
-                if (clone.client && !DrainOne(clone.client)) {
-                    static int traces = 0;
-                    if (traces++ < 4) {
-                        Core::Trace("native: character %llu: its client not drained (closing or CRASHED, caught)", static_cast<unsigned long long>(clone.index));
-                    }
-                }
-            }
+        bool broken            = false;
+        const uintptr_t agent  = MakeAgent(worldOwner, index, position, heading, look, &broken, out);
+        if (agent) {
+            return MakeResult::Made;
         }
+        return broken ? MakeResult::Broken : MakeResult::NotReady;
+    }
 
-        // Our client's sets of agents it has a replica of (docs/re/fake_client_v2.md R2).
-        using QueueLeft_t  = void(__fastcall *)(uintptr_t, void *);
-        using KnownSet_t   = uintptr_t(__fastcall *)(uintptr_t, const uint32_t *);
-        using SetRemove_t  = bool(__fastcall *)(uintptr_t, const void *);
-        QueueLeft_t gQueueLeft = nullptr;
-        KnownSet_t gKnownSet   = nullptr;
-        SetRemove_t gSetRemove = nullptr;
-        bool gSetsResolved     = false;
+    void SetCharacterPlayer(uint64_t index, uint64_t playerId) {
+        std::lock_guard lock(gMutex);
+        gPlayerOfIndex[index] = playerId;
+    }
 
-        uintptr_t CallTarget(uintptr_t site) {
-            if (*reinterpret_cast<const uint8_t *>(site) != 0xE8) {
-                return 0;
-            }
-            return site + 5 + *reinterpret_cast<const int32_t *>(site + 1);
+    bool PoseOfPlayer(uint64_t playerId, RemotePlayerPose &pose) {
+        return PoseOf(playerId, pose);
+    }
+
+    uintptr_t RealGameClient(uintptr_t worldOwner) {
+        uintptr_t manager = 0, real = 0;
+        ReadPointer(worldOwner + kOwnerClientManager, &manager);
+        if (manager) {
+            ReadPointer(manager + kManagerClient, &real);
         }
+        return real;
+    }
 
-        bool ResolveSets() {
-            if (!gSetsResolved) {
-                gSetsResolved     = true;
-                const auto queue  = FindPattern("40 53 48 83 EC 40 48 89 6C 24 58 48 8D 99 00");
-                gQueueLeft        = queue == gBase + 0x968630 ? reinterpret_cast<QueueLeft_t>(queue) : nullptr;
-                const auto known  = CallTarget(gBase + 0x9295A0);
-                gKnownSet         = known == gBase + 0x8CC8D0 ? reinterpret_cast<KnownSet_t>(known) : nullptr;
-                const auto remove = CallTarget(gBase + 0x9A7046);
-                gSetRemove        = remove == gBase + 0x4AD8E0 ? reinterpret_cast<SetRemove_t>(remove) : nullptr;
-                Core::Trace("native: client sets: left %s, known %s, remove %s", gQueueLeft ? "ok" : "NO", gKnownSet ? "ok" : "NO", gSetRemove ? "ok" : "NO");
-            }
-            return gQueueLeft && gKnownSet && gSetRemove;
-        }
-
-        bool AgentGuid(uintptr_t agent, uint64_t *guid) {
-            __try {
-                const uintptr_t id = *reinterpret_cast<const uintptr_t *>(agent + 0x28);
-                guid[0]            = *reinterpret_cast<const uint64_t *>(id + 0x18);
-                guid[1]            = *reinterpret_cast<const uint64_t *>(id + 0x20);
-                return true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-        }
-
-        uintptr_t RealClient(uintptr_t worldOwner) {
-            uintptr_t manager = 0, real = 0;
-            ReadPointer(worldOwner + kOwnerClientManager, &manager);
-            if (manager) {
-                ReadPointer(manager + kManagerClient, &real);
-            }
-            return real;
-        }
-
-        bool QueueLeft(uintptr_t worldOwner, uintptr_t agent) {
-            const uintptr_t real = RealClient(worldOwner);
-            uint64_t guid[2] {};
-            if (!ResolveSets() || !real || !AgentGuid(agent, guid)) {
-                return false;
-            }
-            __try {
-                struct {
-                    void *data;
-                    uint32_t count, capacity;
-                } list {guid, 1, 1};
-                gQueueLeft(real, &list);
-                return true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-        }
-
-        bool ForgetKnown(uintptr_t worldOwner, uintptr_t world, uintptr_t agent) {
-            const uintptr_t real = RealClient(worldOwner);
-            uint64_t guid[2] {};
-            if (!ResolveSets() || !real || !world || !AgentGuid(agent, guid)) {
-                return false;
-            }
-            __try {
-                const uintptr_t own = *reinterpret_cast<const uintptr_t *>(real + 0xA0);
-                if (!own) {
-                    return false;
-                }
-                // The known set of the client's current phase (it would add one for an unknown phase).
-                const int phase = *reinterpret_cast<const int *>(own + 0xF0);
-                const uint32_t *phasePtr = reinterpret_cast<const uint32_t *>(world + 0xD8);
-                if (*reinterpret_cast<const int *>(phasePtr) != phase) {
-                    const uintptr_t inner = *reinterpret_cast<const uintptr_t *>(world);
-                    phasePtr              = inner ? reinterpret_cast<const uint32_t *>(inner + 0xD8) : nullptr;
-                    if (!phasePtr || *reinterpret_cast<const int *>(phasePtr) != phase) {
-                        return false;
-                    }
-                }
-                const uintptr_t set = gKnownSet(own + 0x868, phasePtr);
-                return set && gSetRemove(set, guid);
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-        }
-
-        // Player agents are in the "everywhere" cell of every client's view (agent+0xAB8, set for kind
-        // 2 at construction; docs/re/fake_client_v2.md 2): cleared, the agent is seen by distance as
-        // NPCs are.
-        void SetSeenEverywhere(uintptr_t agent, bool everywhere) {
-            __try {
-                *reinterpret_cast<uint8_t *>(agent + 0xAB8) = everywhere ? 1 : 0;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-            }
-        }
-
-        // True when two looks differ in outfit pieces only (same body, same other items).
-        bool OnlyOutfitChanged(const Look_t &before, const Look_t &after) {
-            if (!before.known || before.isMale != after.isMale || std::memcmp(before.facial, after.facial, sizeof(before.facial)) != 0) {
-                return false;
-            }
-            const auto catalog = GetCatalog();
-            // (Gear pieces count as clothes: changed with the equip request.)
-            auto others = [&](const Look_t &look) {
-                std::vector<std::string> list;
-                for (uint8_t i = 0; i < look.itemCount && i < Look_t::kMaxItems; ++i) {
-                    bool outfit = false;
-                    for (const auto &item : catalog) {
-                        if (std::memcmp(item.guid, look.items[i], 16) == 0) {
-                            outfit = item.overrideKey >= 0 || item.gearBase;
-                            break;
-                        }
-                    }
-                    if (!outfit) {
-                        list.emplace_back(reinterpret_cast<const char *>(look.items[i]), 16);
-                    }
-                }
-                std::sort(list.begin(), list.end());
-                return list;
-            };
-            return others(before) == others(after);
-        }
-    } // namespace
-
-    void ProcessNativePlayers(uintptr_t worldOwner) {
-        // Packets for our characters' own (fake) clients: the world tick queues each client's view
-        // there every tick, and only the real client is flushed (docs/re/fake_client_v2.md 1): ours
-        // are drained here, the game's own way, and released. Traced every 10 s.
-        DrainFakeClients();
+    std::string ForgetCharacter(uint64_t playerId, uint64_t index, uintptr_t agent, bool native) {
+        // Client side first: from here on no frame recognises its replica (PlayerOfReplica), so
+        // nothing is placed, armed or animated on it until the game destroys it.
         {
-            static ULONGLONG lastPackets = 0;
-            const ULONGLONG tick         = GetTickCount64();
-            if (tick - lastPackets >= 10000 && !gClones.empty()) {
-                lastPackets = tick;
-                for (const auto &clone : gClones) {
-                    int count = -1;
-                    if (clone.client && ReadInt(clone.client + 0x670, &count)) {
-                        Core::Trace("native: character %llu: %d packets waiting on its client", static_cast<unsigned long long>(clone.index), count);
-                    }
-                }
+            std::lock_guard lock(gMutex);
+            gPlayerOfIndex.erase(index);
+        }
+        uintptr_t replica = 0;
+        {
+            std::lock_guard lock(gLookMutex);
+            if (const auto found = gReplicaOfPlayer.find(playerId); found != gReplicaOfPlayer.end()) {
+                replica = found->second;
+                gReplicaOfPlayer.erase(found);
+            }
+            gReplicaSeenAt.erase(playerId);
+            if (replica) {
+                gReplicaFirstSeen.erase(replica);
             }
         }
+        if (replica) {
+            std::lock_guard lock(gFirstStepMutex);
+            gFirstSteps.erase(replica);
+        }
+        {
+            std::lock_guard lock(gRemoteMutex);
+            gRemote.erase(playerId);
+        }
+        gPlacedAt.erase(playerId);
+        // The other remote-player modules (docs/re/guest_disconnect.md 2.1).
+        ForgetReplicaOf(playerId);
+        ForgetWeaponsOf(playerId);
+        ForgetRemoteMovement(playerId);
+        ForgetPvpCharacter(playerId, agent, replica);
+        const std::string mount = ReleaseMountOf(playerId, agent, native);
+        ForgetDressed(agent);
+        ForgetRequests(agent);
+        char report[160];
+        std::snprintf(report, sizeof(report), "replica %p forgotten, %s", reinterpret_cast<void *>(replica), mount.c_str());
+        return report;
+    }
+
+    std::string ChangeLook(uint64_t index, uint64_t playerId, uintptr_t agent, bool ownData, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &wanted, Shared::Entities::PlayerLook &given) {
+        given = wanted;
+        // A new gender first, with the face, alone: given in the same tick as every item, the game
+        // crashed in its allocator (2026-11-20, both PCs). The rest on a later job.
+        const bool genderFirst = ownData && previous.known && previous.isMale != wanted.isMale;
+        std::string report;
+        if (genderFirst) {
+            Look_t partial = previous;
+            partial.isMale = wanted.isMale;
+            std::memcpy(partial.facial, wanted.facial, sizeof(partial.facial));
+            report = RequestGender(agent, wanted.isMale != 0);
+            if (report == "gender requested") {
+                report += ", " + RequestFeatures(agent, previous, partial) + " (items next)";
+                given = partial;
+            }
+            else {
+                report.clear();
+            }
+        }
+        else {
+            // The game's own requests when usable (and the character has its own data).
+            report = ownData ? RequestOutfit(agent, wanted) : std::string();
+        }
+        if (!report.empty() && !genderFirst) {
+            report += ", " + RequestGear(agent, previous, wanted);
+            report += ", " + RequestFeatures(agent, previous, wanted);
+        }
+        if (report.empty()) {
+            report = "written: " + ApplyLook(agent, wanted, !ownData, true, false);
+        }
+        Core::Trace("native: character %llu: player %llu's outfit changed, given live: %s", static_cast<unsigned long long>(index), static_cast<unsigned long long>(playerId), report.c_str());
+        return report;
+    }
+
+    void CheckWorn(uint64_t index, uint64_t playerId, uintptr_t agent) {
+        // What it wears on our server and what our client's replica of it wears, slot by slot, in the
+        // trace (where a change got lost, without guessing).
+        uintptr_t replica = 0;
+        {
+            std::lock_guard lock(gLookMutex);
+            if (const auto found = gReplicaOfPlayer.find(playerId); found != gReplicaOfPlayer.end()) {
+                replica = found->second;
+            }
+        }
+        uint64_t server[32][2] {}, shown[32][2] {};
+        const bool serverOk = ReadWorn(agent, server), shownOk = replica && ReadWorn(replica, shown);
+        std::string diff;
+        int same = 0;
+        for (int slot = 0; slot < 32; ++slot) {
+            if (server[slot][0] == shown[slot][0] && server[slot][1] == shown[slot][1]) {
+                same += server[slot][0] || server[slot][1] ? 1 : 0;
+                continue;
+            }
+            char one[96];
+            std::snprintf(one, sizeof(one), " [%02X server %016llX%016llX, shown %016llX%016llX]", slot, static_cast<unsigned long long>(server[slot][0]), static_cast<unsigned long long>(server[slot][1]),
+                static_cast<unsigned long long>(shown[slot][0]), static_cast<unsigned long long>(shown[slot][1]));
+            diff += one;
+        }
+        Core::Trace("native: character %llu worn check: server %s, replica %s, %d slots alike%s", static_cast<unsigned long long>(index), serverOk ? "read" : "UNREADABLE", shownOk ? "read" : "UNREADABLE", same,
+            diff.empty() ? ", none different" : diff.c_str());
+    }
+
+    void ProcessNativePlayers(uintptr_t worldOwner, const std::vector<NativeCharacter> &characters) {
         // Our own character: the catalog once the world is up, its body for the editor every 2
         // seconds, and the look chosen in the editor.
         {
@@ -1365,17 +1246,15 @@ namespace AvatarMP::Game {
             if (agent && state == 11) {
                 SetShooter(agent);
                 {
-                    std::vector<PvpCharacter> characters;
+                    std::vector<PvpCharacter> pvp;
                     {
                         std::lock_guard lock(gLookMutex);
-                        for (const auto &clone : gClones) {
-                            if (clone.playerId) {
-                                const auto health = gRemoteHealth.find(clone.playerId);
-                                characters.push_back({clone.playerId, clone.agent, health != gRemoteHealth.end() ? health->second : -1.0f});
-                            }
+                        for (const auto &character : characters) {
+                            const auto health = gRemoteHealth.find(character.playerId);
+                            pvp.push_back({character.playerId, character.agent, health != gRemoteHealth.end() ? health->second : -1.0f});
                         }
                     }
-                    ProcessPvp(agent, characters);
+                    ProcessPvp(agent, pvp);
                 }
                 SummonPending(agent);
                 {
@@ -1527,340 +1406,40 @@ namespace AvatarMP::Game {
                 }
             }
         }
-        if (gClones.empty() && !gAnyPose.load(std::memory_order_relaxed)) {
-            return;
-        }
-        std::vector<RemotePlayerPose> poses;
-        {
-            std::lock_guard lock(gMutex);
-            poses = gPoses;
-        }
         const ULONGLONG now = GetTickCount64();
-
-        // Characters that died, once their player lives again: parked for good, and the player
-        // gets a new one (a dead character's body does not come back on the client).
-        for (auto &clone : gClones) {
-            if (!clone.playerId || clone.spent || !HasDied(clone.agent)) {
+        // The characters the PlayerService has: moved to their player's pose, every tick.
+        for (const auto &character : characters) {
+            RemotePlayerPose pose;
+            if (!PoseOf(character.playerId, pose)) {
                 continue;
             }
-            float health = -1.0f;
-            {
-                std::lock_guard lock(gLookMutex);
-                if (const auto found = gRemoteHealth.find(clone.playerId); found != gRemoteHealth.end()) {
-                    health = found->second;
-                }
-            }
-            if (!clone.diedAt) {
-                clone.diedAt = now;
-            }
-            if (health <= 0.0f && health > -0.5f) {
-                clone.playerDied = true;
-            }
-            // Its player died and lives again, or it died here alone and its player is still alive
-            // 8 s on: its body has had time to fall. Brought back by the game's own respawn, where
-            // its player is (a new character per respawn corrupted the game's memory by the second).
-            if (health > 0.0f && (clone.playerDied || now - clone.diedAt > 8000) && !clone.respawnAt) {
-                RemotePlayerPose pose {};
-                for (const auto &candidate : poses) {
-                    if (candidate.playerId == clone.playerId) {
-                        pose = candidate;
-                    }
-                }
-                const bool started = StartRespawn(clone.agent, pose.position, pose.heading);
-                Core::Trace("native: player %llu lives again: character %llu respawned by the game: %s", static_cast<unsigned long long>(clone.playerId), static_cast<unsigned long long>(clone.index), started ? "started" : "FAILED");
-                if (started) {
-                    clone.respawnAt = now;
-                }
-                else {
-                    // Without it: retired, and a new one made (the old way).
-                    clone.spent    = true;
-                    clone.playerId = 0;
-                    std::lock_guard lock(gMutex);
-                    gPlayerOfIndex.erase(clone.index);
-                }
-            }
-        }
-        // Respawns running: the acknowledgements our characters cannot send, until it is done.
-        for (auto &clone : gClones) {
-            if (!clone.respawnAt) {
-                continue;
-            }
-            const int state = PokeRespawn(clone.agent);
-            float health    = 0.0f;
-            const bool done = (state == 0 || state == -1) && now - clone.respawnAt > 300;
-            if (done || now - clone.respawnAt > 8000) {
-                Core::Trace("native: character %llu respawn %s (state %d)", static_cast<unsigned long long>(clone.index), done ? "done" : "TIMED OUT", state);
-                (void)health;
-                clone.respawnAt  = 0;
-                clone.diedAt     = 0;
-                clone.playerDied = false;
-                ForgetDeath(clone.agent);
-            }
-        }
-        // Characters whose player left are parked, for the next one.
-        for (auto &clone : gClones) {
-            if (clone.playerId && std::none_of(poses.begin(), poses.end(), [&](const RemotePlayerPose &pose) {
-                    return pose.playerId == clone.playerId;
-                })) {
-                // Left where it stands, its replica hidden: sent 2 km down (out of the world, and of
-                // this client's streaming), the game crashed half a second later in its allocator
-                // (afop.exe+3311F68, 2026-11-19, both PCs).
-                uintptr_t replica = 0;
-                {
-                    std::lock_guard lock(gLookMutex);
-                    if (const auto found = gReplicaOfPlayer.find(clone.playerId); found != gReplicaOfPlayer.end()) {
-                        replica = found->second;
-                        gReplicaOfPlayer.erase(found);
-                    }
-                }
-                const bool hidden = SetReplicaHidden(replica, true);
-                if (hidden) {
-                    clone.hiddenReplica = replica;
-                }
-                else {
-                    Teleport(clone.agent, kParking, 0.0f); // the old way, when it cannot be hidden
-                }
-                ForgetRemoteMovement(clone.playerId);
-                Core::Trace("native: player %llu gone, character %llu parked (%s)", static_cast<unsigned long long>(clone.playerId), static_cast<unsigned long long>(clone.index), hidden ? "hidden in place" : "sent away");
-                clone.playerId = 0;
-                std::lock_guard lock(gMutex);
-                gPlayerOfIndex.erase(clone.index);
-            }
-        }
-
-        bool lookStageThisTick = false; // one character's look per tick
-        for (const auto &pose : poses) {
-            auto it = std::find_if(gClones.begin(), gClones.end(), [&](const Clone &clone) {
-                return clone.playerId == pose.playerId;
-            });
-            if (it == gClones.end()) {
-                // A parked character keeps the items its replicas were given (they cannot change
-                // once shown): never reused for another player, a new one is dressed for them.
-                it = gClones.end();
-                Look_t dressing;
-                {
-                    std::lock_guard lock(gLookMutex);
-                    if (const auto found = gRemoteLooks.find(pose.playerId); found != gRemoteLooks.end()) {
-                        dressing = found->second;
-                    }
-                }
-                {
-                    // Its player's look is waited for, up to 3 s.
-                    static std::unordered_map<uint64_t, ULONGLONG> waitingSince;
-                    auto &since = waitingSince[pose.playerId];
-                    if (!since) {
-                        since = now;
-                    }
-                    if (!dressing.known && now - since < 3000) {
-                        continue;
-                    }
-                }
-                if (it == gClones.end()) {
-                    // A new character: at most one try a second, none once one has gone wrong.
-                    if (gBroken || gClones.size() >= kMaxClones || now - gLastAttempt < 1000 || !Resolve()) {
-                        continue;
-                    }
-                    gLastAttempt     = now;
-                    const auto index = static_cast<uint64_t>(gClones.size() + 1);
-                    uintptr_t client = 0, world = 0;
-                    const uintptr_t agent = MakeAgent(worldOwner, index, pose.position, pose.heading, &dressing, &gBroken, &client, &world);
-                    if (!agent) {
-                        continue;
-                    }
-                    gClones.push_back({index, agent, 0, 0});
-                    gClones.back().client = client;
-                    gClones.back().world  = world;
-                    it = gClones.end() - 1;
-                }
-                const Look_t dressedWith = dressing;
-                if (it->hiddenReplica) {
-                    SetReplicaHidden(it->hiddenReplica, false);
-                    it->hiddenReplica = 0;
-                }
-                it->playerId = pose.playerId;
-                it->pending  = {};
-                it->pendingSince = 0;
-                it->placedAt = 0;
-                it->shownAt  = now;
-                it->look     = dressedWith; // given before it entered the world (or nothing yet)
-                Core::Trace("native: player %llu shown by character %llu", static_cast<unsigned long long>(pose.playerId), static_cast<unsigned long long>(it->index));
-                std::lock_guard lock(gMutex);
-                gPlayerOfIndex[it->index] = pose.playerId;
-            }
-            // Its player's look: given before it entered the world (MakeAgent); a later change makes
-            // it leave this client's view, get dressed while no replica of it exists, and come back.
-            // (Items made, or a body rebuilt, on a character shown crashed or froze observers, and
-            // replicas never take items given after they were made; 2026-11-19.)
-            if (it->awaySince) {
-                ULONGLONG seenAt = 0;
-                {
-                    std::lock_guard lock(gLookMutex);
-                    if (const auto found = gReplicaSeenAt.find(pose.playerId); found != gReplicaSeenAt.end()) {
-                        seenAt = found->second;
-                    }
-                }
-                // Our client's replica gone (no frame drawn for it lately): dressed with no replica
-                // around, then "unknown" to our client again, so the next pass sends a new one.
-                const bool gone    = now - it->awaySince >= 300 && now - seenAt >= 500;
-                const bool timeout = now - it->awaySince >= 10000;
-                if (gone || timeout) {
-                    if (gone) {
-                        Core::Trace("native: character %llu re-dressed with no replica: %s", static_cast<unsigned long long>(it->index),
-                            ApplyLook(it->agent, it->awayLook, std::find(gOwnData.begin(), gOwnData.end(), it->agent) == gOwnData.end(), true, true).c_str());
-                    }
-                    else {
-                        Core::Trace("native: character %llu: its replica never went, not re-dressed", static_cast<unsigned long long>(it->index));
-                        it->awayLook.isMale = it->look.isMale; // not tried again
-                    }
-                    Core::Trace("native: character %llu: known again to our client: %s", static_cast<unsigned long long>(it->index), ForgetKnown(worldOwner, it->world, it->agent) ? "yes" : "NO");
-                    it->look      = it->awayLook;
-                    it->lookAt    = now;
-                    it->awaySince = 0;
-                }
-            }
-            else if (now - it->shownAt >= 3000 && now - it->lookAt >= 2000) {
-                Look_t wanted;
-                {
-                    std::lock_guard lock(gLookMutex);
-                    if (const auto found = gRemoteLooks.find(pose.playerId); found != gRemoteLooks.end()) {
-                        wanted = found->second;
-                    }
-                }
-                // Once it has held for 1.5 s (a player in the editor sends many), at most every 5 s.
-                if (wanted.known && !(wanted == it->pending)) {
-                    it->pending      = wanted;
-                    it->pendingSince = now;
-                }
-                // Only outfit pieces changed: given live, as co-op does (state writes over the gear it
-                // wears since it entered the world; docs/re/coop_live_gear.md).
-                // (A character made before its player's look was known gets the outfit of the first
-                // one this way too: its body and items stay as made.)
-                // Every change now (outfit, gear, features, face; the gender stays as it was made).
-                // (A new gender: below, the character leaves and comes back.)
-                // (Re-creating the replica for it crashed, one change in two, 2026-11-20: off. The
-                // gender now goes with the other changes, by the game's own gender request.)
-                constexpr bool kRecreateForGender = false;
-                const bool newGender = kRecreateForGender && it->look.known && wanted.known && wanted.isMale != it->look.isMale;
-                // One character's look per server tick (about 30 a second): two characters rebuilt in the
-                // same tick (a player and the bot copying them) crashed the game on the second gender
-                // change (2026-11-20, other PC).
-                if (wanted.known && !(wanted == it->look) && now - it->pendingSince >= 1500 && !newGender && !lookStageThisTick) {
-                    lookStageThisTick = true;
-                    const Look_t previous = it->look;
-                    it->look   = wanted;
-                    it->lookAt = now;
-                    // The game's own requests when usable (and the character has its own data).
-                    const bool own = std::find(gOwnData.begin(), gOwnData.end(), it->agent) != gOwnData.end();
-                    // A new gender first, with the face, alone: given in the same tick as every item, the
-                    // game crashed in its allocator (2026-11-20, both PCs). The rest 2 s later.
-                    const bool genderFirst = own && previous.known && previous.isMale != wanted.isMale;
-                    std::string report;
-                    if (genderFirst) {
-                        Look_t partial = previous;
-                        partial.isMale = wanted.isMale;
-                        std::memcpy(partial.facial, wanted.facial, sizeof(partial.facial));
-                        report = RequestGender(it->agent, wanted.isMale != 0);
-                        if (report == "gender requested") {
-                            report += ", " + RequestFeatures(it->agent, previous, partial) + " (items next)";
-                            it->look = partial;
-                        }
-                        else {
-                            report.clear();
-                        }
-                    }
-                    else {
-                        report = own ? RequestOutfit(it->agent, wanted) : std::string();
-                    }
-                    if (!report.empty() && !genderFirst) {
-                        report += ", " + RequestGear(it->agent, previous, wanted);
-                        report += ", " + RequestFeatures(it->agent, previous, wanted);
-                    }
-                    if (report.empty()) {
-                        report = "written: " + ApplyLook(it->agent, wanted, !own, true, false);
-                    }
-                    it->checkAt = now + 3000;
-                    Core::Trace("native: character %llu: player %llu's outfit changed, given live: %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), report.c_str());
-                }
-                // Other changes: re-streaming does not work for players (they are relevant to every
-                // client at any distance, agent+0xAB8; docs/re/fake_client_v2.md 2): off until the
-                // native guest requests are in (docs/re/guest_requests_looks.md).
-                // A new gender rebuilds the whole body: done while no replica of it exists. The game's own
-                // sets do it, as for any agent leaving and coming back into a client's view: its GUID
-                // on our client's "left" list (the replica is destroyed), dressed, then taken out of the
-                // "known" set (a new replica with the new snapshot); docs/re/fake_client_v2.md R2.
-                // (Sent away with its seen-everywhere flag cleared, the replica stayed, 2026-11-19.)
-                else if (newGender && now - it->pendingSince >= 1500 && !IsRiding(pose.playerId) && !IsDeadHere(pose.playerId)) {
-                    {
-                        std::lock_guard lock(gLookMutex);
-                        gReplicaOfPlayer.erase(pose.playerId);
-                    }
-                    ForgetReplicaOf(pose.playerId);
-                    const bool queued = QueueLeft(worldOwner, it->agent);
-                    Core::Trace("native: character %llu: player %llu's gender changed, its replica on our client let go: %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), queued ? "yes" : "NO");
-                    if (queued) {
-                        it->awayLook  = wanted;
-                        it->awaySince = now;
-                    }
-                    else {
-                        it->look.isMale = wanted.isMale; // not tried again
-                    }
-                }
-            }
-            // 3 s after a look change: what it wears on our server and what our client's replica of
-            // it wears, slot by slot, in the trace (where a change got lost, without guessing).
-            if (it->checkAt && now >= it->checkAt) {
-                it->checkAt = 0;
-                uintptr_t replica = 0;
-                {
-                    std::lock_guard lock(gLookMutex);
-                    if (const auto found = gReplicaOfPlayer.find(pose.playerId); found != gReplicaOfPlayer.end()) {
-                        replica = found->second;
-                    }
-                }
-                uint64_t server[32][2] {}, shown[32][2] {};
-                const bool serverOk = ReadWorn(it->agent, server), shownOk = replica && ReadWorn(replica, shown);
-                std::string diff;
-                int same = 0;
-                for (int slot = 0; slot < 32; ++slot) {
-                    if (server[slot][0] == shown[slot][0] && server[slot][1] == shown[slot][1]) {
-                        same += server[slot][0] || server[slot][1] ? 1 : 0;
-                        continue;
-                    }
-                    char one[96];
-                    std::snprintf(one, sizeof(one), " [%02X server %016llX%016llX, shown %016llX%016llX]", slot, static_cast<unsigned long long>(server[slot][0]), static_cast<unsigned long long>(server[slot][1]),
-                        static_cast<unsigned long long>(shown[slot][0]), static_cast<unsigned long long>(shown[slot][1]));
-                    diff += one;
-                }
-                Core::Trace("native: character %llu worn check: server %s, replica %s, %d slots alike%s", static_cast<unsigned long long>(it->index), serverOk ? "read" : "UNREADABLE", shownOk ? "read" : "UNREADABLE", same,
-                    diff.empty() ? ", none different" : diff.c_str());
-            }
-            // The server's copy follows too (5 times a second), so the game knows where it is (not
-            // while it rides: its mount is moved instead).
-            // Nor while dead here: moving its body restarted its ragdoll again and again.
+            auto &placedAt = gPlacedAt[character.playerId];
             // Seated on its mount (native riding): placed, not teleported (a teleport leaves the riding
             // context), every tick: its riding context does not move it (it stayed where it was made).
-            if (IsSeatedCharacter(it->agent)) {
-                PlaceEntity(it->agent, pose.position, pose.heading);
+            // Nor while dead here: moving its body restarted its ragdoll again and again.
+            if (IsSeatedCharacter(character.agent)) {
+                PlaceEntity(character.agent, pose.position, pose.heading);
             }
             // The co-op way: the player's own movement block to the game's receiver, every tick.
             // The character state is the game's; its entity is put there as the server's default
             // context does (it does not run for our characters: they stood still, 2026-11-20).
-            else if (float placed[3]; !IsDeadHere(pose.playerId) && !RemoteMounted(pose.playerId) && DriveOnFoot(it->agent, pose.playerId, placed)) {
-                it->placedAt = now;
-                PlaceEntity(it->agent, placed, pose.heading);
+            else if (float placed[3]; !IsDeadHere(character.playerId) && !RemoteMounted(character.playerId) && DriveOnFoot(character.agent, character.playerId, placed)) {
+                placedAt = now;
+                PlaceEntity(character.agent, placed, pose.heading);
             }
-            else if (now - it->placedAt >= 200 && !IsDeadHere(pose.playerId)) {
-                it->placedAt = now;
-                Teleport(it->agent, pose.position, pose.heading);
+            // The server's copy follows otherwise (5 times a second), so the game knows where it is.
+            else if (now - placedAt >= 200 && !IsDeadHere(character.playerId)) {
+                placedAt = now;
+                Teleport(character.agent, pose.position, pose.heading);
             }
         }
         // Mounts of the remote players who ride.
         std::vector<RiderInfo> riders;
         {
             std::lock_guard lock(gLookMutex);
-            for (const auto &clone : gClones) {
-                if (const auto it = gRemoteMounts.find(clone.playerId); clone.playerId && it != gRemoteMounts.end()) {
-                    riders.push_back({clone.playerId, clone.agent, it->second});
+            for (const auto &character : characters) {
+                if (const auto it = gRemoteMounts.find(character.playerId); it != gRemoteMounts.end()) {
+                    riders.push_back({character.playerId, character.agent, it->second});
                 }
             }
         }
@@ -1966,14 +1545,6 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gLookMutex);
         gMyLook    = look;
         gMyLookNew = true;
-    }
-
-    void SetNativeLooks(std::vector<std::pair<uint64_t, Shared::Entities::PlayerLook>> looks) {
-        std::lock_guard lock(gLookMutex);
-        gRemoteLooks.clear();
-        for (auto &[id, look] : looks) {
-            gRemoteLooks[id] = look;
-        }
     }
 
     void ApplyRemoteAnimation(uint64_t playerId, const std::string &data) {

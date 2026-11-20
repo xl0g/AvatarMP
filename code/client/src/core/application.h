@@ -7,6 +7,7 @@
 
 #include <glm/vec3.hpp>
 
+#include "features/player/player_service.h"
 #include "shared/features/player/player_entity.h"
 
 #include <atomic>
@@ -44,7 +45,13 @@ namespace AvatarMP::Core {
         // Hands ImGui the window events queued since the last frame; called on the rendering thread.
         void FlushInput();
 
+        // Remote players' native characters (features/player).
+        Features::Player::PlayerService &GetPlayerService() {
+            return _playerService;
+        }
+
       private:
+        Features::Player::PlayerService _playerService;
         void PollKeyboard();
         void PollMouse();
         void HookCursor();

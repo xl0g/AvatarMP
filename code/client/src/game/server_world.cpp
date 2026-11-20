@@ -1164,13 +1164,22 @@ namespace AvatarMP::Game {
 
         }
 
+        // Who runs after every server tick: the PlayerService (features/player/player_hooks.cpp).
+        std::atomic<ServerTickListener> gServerTickListener {nullptr};
+
         void __fastcall WorldOwnerTick(uintptr_t worldOwner) {
             WorldOwnerTick_original(worldOwner);
             Core::ProfileScope scope(Core::ProfileSlot::ServerTick);
             OnServerTick(worldOwner);
-            ProcessNativePlayers(worldOwner);
+            if (const auto listener = gServerTickListener.load()) {
+                listener(worldOwner);
+            }
         }
     } // namespace
+
+    void SetServerTickListener(ServerTickListener listener) {
+        gServerTickListener = listener;
+    }
 
     bool InitServerWorld() {
         gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
