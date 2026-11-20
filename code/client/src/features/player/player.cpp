@@ -3,6 +3,7 @@
 #include "player_service.h"
 
 #include "core/application.h"
+#include "core/trace.h"
 
 #include <core_modules.h>
 #include <mafianet/get_time.h>
@@ -39,6 +40,19 @@ namespace AvatarMP::Features::Player {
     }
 
     void Player::OnDeserialized(bool transformUpdated) {
+        // Who owns it arrives after its construction: our own avatar can first look like another
+        // player's (a character was made for it, at 0 0 0, 2026-11-21). Once it turns out ours, the
+        // service is told it left: its jobs are cancelled, its character (if made) goes.
+        if (!_isLocal) {
+            auto *replication = Framework::CoreModules::GetReplication();
+            if (replication && ownerGUID == replication->GetMyGUID()) {
+                _isLocal = true;
+                if (auto *service = Service()) {
+                    Core::Trace("player: %llu (%s) turned out to be our own avatar", static_cast<unsigned long long>(GetNetworkID()), nickname.c_str());
+                    service->NotifyStreamedOut(GetNetworkID(), false);
+                }
+            }
+        }
         // Diffing replicated state on apply (project_architecture.md 5.1): the service hears a
         // change once, as a copy, and never reads this replica from its own thread.
         if (!_isLocal && (!(look == _notedLook) || health != _notedHealth)) {
