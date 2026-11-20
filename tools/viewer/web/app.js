@@ -68,48 +68,125 @@ async function fetchCast(path) {
 }
 
 // ---------------------------------------------------------------- lists
-async function refreshList() {
-  const res = await fetch('/api/list');
-  const data = await res.json();
-  state.items = data.items;
-  renderLists();
-  if (!data.items.length) status('No .cast files in ' + data.root + ' (export some with Hunter, see README).');
-}
-
-function renderLists() {
-  const q = $('filter').value.trim().toLowerCase();
-  const match = (i) => !q || i.path.toLowerCase().includes(q);
-  const models = state.items.filter((i) => i.kind === 'model' && match(i));
-  const anims = state.items.filter((i) => i.kind === 'animation' && match(i));
-  $('model-count').textContent = `(${models.length})`;
-  $('anim-count').textContent = `(${anims.length})`;
-  const loaded = new Set(state.models.map((m) => m.path));
-  fill($('models'), models, (li, it) => {
-    if (loaded.has(it.path)) li.classList.add(state.models[0]?.path === it.path ? 'active' : 'added');
-    li.onclick = (e) => loadModel(it.path, e.ctrlKey || e.metaKey || e.shiftKey);
-  });
-  fill($('anims'), anims, (li, it) => {
-    if (state.anim?.path === it.path) li.classList.add('active');
-    li.onclick = () => loadAnimation(it.path);
-  });
-}
-
-function fill(ul, items, decorate) {
-  ul.textContent = '';
-  for (const it of items) {
-    const li = document.createElement('li');
-    li.textContent = it.name;
-    const small = document.createElement('small');
-    small.textContent = (it.size / 1024 / 1024).toFixed(1) + ' MB';
-    li.appendChild(small);
-    li.title = it.path;
-    decorate(li, it);
-    ul.appendChild(li);
+// Virtualised list: only the visible rows exist in the DOM, so tens of thousands of entries stay fast.
+const ROW_H = 24;
+class VirtualList {
+  constructor(el) {
+    this.el = el;
+    this.rows = [];
+    this.inner = document.createElement('div');
+    this.inner.className = 'vinner';
+    el.appendChild(this.inner);
+    el.addEventListener('scroll', () => this.draw());
+    new ResizeObserver(() => this.draw()).observe(el);
+  }
+  set(rows, keepScroll = true) {
+    this.rows = rows;
+    if (!keepScroll) this.el.scrollTop = 0;
+    this.inner.style.height = rows.length * ROW_H + 'px';
+    this.draw(true);
+  }
+  draw(force) {
+    const top = this.el.scrollTop, h = this.el.clientHeight;
+    const a = Math.max(0, Math.floor(top / ROW_H) - 5), b = Math.min(this.rows.length, Math.ceil((top + h) / ROW_H) + 5);
+    if (!force && a === this.a && b === this.b) return;
+    this.a = a; this.b = b;
+    this.inner.textContent = '';
+    for (let i = a; i < b; i++) {
+      const r = this.rows[i];
+      const div = document.createElement('div');
+      div.className = 'vrow ' + (r.cls || '');
+      div.style.top = i * ROW_H + 'px';
+      if (r.badge) { const b = document.createElement('b'); b.className = 'badge'; b.textContent = r.badge; div.appendChild(b); }
+      div.appendChild(document.createTextNode(r.text));
+      if (r.extra) { const sm = document.createElement('small'); sm.textContent = r.extra; div.appendChild(sm); }
+      if (r.title) div.title = r.title;
+      if (r.onclick) div.onclick = r.onclick;
+      this.inner.appendChild(div);
+    }
   }
 }
+const modelList = new VirtualList($('models'));
+const animList = new VirtualList($('anims'));
+const collapsed = new Set();
+const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
+const CAT_ORDER = ["Player (Na'vi)", 'NPCs & characters', 'Creatures & mounts', 'Gear & outfits', 'Other'];
 
-$('filter').addEventListener('input', renderLists);
-$('refresh').onclick = refreshList;
+async function refreshList(rescan = false) {
+  const res = await fetch('/api/list' + (rescan ? '?rescan=1' : ''));
+  const data = await res.json();
+  state.items = data.items;
+  state.byPath = new Map(data.items.map((i) => [i.path, i]));
+  state.indexing = data.indexing;
+  renderModels();
+  await refreshCompatible();
+  if (!data.items.length) status(data.indexing ? 'Indexing exported files...' : 'No .cast files in ' + data.root + ' (export some with Hunter, see README).');
+  if (data.indexing) setTimeout(() => refreshList(false), 4000);
+}
+
+function renderModels() {
+  const q = $('filter').value.trim().toLowerCase();
+  const loaded = new Set(state.models.map((m) => m.path));
+  const groups = new Map();
+  for (const it of state.items) {
+    if (it.kind !== 'model' || (q && !it.path.toLowerCase().includes(q))) continue;
+    if (!groups.has(it.cat)) groups.set(it.cat, []);
+    groups.get(it.cat).push(it);
+  }
+  const rows = [];
+  let total = 0;
+  for (const cat of [...CAT_ORDER, ...[...groups.keys()].filter((c) => !CAT_ORDER.includes(c))]) {
+    const list = groups.get(cat);
+    if (!list) continue;
+    total += list.length;
+    const closed = collapsed.has(cat) && !q;
+    rows.push({ text: (closed ? '▸ ' : '▾ ') + cat, extra: String(list.length), cls: 'vhead',
+      onclick: () => { collapsed.has(cat) ? collapsed.delete(cat) : collapsed.add(cat); renderModels(); } });
+    if (closed) continue;
+    for (const it of list) {
+      rows.push({ text: it.name, extra: `${it.bones} bones · ${mb(it.size)}`, title: it.path,
+        cls: loaded.has(it.path) ? (state.models[0]?.path === it.path ? 'active' : 'added') : '',
+        onclick: (e) => loadModel(it.path, e.ctrlKey || e.metaKey || e.shiftKey) });
+    }
+  }
+  $('model-count').textContent = `(${total})`;
+  modelList.set(rows);
+}
+
+async function refreshCompatible() {
+  const models = state.models.map((m) => m.path);
+  if (!models.length || $('show-all').checked) { state.compat = null; renderAnims(); return; }
+  const qs = models.map((m) => 'model=' + encodeURIComponent(m)).join('&');
+  const res = await fetch('/api/compatible?min=0.6&' + qs);
+  const data = await res.json();
+  state.compat = data.items;
+  renderAnims();
+}
+
+function renderAnims() {
+  const q = $('anim-filter').value.trim().toLowerCase();
+  const rows = [];
+  const push = (path, extra, badge) => {
+    const it = state.byPath.get(path);
+    if (!it || (q && !path.toLowerCase().includes(q))) return;
+    rows.push({ text: it.name, extra, badge, title: path + (it.dup ? `\n(two rigs: ${it.dup} duplicate curves)` : ''),
+      cls: state.anim?.path === path ? 'active' : '', onclick: () => loadAnimation(path) });
+  };
+  if (state.compat) {
+    for (const c of state.compat) push(c.path, `${c.matched} bones`, `${Math.round(c.score * 100)}%`);
+    $('anim-scope').textContent = `compatible with ${state.models.map((m) => m.path.split('/').pop().replace('.cast', '')).join(' + ')}`;
+  } else {
+    for (const it of state.items) if (it.kind === 'animation') push(it.path, mb(it.size));
+    $('anim-scope').textContent = state.models.length ? 'all animations' : 'select a model to filter';
+  }
+  $('anim-count').textContent = `(${rows.length})`;
+  animList.set(rows);
+}
+
+$('filter').addEventListener('input', renderModels);
+$('anim-filter').addEventListener('input', renderAnims);
+$('show-all').onchange = refreshCompatible;
+$('refresh').onclick = () => refreshList(true);
 
 // ---------------------------------------------------------------- models
 function clearModels() {
@@ -145,7 +222,8 @@ async function loadModel(path, add = false) {
     if (!add) frameModel();
     status('');
     updateInfo();
-    renderLists();
+    renderModels();
+    refreshCompatible();
   } catch (e) {
     console.error(e);
     status('Failed: ' + e.message, true);
@@ -204,7 +282,7 @@ async function loadAnimation(path) {
     rebind();
     setPlaying(true);
     status('');
-    renderLists();
+    renderAnims();
   } catch (e) {
     console.error(e);
     status('Failed: ' + e.message, true);
@@ -264,7 +342,7 @@ $('t-rest').onclick = () => {
   setPlaying(false);
   state.anim = null; state.bound = [];
   $('timeline').disabled = true; $('play').disabled = true; $('frame').textContent = '-';
-  applyFrame(); updateInfo(); renderLists();
+  applyFrame(); updateInfo(); renderAnims();
 };
 $('t-frame').onclick = frameModel;
 

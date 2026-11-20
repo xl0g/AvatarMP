@@ -16,11 +16,20 @@ tools/viewer/run_viewer.sh --no-window     # server only, open http://127.0.0.1:
 The server (`server.py`, Python stdlib, 127.0.0.1 only) serves `web/` and every `.cast` file under
 `_external/viewer-out/` (override with `VIEWER_ASSETS=`, port with `VIEWER_PORT=`).
 
-- Left panel: models and animations found under `viewer-out` (Rescan after new exports; filter box).
+- Models are grouped (Player, NPCs & characters, Creatures & mounts, Gear & outfits) with a search
+  box; click a group header to fold it. Lists are virtualised, so tens of thousands of files are fine.
 - Click a model to show it. Ctrl+click adds more models to the scene: body + head + gear pieces.
   Bones of added models that also exist in the first model follow it, so heads and gear stay attached.
-- Click an animation to play it on every loaded model (bones matched by name; the top-right info
-  shows how many animation nodes matched each model).
+- The animation list then shows only animations compatible with the selected model set, sorted by
+  match score (shown as a percentage), with its own search box and a "show all" toggle.
+  Score = max(share of the animation's nodes found in the models, share of the model bones driven
+  by the animation when at least 20 match). The second term covers mount clips (`dir_*`, `ban_*`),
+  which carry the mount rig plus a rider rig. Threshold 60%. Animations with fewer than 8 matching
+  bones (prop clips) only count through the second term.
+- The server keeps a bone-name index of every `.cast` file in `_external/viewer-out/index.json`
+  (bone names for models, curve node names for animations, interned and deduplicated). It is
+  updated incrementally (mtime/size) at start-up, on Rescan and at most every 30 s while the list is
+  refreshed; about 500 files/s.
 - Play/Pause (Space), timeline scrub, ←/→ step one frame, speed, loop, F frames the model.
 - Toggles: skeleton, wireframe, grid, mesh, In place (drops horizontal root motion), Bind pose.
 - URL parameters for direct links: `?model=<path>&model=<path>&anim=<path>&t=<frame>&skel=1&inplace=0&dir=x,y,z`
@@ -92,6 +101,26 @@ $H stop
 
 Row numbers depend on the search results, so check with `shot` first. Coordinates assume the
 1900x1036 window placed by `start`.
+
+### Bulk export (`hunter/batch_export.py`)
+
+Exports every character, creature, mount, NPC and gear model (`characterart/`, `dlc_shared/gear|character/`,
+`dlc_shared_year2/art/character/`, ~1,400) and every animation (`*/baked/snowdrop/animation/`,
+~22,800). Hunter must run with only Load Models + Load Animations ticked (no images/materials/sounds),
+then `_external/hunter/assetlist_models_anims.txt` holds the names (`hunterctl.sh dumplist`).
+
+```sh
+python3 tools/viewer/hunter/batch_export.py --plan     # batches (search substrings) and counts
+setsid -f python3 tools/viewer/hunter/batch_export.py  # resumable; log in _external/viewer-out/export.log
+```
+
+Batches already on disk are skipped, so re-running resumes. It stops when free disk drops under
+40 GiB or `viewer-out` exceeds 55 GiB (`--min-free-gb`, `--max-gb`). Names that never appeared are
+written to `viewer-out/export_missing.txt`. Measured sizes: gameplay clips ~1.5 MB, cutscene clips
+~3–5 MB, so the full set is about 45 GB.
+
+Typing note: `winput utype` sends key-down-only Unicode events; sending down+up makes Hunter type
+every character twice.
 
 ## Limits
 

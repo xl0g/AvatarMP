@@ -94,6 +94,26 @@ int wmain(int argc, wchar_t **argv) {
     else if (!wcscmp(c, L"srclick")) si_mouse(h, _wtoi(argv[2]), _wtoi(argv[3]), MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 1);
     else if (!wcscmp(c, L"sshiftclick")) { SetForegroundWindow(h); si_key(VK_SHIFT, 0); si_mouse(h, _wtoi(argv[2]), _wtoi(argv[3]), MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 1); si_key(VK_SHIFT, 1); }
     else if (!wcscmp(c, L"sctrlclick")) { SetForegroundWindow(h); si_key(VK_CONTROL, 0); si_mouse(h, _wtoi(argv[2]), _wtoi(argv[3]), MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 1); si_key(VK_CONTROL, 1); }
+    else if (!wcscmp(c, L"utype")) {
+        SetForegroundWindow(h); Sleep(50);
+        for (const wchar_t *s = argv[2]; *s; ++s) {
+            INPUT in = {0}; in.type = INPUT_KEYBOARD; in.ki.wScan = *s; in.ki.dwFlags = KEYEVENTF_UNICODE;
+            SendInput(1, &in, sizeof(in)); Sleep(15);
+        }
+    }
+    else if (!wcscmp(c, L"ptype")) {
+        for (const wchar_t *s = argv[2]; *s; ++s) { PostMessageW(h, WM_CHAR, *s, 1); Sleep(15); }
+    }
+    else if (!wcscmp(c, L"vtype")) {
+        SetForegroundWindow(h); Sleep(50);
+        for (const wchar_t *s = argv[2]; *s; ++s) {
+            SHORT v = VkKeyScanW(*s); if (v == -1) continue;
+            int shift = (v >> 8) & 1;
+            if (shift) si_key(VK_SHIFT, 0);
+            si_key(v & 0xff, 0); si_key(v & 0xff, 1);
+            if (shift) si_key(VK_SHIFT, 1);
+        }
+    }
     else if (!wcscmp(c, L"stype")) { SetForegroundWindow(h); Sleep(50); for (const wchar_t *s = argv[2]; *s; ++s) si_char(*s); }
     else if (!wcscmp(c, L"skey")) { SetForegroundWindow(h); Sleep(50); WORD vk = (WORD)wcstoul(argv[2], NULL, 0); si_key(vk, 0); si_key(vk, 1); }
     else if (!wcscmp(c, L"sctrlkey")) { SetForegroundWindow(h); Sleep(50); WORD vk = (WORD)wcstoul(argv[2], NULL, 0); si_key(VK_CONTROL, 0); si_key(vk, 0); si_key(vk, 1); si_key(VK_CONTROL, 1); }

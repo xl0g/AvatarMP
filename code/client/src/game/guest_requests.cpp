@@ -209,6 +209,11 @@ namespace AvatarMP::Game {
             if (error == -23) {
                 // No room (one piece per slot): the worn piece modified in place, as at the crafting
                 // bench (observers get the unequip/equip pair, nothing worn is deleted for them).
+                // (The replaced piece may be one we made: those are forgotten, never read again.)
+                {
+                    std::lock_guard lock(gMadeMutex);
+                    gMade[agent].clear();
+                }
                 const int replaced = ReplaceWornGear(agent, look.items[i]);
                 if (replaced == 0) {
                     ++requested;

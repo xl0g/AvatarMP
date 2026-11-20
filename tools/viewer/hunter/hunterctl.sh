@@ -38,10 +38,9 @@ ensure_helper() {
 wi() { ensure_helper; wine "$HELPER" "$@" 2>/dev/null; }
 
 search() {
+  wi sclick 392 72; sleep 0.4     # Clear button
   wi sclick 182 72; sleep 0.3
-  wi sctrlkey 0x41; sleep 0.2
-  wi skey 0x08
-  wi stype "$1"
+  wi utype "$1"                   # key-down-only unicode input; down+up types every char twice
   wi skey 0x0D
   sleep 2.5
 }

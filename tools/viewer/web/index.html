@@ -15,15 +15,17 @@
     <h1>AFOP viewer</h1>
     <button id="refresh" title="Rescan _external/viewer-out">Rescan</button>
   </header>
-  <input id="filter" type="search" placeholder="Filter (e.g. body, dir_, ban_fly)">
   <section>
     <h2>Models <span id="model-count"></span></h2>
-    <p class="hint">Click to show. Ctrl+click adds to the scene (body + head + gear).</p>
-    <ul id="models" class="list"></ul>
+    <input id="filter" type="search" placeholder="Search models (body, head, direhorse, g_rnf...)">
+    <p class="hint">Click to show. Ctrl+click adds to the scene (body + head + gear). Click a group to fold it.</p>
+    <div id="models" class="list"></div>
   </section>
   <section>
     <h2>Animations <span id="anim-count"></span></h2>
-    <ul id="anims" class="list"></ul>
+    <p class="hint"><span id="anim-scope"></span> <label class="inline"><input type="checkbox" id="show-all"> show all</label></p>
+    <input id="anim-filter" type="search" placeholder="Search animations (walk, gallop, ban_fly...)">
+    <div id="anims" class="list"></div>
   </section>
 </aside>
 <main>
