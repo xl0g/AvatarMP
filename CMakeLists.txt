@@ -4,6 +4,11 @@ cmake_policy(SET CMP0091 NEW)
 # The Framework: the pinned prebuilt SDK (cmake/FrameworkPin.cmake), a local install tree
 # (-DFW_SDK_ROOT) or a source checkout built alongside (-DFW_SOURCE_DIR). Must precede project():
 # it selects the vcpkg toolchain.
+# The Windows build container has no git: a Framework built from source finds v8pp checked out
+# beforehand (at the commit vendors/v8pp pins) instead of cloning it.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/_external/v8pp/v8pp")
+    set(FETCHCONTENT_SOURCE_DIR_V8PP "${CMAKE_CURRENT_SOURCE_DIR}/_external/v8pp" CACHE PATH "" FORCE)
+endif()
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/FrameworkBootstrap.cmake)
 
 project(AvatarMP CXX)

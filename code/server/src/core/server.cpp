@@ -21,6 +21,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <optional>
 #include <cctype>
 #include <chrono>
 #include <iterator>
@@ -35,6 +36,59 @@
 #include <fstream>
 
 namespace AvatarMP {
+    namespace {
+        Framework::Networking::Replication::ReplicationManager *Replication(Framework::Integrations::Server::Instance &server) {
+            auto *net = server.GetNetworkingEngine()->GetNetworkServer();
+            return net ? net->GetReplicationManager() : nullptr;
+        }
+
+        double Seconds() {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        // What the tick reads of a player, copied out of its handle: a handle is held by one scope
+        // and the world is asked for nothing else meanwhile.
+        struct PlayerSnapshot {
+            uint64_t id = 0;
+            std::string nickname;
+            MafiaNet::PeerGuid owner = MafiaNet::UNASSIGNED_PEER_GUID;
+            glm::vec3 position {0.0f};
+            glm::vec3 velocity {0.0f};
+            glm::quat rotation = glm::identity<glm::quat>();
+            uint8_t crouched  = 0;
+            uint8_t airType   = 0;
+            uint8_t traversal = 0;
+            uint8_t charged   = 0;
+            uint16_t jumps    = 0;
+            Shared::Entities::PlayerLook look;
+            Shared::Entities::PlayerWeapon weapon;
+            Shared::Entities::PlayerMount mount;
+            float health    = -1.0f;
+            float maxHealth = 0.0f;
+        };
+
+        PlayerSnapshot Snapshot(const Shared::Entities::PlayerEntity &player) {
+            PlayerSnapshot snapshot;
+            snapshot.id        = const_cast<Shared::Entities::PlayerEntity &>(player).GetNetworkID();
+            snapshot.nickname  = player.nickname;
+            snapshot.owner     = player.ownerGUID;
+            snapshot.position  = player.position;
+            snapshot.velocity  = player.velocity;
+            snapshot.rotation  = player.rotation;
+            snapshot.crouched  = player.crouched;
+            snapshot.airType   = player.airType;
+            snapshot.traversal = player.traversal;
+            snapshot.charged   = player.charged;
+            snapshot.jumps     = player.jumps;
+            snapshot.look      = player.look;
+            snapshot.weapon    = player.weapon;
+            snapshot.mount     = player.mount;
+            snapshot.health    = player.health;
+            snapshot.maxHealth = player.maxHealth;
+            return snapshot;
+        }
+    } // namespace
+
     void Server::PostInit() {
         // The launcher's server list asks each server who is on (GET /avatarmp).
         if (auto *web = GetWebserver()) {
@@ -129,86 +183,114 @@ namespace AvatarMP {
         }
         // Each player's animation variables go to everyone else, as they are (lossy and in order:
         // a newer one replaces a lost one, and all of them come twice a second).
+        // The handlers run on the packet thread: they relay at once, and hand what the bot needs to
+        // the tick thread (PostToTick).
+        using Framework::Networking::Sender;
         if (auto *net = GetNetworkingEngine()->GetNetworkServer()) {
-            net->RegisterRPC<Shared::RPC::AnimationState>([this, net](const Shared::RPC::AnimationState &payload, MafiaNet::Packet *packet) {
-                auto *repl   = net->GetReplicationManager();
-                auto *sender = repl ? repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid)) : nullptr;
-                if (!sender || payload.data.empty()) {
+            net->RegisterRPC<Shared::RPC::AnimationState>([this, net](const Shared::RPC::AnimationState &payload, Sender sender, EntityWorld &) {
+                const uint64_t senderId = sender.Avatar();
+                if (!senderId || payload.data.empty()) {
                     return;
                 }
                 Shared::RPC::AnimationState relayed;
-                relayed.playerId = sender->GetNetworkID();
+                relayed.playerId = senderId;
                 relayed.part     = payload.part > 2 ? 0 : payload.part; // 2: movement block
                 relayed.data     = payload.data;
-                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, packet->guid, Framework::Networking::Channel::Presentation);
-                OnAnimationState(relayed.playerId, relayed.part, payload.data);
+                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, sender.Connection(), Framework::Networking::Channel::Presentation);
+                PostToTick([this, senderId, part = relayed.part, data = payload.data]() {
+                    OnAnimationState(senderId, part, data);
+                });
             });
             // A player's gun shots go to everyone else; the bot keeps the ones it replays.
-            net->RegisterRPC<Shared::RPC::Shots>([this, net](const Shared::RPC::Shots &payload, MafiaNet::Packet *packet) {
-                auto *repl   = net->GetReplicationManager();
-                auto *sender = repl ? repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid)) : nullptr;
-                if (!sender || payload.entries.empty()) {
+            net->RegisterRPC<Shared::RPC::Shots>([this, net](const Shared::RPC::Shots &payload, Sender sender, EntityWorld &) {
+                const uint64_t senderId = sender.Avatar();
+                if (!senderId || payload.entries.empty()) {
                     return;
                 }
                 Shared::RPC::Shots relayed;
-                relayed.playerId = sender->GetNetworkID();
+                relayed.playerId = senderId;
                 relayed.entries  = payload.entries;
-                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, packet->guid, Framework::Networking::Channel::Presentation);
-                if (relayed.playerId == _anchorId && _botMode == BotMode::Follow) {
-                    _botShots.emplace_back(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), payload.entries);
-                }
+                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, sender.Connection(), Framework::Networking::Channel::Presentation);
+                PostToTick([this, senderId, at = Seconds(), entries = payload.entries]() {
+                    if (senderId == _anchorId && _botMode == BotMode::Follow) {
+                        _botShots.emplace_back(at, entries);
+                    }
+                });
             });
             // PvP: damage the shooter's game saw on its character of the victim goes to the victim's
             // game. The bot keeps a health of its own (test).
-            net->RegisterRPC<Shared::RPC::Damage>([this, net](const Shared::RPC::Damage &payload, MafiaNet::Packet *packet) {
-                auto *repl   = net->GetReplicationManager();
-                auto *sender = repl ? repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid)) : nullptr;
-                auto *target = repl ? dynamic_cast<Shared::Entities::PlayerEntity *>(repl->GetEntityByNetworkID(payload.targetId)) : nullptr;
-                if (!sender || !target || payload.amount <= 0.0f || payload.amount > 10000.0f) {
+            net->RegisterRPC<Shared::RPC::Damage>([this, net](const Shared::RPC::Damage &payload, Sender sender, EntityWorld &world) {
+                const uint64_t senderId = sender.Avatar();
+                if (!senderId || payload.amount <= 0.0f || payload.amount > 10000.0f) {
                     return;
                 }
-                if (target->GetNetworkID() == _botId) {
-                    if (_botHealth > 0.0f) {
-                        _botHealth = std::max(0.0f, _botHealth - payload.amount);
+                std::string senderName, targetName;
+                MafiaNet::PeerGuid targetOwner = MafiaNet::UNASSIGNED_PEER_GUID;
+                if (payload.targetId == senderId) {
+                    const auto player = world.Read<Shared::Entities::PlayerEntity>(senderId);
+                    if (!player) {
+                        return;
+                    }
+                    senderName = targetName = player->nickname;
+                    targetOwner             = player->ownerGUID;
+                }
+                else {
+                    const auto [from, target] = world.Read<Shared::Entities::PlayerEntity, Shared::Entities::PlayerEntity>(senderId, payload.targetId);
+                    if (!from || !target) {
+                        return;
+                    }
+                    senderName  = from->nickname;
+                    targetName  = target->nickname;
+                    targetOwner = target->ownerGUID;
+                }
+                if (payload.targetId == _botId.load()) {
+                    PostToTick([this, targetId = payload.targetId, amount = payload.amount]() {
+                        if (targetId != _botId.load() || _botHealth <= 0.0f) {
+                            return;
+                        }
+                        _botHealth = std::max(0.0f, _botHealth - amount);
                         if (_botHealth <= 0.0f) {
-                            _botDiedAt = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                            _botDiedAt = Seconds();
                             Say("The bot is down (back in 5 s).");
                         }
-                    }
+                    });
                     return;
                 }
                 Shared::RPC::Damage forwarded;
-                forwarded.targetId = target->GetNetworkID();
-                forwarded.sourceId = sender->GetNetworkID();
+                forwarded.targetId = payload.targetId;
+                forwarded.sourceId = senderId;
                 forwarded.amount   = payload.amount;
-                net->SendRPC(forwarded, MafiaNet::ToGuid(target->ownerGUID));
-                Framework::Logging::GetLogger("AvatarMP")->info("{} hit {} for {:.0f}", static_cast<Shared::Entities::PlayerEntity *>(sender)->nickname, target->nickname, payload.amount);
+                net->SendRPC(forwarded, MafiaNet::ToGuid(targetOwner));
+                Framework::Logging::GetLogger("AvatarMP")->info("{} hit {} for {:.0f}", senderName, targetName, payload.amount);
             });
             // Arrows likewise.
-            net->RegisterRPC<Shared::RPC::Arrows>([this, net](const Shared::RPC::Arrows &payload, MafiaNet::Packet *packet) {
-                auto *repl   = net->GetReplicationManager();
-                auto *sender = repl ? repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid)) : nullptr;
-                if (!sender || payload.entries.empty()) {
+            net->RegisterRPC<Shared::RPC::Arrows>([this, net](const Shared::RPC::Arrows &payload, Sender sender, EntityWorld &) {
+                const uint64_t senderId = sender.Avatar();
+                if (!senderId || payload.entries.empty()) {
                     return;
                 }
                 Shared::RPC::Arrows relayed;
-                relayed.playerId = sender->GetNetworkID();
+                relayed.playerId = senderId;
                 relayed.entries  = payload.entries;
-                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, packet->guid, Framework::Networking::Channel::Presentation);
-                if (relayed.playerId == _anchorId && _botMode == BotMode::Follow) {
-                    _botArrows.emplace_back(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), payload.entries);
-                }
+                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, sender.Connection(), Framework::Networking::Channel::Presentation);
+                PostToTick([this, senderId, at = Seconds(), entries = payload.entries]() {
+                    if (senderId == _anchorId && _botMode == BotMode::Follow) {
+                        _botArrows.emplace_back(at, entries);
+                    }
+                });
             });
             // A player's look from the appearance editor: kept, and sent to everyone.
-            net->RegisterRPC<Shared::RPC::SetLook>([this, net](const Shared::RPC::SetLook &payload, MafiaNet::Packet *packet) {
-                auto *repl   = net->GetReplicationManager();
-                auto *player = repl ? dynamic_cast<Shared::Entities::PlayerEntity *>(repl->GetViewer(MafiaNet::ToPeerGuid(packet->guid))) : nullptr;
+            net->RegisterRPC<Shared::RPC::SetLook>([this](const Shared::RPC::SetLook &payload, Sender sender, EntityWorld &world) {
+                auto player = world.Write<Shared::Entities::PlayerEntity>(sender.Avatar());
                 if (!player) {
                     return;
                 }
-                player->look           = payload.look;
-                player->look.known     = 1;
-                _looks[player->nickname] = player->look;
+                player->look       = payload.look;
+                player->look.known = 1;
+                {
+                    std::lock_guard lock(_looksMutex);
+                    _looks[player->nickname] = player->look;
+                }
                 player->ForceState();
                 Framework::Logging::GetLogger("AvatarMP")->info("{} changed their look ({}, {} items)", player->nickname, player->look.isMale ? "male" : "female", player->look.itemCount);
             });
@@ -221,18 +303,24 @@ namespace AvatarMP {
         Framework::Logging::GetLogger("AvatarMP")->info("Server shutting down");
     }
 
-    namespace {
-        Framework::Networking::Replication::ReplicationManager *Replication(Framework::Integrations::Server::Instance &server) {
-            auto *net = server.GetNetworkingEngine()->GetNetworkServer();
-            return net ? net->GetReplicationManager() : nullptr;
-        }
+    void Server::PostToTick(std::function<void()> task) {
+        std::lock_guard lock(_tickTasksMutex);
+        _tickTasks.push_back(std::move(task));
+    }
 
-        double Seconds() {
-            return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    void Server::RunTickTasks() {
+        std::vector<std::function<void()>> tasks;
+        {
+            std::lock_guard lock(_tickTasksMutex);
+            tasks.swap(_tickTasks);
         }
-    } // namespace
+        for (auto &task : tasks) {
+            task();
+        }
+    }
 
     void Server::PostUpdate() {
+        RunTickTasks();
         RunTestCommands();
         UpdateBot();
         LogPlayerPositions();
@@ -255,7 +343,7 @@ namespace AvatarMP {
                 args.push_back(arg);
             }
             if (word == "bot") {
-                OnChatCommand(_anchorId, "", "bot", args);
+                HandleCommand(_anchorId, "bot", args);
             }
             else if (word == "items") {
                 _botItems.clear();
@@ -281,25 +369,23 @@ namespace AvatarMP {
         if (!replication) {
             return;
         }
+        auto &world = replication->GetWorld();
         // The first real player that has sent a position.
-        Shared::Entities::PlayerEntity *anchor = nullptr;
-        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
-            auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
-            if (!anchor && player && player->GetNetworkID() != _botId && player->ownerGUID != MafiaNet::UNASSIGNED_PEER_GUID && player->position != glm::vec3(0.0f)) {
-                anchor = player;
+        std::optional<PlayerSnapshot> anchor;
+        world.ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
+            if (player.Id() != _botId.load() && player->ownerGUID != MafiaNet::UNASSIGNED_PEER_GUID && player->position != glm::vec3(0.0f)) {
+                anchor = Snapshot(*player);
+                return Framework::Networking::Replication::Walk::Stop;
             }
+            return Framework::Networking::Replication::Walk::Continue;
         });
-        auto *bot         = _botId ? dynamic_cast<Shared::Entities::PlayerEntity *>(replication->GetEntityByNetworkID(_botId)) : nullptr;
         const auto remove = [&]() {
-            if (bot) {
-                replication->DestroyEntity(bot);
-                bot = nullptr;
+            if (const uint64_t botId = _botId.exchange(0); botId && world.Destroy(botId)) {
                 Framework::Logging::GetLogger("AvatarMP")->info("Bot removed");
             }
-            _botId = 0;
             _botTrail.clear();
-            if (auto *twin = _twinId ? replication->GetEntityByNetworkID(_twinId) : nullptr) {
-                replication->DestroyEntity(twin);
+            if (_twinId) {
+                world.Destroy(_twinId);
             }
             _twinId = 0;
         };
@@ -309,8 +395,8 @@ namespace AvatarMP {
         }
 
         const double now = Seconds();
-        if (_anchorId != anchor->GetNetworkID()) {
-            _anchorId = anchor->GetNetworkID();
+        if (_anchorId != anchor->id) {
+            _anchorId = anchor->id;
             for (int part = 0; part < 2; ++part) {
                 _anchorAnimation[part].clear();
                 _anchorAnimationAll[part].reset();
@@ -384,82 +470,105 @@ namespace AvatarMP {
             pose = _botTrail.front();
         }
 
-        if (!bot) {
-            bot = replication->CreateEntity<Shared::Entities::PlayerEntity>();
-            if (!bot) {
-                return;
-            }
-            bot->nickname = "Bot";
-            _botId        = bot->GetNetworkID();
-            // A new bot starts with full health.
-            _botHealth = -1.0f;
-            _botDiedAt = 0.0;
-            Framework::Logging::GetLogger("AvatarMP")->info("Bot created near {}", anchor->nickname);
-        }
-        bot->position = pose.position;
-        bot->velocity = pose.velocity;
-        bot->rotation  = pose.rotation;
-        bot->crouched  = pose.crouched;
-        bot->airType   = pose.airType;
-        bot->traversal = pose.traversal;
-        bot->charged   = pose.charged;
-        bot->jumps     = pose.jumps;
-        bot->look      = anchor->look;
-        // Its own health (PvP test): the player's maximum at first, down when shot, back 5 s after.
-        if (_botHealth < 0.0f && anchor->health > 0.0f) {
-            _botHealth = anchor->health;
-        }
-        if (_botHealth <= 0.0f && _botDiedAt > 0.0 && now - _botDiedAt > 5.0) {
-            _botHealth = anchor->health > 0.0f ? anchor->health : 100.0f;
-            _botDiedAt = 0.0;
-        }
-        bot->health    = _botHealth;
-        bot->maxHealth = anchor->maxHealth;
-        bot->weapon    = anchor->weapon;
+        // The bot as it is to be this tick.
+        PlayerSnapshot shown;
+        shown.position  = pose.position;
+        shown.velocity  = pose.velocity;
+        shown.rotation  = pose.rotation;
+        shown.crouched  = pose.crouched;
+        shown.airType   = pose.airType;
+        shown.traversal = pose.traversal;
+        shown.charged   = pose.charged;
+        shown.jumps     = pose.jumps;
+        shown.look      = anchor->look;
+        shown.weapon    = anchor->weapon;
+        shown.mount     = pose.mount;
+        shown.maxHealth = anchor->maxHealth;
         if (_botItemsOn) {
-            bot->look.known     = 1;
-            bot->look.itemCount = 0;
+            shown.look.known     = 1;
+            shown.look.itemCount = 0;
             for (const auto &item : _botItems) {
-                if (bot->look.itemCount < Shared::Entities::PlayerLook::kMaxItems) {
-                    std::memcpy(bot->look.items[bot->look.itemCount++], item.data(), 16);
+                if (shown.look.itemCount < Shared::Entities::PlayerLook::kMaxItems) {
+                    std::memcpy(shown.look.items[shown.look.itemCount++], item.data(), 16);
                 }
             }
         }
         if (_botLook >= 0 && _botLook <= 1) {
-            bot->look.known  = 1;
-            bot->look.isMale = static_cast<uint8_t>(_botLook);
-            std::copy(std::begin(_botFace), std::end(_botFace), std::begin(bot->look.facial));
+            shown.look.known  = 1;
+            shown.look.isMale = static_cast<uint8_t>(_botLook);
+            std::copy(std::begin(_botFace), std::end(_botFace), std::begin(shown.look.facial));
+        }
+        {
+            Framework::Networking::Replication::Ref<Shared::Entities::PlayerEntity> bot;
+            if (const uint64_t botId = _botId.load()) {
+                bot = world.Write<Shared::Entities::PlayerEntity>(botId);
+            }
+            if (!bot) {
+                bot = world.Create<Shared::Entities::PlayerEntity>();
+                if (!bot) {
+                    return;
+                }
+                bot->nickname = "Bot";
+                _botId        = bot.Id();
+                // A new bot starts with full health.
+                _botHealth = -1.0f;
+                _botDiedAt = 0.0;
+                Framework::Logging::GetLogger("AvatarMP")->info("Bot created near {}", anchor->nickname);
+            }
+            // Its own health (PvP test): the player's maximum at first, down when shot, back 5 s after.
+            if (_botHealth < 0.0f && anchor->health > 0.0f) {
+                _botHealth = anchor->health;
+            }
+            if (_botHealth <= 0.0f && _botDiedAt > 0.0 && now - _botDiedAt > 5.0) {
+                _botHealth = anchor->health > 0.0f ? anchor->health : 100.0f;
+                _botDiedAt = 0.0;
+            }
+            shown.health   = _botHealth;
+            bot->position  = shown.position;
+            bot->velocity  = shown.velocity;
+            bot->rotation  = shown.rotation;
+            bot->crouched  = shown.crouched;
+            bot->airType   = shown.airType;
+            bot->traversal = shown.traversal;
+            bot->charged   = shown.charged;
+            bot->jumps     = shown.jumps;
+            bot->look      = shown.look;
+            bot->health    = shown.health;
+            bot->maxHealth = shown.maxHealth;
+            bot->weapon    = shown.weapon;
+            bot->mount     = shown.mount;
         }
         // Its twin (test): the same character 1.5 m to its side, changing with it.
-        {
-            auto *twin = _twinId ? dynamic_cast<Shared::Entities::PlayerEntity *>(replication->GetEntityByNetworkID(_twinId)) : nullptr;
-            if (!_botTwin) {
-                if (twin) {
-                    replication->DestroyEntity(twin);
-                }
-                _twinId = 0;
+        if (!_botTwin) {
+            if (_twinId) {
+                world.Destroy(_twinId);
             }
-            else {
-                if (!twin) {
-                    twin = replication->CreateEntity<Shared::Entities::PlayerEntity>();
-                    if (twin) {
-                        twin->nickname = "Bot 2";
-                        _twinId        = twin->GetNetworkID();
-                    }
-                }
+            _twinId = 0;
+        }
+        else {
+            Framework::Networking::Replication::Ref<Shared::Entities::PlayerEntity> twin;
+            if (_twinId) {
+                twin = world.Write<Shared::Entities::PlayerEntity>(_twinId);
+            }
+            if (!twin) {
+                twin = world.Create<Shared::Entities::PlayerEntity>();
                 if (twin) {
-                    twin->position  = bot->position + bot->rotation * glm::vec3(1.5f, 0.0f, 0.0f);
-                    twin->velocity  = bot->velocity;
-                    twin->rotation  = bot->rotation;
-                    twin->crouched  = bot->crouched;
-                    twin->airType   = bot->airType;
-                    twin->traversal = bot->traversal;
-                    twin->charged   = bot->charged;
-                    twin->jumps     = bot->jumps;
-                    twin->look      = bot->look;
-                    twin->health    = bot->health;
-                    twin->maxHealth = bot->maxHealth;
+                    twin->nickname = "Bot 2";
+                    _twinId        = twin.Id();
                 }
+            }
+            if (twin) {
+                twin->position  = shown.position + shown.rotation * glm::vec3(1.5f, 0.0f, 0.0f);
+                twin->velocity  = shown.velocity;
+                twin->rotation  = shown.rotation;
+                twin->crouched  = shown.crouched;
+                twin->airType   = shown.airType;
+                twin->traversal = shown.traversal;
+                twin->charged   = shown.charged;
+                twin->jumps     = shown.jumps;
+                twin->look      = shown.look;
+                twin->health    = shown.health;
+                twin->maxHealth = shown.maxHealth;
             }
         }
         // The shots the player fired then.
@@ -486,7 +595,6 @@ namespace AvatarMP {
             }
         }
         // Its animation as the player's was then, to everyone (the player sees their own copy).
-        bot->mount = pose.mount;
         const std::shared_ptr<const std::string> *animations[2] {&pose.animation, &pose.mountAnimation};
         for (uint8_t part = 0; part < 2; ++part) {
             const auto &animation = *animations[part];
@@ -553,7 +661,14 @@ namespace AvatarMP {
         Framework::Logging::GetLogger("Chat")->info("Server: {}", text);
     }
 
-    void Server::OnChatCommand(uint64_t senderNetworkId, const std::string &, const std::string &command, const std::vector<std::string> &args) {
+    void Server::OnChatCommand(uint64_t senderNetworkId, const std::string &, const std::string &command, const std::vector<std::string> &args, EntityWorld &) {
+        // The commands work on the bot's and the session's state, which the tick thread keeps.
+        PostToTick([this, senderNetworkId, command, args]() {
+            HandleCommand(senderNetworkId, command, args);
+        });
+    }
+
+    void Server::HandleCommand(uint64_t senderNetworkId, const std::string &command, const std::vector<std::string> &args) {
         // /tp <name>, /heal [name], /revive <name>: done to a player's own character by their game.
         if (command == "tp" || command == "heal" || command == "revive") {
             auto *net         = GetNetworkingEngine()->GetNetworkServer();
@@ -567,19 +682,15 @@ namespace AvatarMP {
                 });
                 return text;
             };
-            Shared::Entities::PlayerEntity *sender = nullptr, *named = nullptr;
+            std::optional<PlayerSnapshot> sender, named;
             const std::string wanted = args.empty() ? "" : lower(args[0]);
-            replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
-                auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
-                if (!player) {
-                    return;
-                }
-                if (player->GetNetworkID() == senderNetworkId) {
-                    sender = player;
+            replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
+                if (player.Id() == senderNetworkId) {
+                    sender = Snapshot(*player);
                 }
                 // A name, or its start.
                 if (!wanted.empty() && !named && lower(player->nickname).rfind(wanted, 0) == 0) {
-                    named = player;
+                    named = Snapshot(*player);
                 }
             });
             if (!sender) {
@@ -593,13 +704,13 @@ namespace AvatarMP {
                 return std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
             };
             Shared::RPC::PlayerAction action;
-            Shared::Entities::PlayerEntity *target = nullptr;
+            const PlayerSnapshot *target = nullptr;
             if (command == "tp") {
-                if (!named || named == sender) {
+                if (!named || named->id == sender->id) {
                     Say("/tp <name>: to that player.");
                     return;
                 }
-                target      = sender;
+                target      = &*sender;
                 action.kind = Shared::RPC::PlayerAction::Teleport;
                 // A step behind them.
                 const float heading = headingOf(named->rotation);
@@ -610,7 +721,7 @@ namespace AvatarMP {
                 Say(fmt::format("{} goes to {}.", sender->nickname, named->nickname));
             }
             else {
-                target      = named ? named : sender;
+                target      = named ? &*named : &*sender;
                 action.kind = command == "heal" ? Shared::RPC::PlayerAction::Heal : Shared::RPC::PlayerAction::Revive;
                 action.position[0] = target->position.x;
                 action.position[1] = target->position.y;
@@ -619,12 +730,12 @@ namespace AvatarMP {
                 Say(fmt::format("{} {} {}.", sender->nickname, command == "heal" ? "heals" : "revives", target->nickname));
             }
             // The bot has no game: its health is kept here.
-            if (target->GetNetworkID() == _botId) {
+            if (target->id == _botId.load()) {
                 _botHealth = target->maxHealth > 0.0f ? target->maxHealth : 100.0f;
                 _botDiedAt = 0.0;
                 return;
             }
-            net->SendRPC(action, MafiaNet::ToGuid(target->ownerGUID));
+            net->SendRPC(action, MafiaNet::ToGuid(target->owner));
             return;
         }
         // /setspawn: where players are put on entering the world, here (until the server restarts;
@@ -635,13 +746,12 @@ namespace AvatarMP {
                 Say("Spawn point removed.");
                 return;
             }
-            Shared::Entities::PlayerEntity *sender = nullptr;
-            Replication(*this)->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
-                auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
-                if (player && player->GetNetworkID() == senderNetworkId) {
-                    sender = player;
+            std::optional<PlayerSnapshot> sender;
+            if (auto *replication = Replication(*this)) {
+                if (const auto player = replication->GetWorld().Read<Shared::Entities::PlayerEntity>(senderNetworkId)) {
+                    sender = Snapshot(*player);
                 }
-            });
+            }
             if (sender) {
                 const glm::quat &q = sender->rotation;
                 _spawn[0]          = sender->position.x;
@@ -763,20 +873,27 @@ namespace AvatarMP {
             }
         }
         std::vector<uint64_t> present;
-        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
-            auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
-            if (!player || player->GetNetworkID() == _botId || player->ownerGUID == MafiaNet::UNASSIGNED_PEER_GUID) {
+        struct Newcomer {
+            MafiaNet::PeerGuid owner;
+            std::string nickname;
+        };
+        std::vector<Newcomer> newcomers;
+        replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
+            const uint64_t id = player.Id();
+            if (id == _botId.load() || player->ownerGUID == MafiaNet::UNASSIGNED_PEER_GUID) {
                 return;
             }
-            const uint64_t id = player->GetNetworkID();
             present.push_back(id);
             // Once in the world (a position sent).
             if (player->position != glm::vec3(0.0f) && std::find(_rulesSent.begin(), _rulesSent.end(), id) == _rulesSent.end()) {
-                net->SendRPC(rules, MafiaNet::ToGuid(player->ownerGUID));
+                newcomers.push_back({player->ownerGUID, player->nickname});
                 _rulesSent.push_back(id);
-                Framework::Logging::GetLogger("AvatarMP")->info("Rules sent to {} (pvp {}, shot scale {:.2f}, arrow {:.0f}, hud {})", player->nickname, rules.pvp, rules.shotScale, rules.arrowDamage, rules.hud);
             }
         });
+        for (const auto &newcomer : newcomers) {
+            net->SendRPC(rules, MafiaNet::ToGuid(newcomer.owner));
+            Framework::Logging::GetLogger("AvatarMP")->info("Rules sent to {} (pvp {}, shot scale {:.2f}, arrow {:.0f}, hud {})", newcomer.nickname, rules.pvp, rules.shotScale, rules.arrowDamage, rules.hud);
+        }
         // Players gone: forgotten.
         _rulesSent.erase(std::remove_if(_rulesSent.begin(), _rulesSent.end(), [&](uint64_t id) {
             return std::find(present.begin(), present.end(), id) == present.end();
@@ -792,9 +909,8 @@ namespace AvatarMP {
         }
         last = now;
         std::vector<std::string> names;
-        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
-            auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
-            if (player && player->GetNetworkID() != _botId) {
+        replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
+            if (player.Id() != _botId.load()) {
                 names.push_back(player->nickname);
             }
         });
@@ -810,22 +926,20 @@ namespace AvatarMP {
             return;
         }
         last = now;
-        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
-            auto *player = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
-            if (player && player->GetNetworkID() != _botId) {
+        replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
+            if (player.Id() != _botId.load()) {
                 Framework::Logging::GetLogger("AvatarMP")->debug("{} at {:.2f} {:.2f} {:.2f}", player->nickname, player->position.x, player->position.y, player->position.z);
             }
         });
     }
 
-    void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info) {
+    void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info, EntityWorld &world) {
         // The connection's avatar: the Framework finishes the connection once it has a viewer.
-        auto *net         = GetNetworkingEngine()->GetNetworkServer();
-        auto *replication = net ? net->GetReplicationManager() : nullptr;
+        auto *replication = Replication(*this);
         if (!replication) {
             return;
         }
-        auto *player = replication->CreateEntity<Shared::Entities::PlayerEntity>();
+        auto player = world.Create<Shared::Entities::PlayerEntity>();
         if (!player) {
             Framework::Logging::GetLogger("AvatarMP")->error("Could not create the avatar of {}", info.nickname);
             return;
@@ -834,26 +948,32 @@ namespace AvatarMP {
         player->nickname    = info.nickname;
         player->playerIndex = info.playerIndex;
         // Their look from last time.
-        if (const auto it = _looks.find(info.nickname); it != _looks.end()) {
-            player->look = it->second;
+        {
+            std::lock_guard lock(_looksMutex);
+            if (const auto it = _looks.find(info.nickname); it != _looks.end()) {
+                player->look = it->second;
+            }
         }
         replication->SetViewer(info.guid, player);
         Framework::Logging::GetLogger("AvatarMP")->info("{} joined", info.nickname);
     }
 
-    void Server::OnChatMessage(uint64_t senderNetworkId, const std::string &text) {
+    void Server::OnChatMessage(uint64_t senderNetworkId, const std::string &text, EntityWorld &world) {
         // Every line goes to everyone, under its author's nickname.
-        auto *net         = GetNetworkingEngine()->GetNetworkServer();
-        auto *replication = net ? net->GetReplicationManager() : nullptr;
-        auto *player      = replication ? dynamic_cast<Shared::Entities::PlayerEntity *>(replication->GetEntityByNetworkID(senderNetworkId)) : nullptr;
+        auto *net = GetNetworkingEngine()->GetNetworkServer();
         Framework::Networking::RPC::ChatMessage message;
-        message.author = player ? player->nickname : "?";
-        message.text   = text;
+        if (const auto player = world.Read<Shared::Entities::PlayerEntity>(senderNetworkId)) {
+            message.author = player->nickname;
+        }
+        else {
+            message.author = "?";
+        }
+        message.text = text;
         net->BroadcastRPC(message);
         Framework::Logging::GetLogger("Chat")->info("{}: {}", message.author, text);
     }
 
-    void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid) {
+    void Server::OnPlayerDisconnect(MafiaNet::PeerGuid, EntityWorld &) {
         Framework::Logging::GetLogger("AvatarMP")->info("Player disconnected");
     }
 } // namespace AvatarMP

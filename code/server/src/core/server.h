@@ -1,14 +1,17 @@
 #pragma once
 
 #include <integrations/server/instance.h>
+#include <networking/replication/world.h>
 
 #include "shared/entities/player_entity.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -17,18 +20,31 @@
 #include <vector>
 
 namespace AvatarMP {
+    using EntityWorld = Framework::Networking::Replication::World;
+
     class Server final: public Framework::Integrations::Server::Instance {
       public:
         void PostInit() override;
         void PreShutdown() override;
         void PostUpdate() override;
 
-        void OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info) override;
-        void OnPlayerDisconnect(MafiaNet::PeerGuid guid) override;
-        void OnChatMessage(uint64_t senderNetworkId, const std::string &text) override;
-        void OnChatCommand(uint64_t senderNetworkId, const std::string &text, const std::string &command, const std::vector<std::string> &args) override;
+        // Called on the packet thread (Framework 41+, docs/migrating_to_the_packet_thread.md).
+        void OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info, EntityWorld &world) override;
+        void OnPlayerDisconnect(MafiaNet::PeerGuid guid, EntityWorld &world) override;
+        void OnChatMessage(uint64_t senderNetworkId, const std::string &text, EntityWorld &world) override;
+        void OnChatCommand(uint64_t senderNetworkId, const std::string &text, const std::string &command, const std::vector<std::string> &args, EntityWorld &world) override;
 
       private:
+        // The bot, the test commands and the chat commands keep their state on the tick thread. What
+        // the packet thread (RPC handlers, the On* overrides above) has for them is queued here and
+        // run at the start of the next PostUpdate.
+        void PostToTick(std::function<void()> task);
+        void RunTickTasks();
+        std::mutex _tickTasksMutex;
+        std::vector<std::function<void()>> _tickTasks;
+        // A chat command (or a test "bot" line), on the tick thread.
+        void HandleCommand(uint64_t senderNetworkId, const std::string &command, const std::vector<std::string> &args);
+
         // Test stand-in for a second player, so remote players can be tried with one game running:
         // a server-owned avatar that replays the first player's own movement. None until asked
         // for: /bot follow replays it 3 s late; /bot record ... /bot stop records a path, which
@@ -41,7 +57,8 @@ namespace AvatarMP {
         };
         void UpdateBot();
         void Say(const std::string &text);
-        uint64_t _botId  = 0;
+        // Written on the tick thread; read by the damage handler on the packet thread.
+        std::atomic<uint64_t> _botId {0};
         BotMode _botMode = BotMode::Off;
         static constexpr double kBotDelaySeconds    = 3.0;
         static constexpr double kMaxRecordingSeconds = 120.0;
@@ -87,7 +104,8 @@ namespace AvatarMP {
         std::deque<std::pair<double, std::string>> _botArrows;
         float _botHealth  = -1.0f;
         double _botDiedAt = 0.0;
-        // Players' looks, by nickname, kept while the server runs.
+        // Players' looks, by nickname, kept while the server runs (packet thread: SetLook, connects).
+        std::mutex _looksMutex;
         std::map<std::string, Shared::Entities::PlayerLook> _looks;
         float _botFace[18] {};
         std::deque<TrailPose> _botTrail;

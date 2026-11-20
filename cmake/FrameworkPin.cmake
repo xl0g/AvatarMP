@@ -18,10 +18,11 @@
 #
 # Before the SDK AvatarMP built nested in the Framework tree, on whatever Framework commit was checked out.
 
-# Framework 40.0.0: 38 moved the RPC identifier salt to runtime (InstanceOptions::rpcIdentifierSalt),
+# Framework 44.1.1 (from 40.0.0: replication interest by tick share, labels per player and on bones,
+# the account proven in the connection request (44), C++23 (41.4)). Earlier: 38 moved the RPC identifier salt to runtime (InstanceOptions::rpcIdentifierSalt),
 # 39 fixed the SDK package config on Linux, 40 ships the scripting-api tooling in the SDK.
-set(FRAMEWORK_PIN_VERSION "40.0.0")
+set(FRAMEWORK_PIN_VERSION "44.1.1")
 
 # One archive per OS; the Windows one carries the x86 and x64 libraries (AvatarMP uses x64 only).
-set(FRAMEWORK_PIN_SHA256_windows "07c96c9f781a378bdedfb5ef33e72f205a4c6d33d7b915c2cfd00b107f88b90b")
-set(FRAMEWORK_PIN_SHA256_linux "64cab92c8fe5e53f80185f4c25b1686b0e41c1a8beef29504bdd55ce4fab4154")
+set(FRAMEWORK_PIN_SHA256_windows "56ed287b3e54e0d83f2922ed3a2933cdf14986abe778de499dd68ef80b049a08")
+set(FRAMEWORK_PIN_SHA256_linux "f0864de3b3d2497bfb1fc047fca3157fda9cfaad86f016b349a97770e2b81455")

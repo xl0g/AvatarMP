@@ -46,6 +46,7 @@
 #include <logging/logger.h>
 #include <core_modules.h>
 #include <networking/network_client.h>
+#include <networking/replication/client_entities.h>
 #include <networking/replication/replication_manager.h>
 
 #include <glm/gtc/quaternion.hpp>
@@ -561,7 +562,8 @@ namespace AvatarMP::Core {
         if (report) {
             lastReport = GetTickCount64();
         }
-        replication->ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+        const Framework::Networking::Replication::ClientEntities entities(*replication);
+        entities.ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
             if (report) {
                 auto *asPlayer = dynamic_cast<Shared::Entities::PlayerEntity *>(entity);
                 Trace("entity %llu: %s, owner %s, at %.1f %.1f %.1f", static_cast<unsigned long long>(entity->GetNetworkID()), asPlayer ? asPlayer->nickname.c_str() : "(not a player)",

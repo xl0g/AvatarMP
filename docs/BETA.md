@@ -43,7 +43,7 @@ export AVATARMP_PUBLIC_SERVER="abc-def.gl.at.ply.gg 12345"
 
 ### 4. The server list
 Edit `scripts/servers.txt` (one server per line: `host|port|api|name|description|tags`). For live
-players and ping, add a playit.gg **TCP** tunnel to the server's HTTP API port **27016** and put its
+players and ping, add a playit.gg **TCP** tunnel to the server's HTTP API, served on the game port **27015** over TCP since Framework 44, and put its
 address in the `api` field; the server answers `GET /avatarmp` (players, names, max).
 
 ## Publishing a build

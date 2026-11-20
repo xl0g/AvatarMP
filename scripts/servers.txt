@@ -1,6 +1,6 @@
 # The launcher's server list, published by scripts/publish_beta.sh. One server per line:
 #   host|port|api|name|description|tag,tag
 # host/port: where players connect (UDP, e.g. the playit.gg tunnel); api: host:port of the server's
-# HTTP API (TCP tunnel to port 27016) for live players and ping, or empty.
+# HTTP API (TCP tunnel to the game port 27015, served over TCP since Framework 44) for live players and ping, or empty.
 # Example (replace with your tunnel addresses, then remove the #):
 # abc-def.gl.at.ply.gg|12345|abc-tcp.gl.at.ply.gg:23456|AvatarMP Official|Freeroam, PvP on.|Freeroam,PvP,EU

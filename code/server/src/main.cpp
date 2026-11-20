@@ -12,8 +12,8 @@ int main(int argc, char **argv) {
     Framework::Integrations::Server::InstanceOptions opts;
     opts.bindHost    = "0.0.0.0";
     opts.bindPort    = 27015;
-    opts.webBindHost = "0.0.0.0";
-    opts.webBindPort = 27016;
+    // The HTTP API (GET /avatarmp, POST /avatarmp/report, /avatarmp/test) is served on the game
+    // port over TCP: the Framework has no separate web port.
     opts.maxPlayers  = 16;
     opts.modName     = "AvatarMP";
     opts.modSlug     = "avatarmp_server";
