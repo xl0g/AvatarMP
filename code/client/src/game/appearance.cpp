@@ -971,6 +971,29 @@ namespace AvatarMP::Game {
         return WearGearBase(agent, baseGuid, &made, &removed, true);
     }
 
+    bool ReadWorn(uintptr_t agent, uint64_t worn[32][2]) {
+        __try {
+            const uintptr_t inv = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+            if (!inv) {
+                return false;
+            }
+            for (uint32_t slot = 0; slot < 32; ++slot) {
+                worn[slot][0] = worn[slot][1] = 0;
+                const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(inv + 0xA8 + slot * 8);
+                const uintptr_t item   = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
+                const uintptr_t type   = item ? *reinterpret_cast<const uintptr_t *>(item + 0x08) : 0;
+                if (type) {
+                    worn[slot][0] = *reinterpret_cast<const uint64_t *>(type + 0xC8);
+                    worn[slot][1] = *reinterpret_cast<const uint64_t *>(type + 0xD0);
+                }
+            }
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
     bool IsItemWorn(uintptr_t agent, uintptr_t item) {
         Resolve();
         if (!gFn.isEquipped || !item) {

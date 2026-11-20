@@ -721,6 +721,7 @@ namespace AvatarMP::Game {
             Look_t awayLook;
             uintptr_t client = 0; // its fake game client
             uintptr_t world  = 0; // the world it was added to
+            ULONGLONG checkAt = 0; // compare what it wears here and on our client's replica then
             bool spent       = false; // died: parked for good (its body is gone on the client)
             bool playerDied  = false; // its player was reported dead since it died
             ULONGLONG diedAt = 0;
@@ -1777,6 +1778,7 @@ namespace AvatarMP::Game {
                     if (report.empty()) {
                         report = "written: " + ApplyLook(it->agent, wanted, !own, true, false);
                     }
+                    it->checkAt = now + 3000;
                     Core::Trace("native: character %llu: player %llu's outfit changed, given live: %s", static_cast<unsigned long long>(it->index), static_cast<unsigned long long>(pose.playerId), report.c_str());
                 }
                 // Other changes: re-streaming does not work for players (they are relevant to every
@@ -1803,6 +1805,34 @@ namespace AvatarMP::Game {
                         it->look.isMale = wanted.isMale; // not tried again
                     }
                 }
+            }
+            // 3 s after a look change: what it wears on our server and what our client's replica of
+            // it wears, slot by slot, in the trace (where a change got lost, without guessing).
+            if (it->checkAt && now >= it->checkAt) {
+                it->checkAt = 0;
+                uintptr_t replica = 0;
+                {
+                    std::lock_guard lock(gLookMutex);
+                    if (const auto found = gReplicaOfPlayer.find(pose.playerId); found != gReplicaOfPlayer.end()) {
+                        replica = found->second;
+                    }
+                }
+                uint64_t server[32][2] {}, shown[32][2] {};
+                const bool serverOk = ReadWorn(it->agent, server), shownOk = replica && ReadWorn(replica, shown);
+                std::string diff;
+                int same = 0;
+                for (int slot = 0; slot < 32; ++slot) {
+                    if (server[slot][0] == shown[slot][0] && server[slot][1] == shown[slot][1]) {
+                        same += server[slot][0] || server[slot][1] ? 1 : 0;
+                        continue;
+                    }
+                    char one[96];
+                    std::snprintf(one, sizeof(one), " [%02X server %016llX%016llX, shown %016llX%016llX]", slot, static_cast<unsigned long long>(server[slot][0]), static_cast<unsigned long long>(server[slot][1]),
+                        static_cast<unsigned long long>(shown[slot][0]), static_cast<unsigned long long>(shown[slot][1]));
+                    diff += one;
+                }
+                Core::Trace("native: character %llu worn check: server %s, replica %s, %d slots alike%s", static_cast<unsigned long long>(it->index), serverOk ? "read" : "UNREADABLE", shownOk ? "read" : "UNREADABLE", same,
+                    diff.empty() ? ", none different" : diff.c_str());
             }
             // The server's copy follows too (5 times a second), so the game knows where it is (not
             // while it rides: its mount is moved instead).
