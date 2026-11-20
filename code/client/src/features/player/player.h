@@ -23,6 +23,10 @@ namespace AvatarMP::Features::Player {
         // The pose to show now; false while none has arrived.
         bool SamplePose(Framework::Utils::TransformSnapshot &pose);
 
+        // Our own avatar, as the shell finds it each frame (ownership arrives after construction, and
+        // the owner never gets its own entity's updates): told to the service once.
+        void MarkLocal();
+
         bool IsLocalPlayer() const {
             return _isLocal;
         }

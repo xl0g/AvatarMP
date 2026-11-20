@@ -573,6 +573,9 @@ namespace AvatarMP::Core {
                 return;
             }
             if (player->ownerGUID == self) {
+                if (auto *mine = dynamic_cast<Features::Player::Player *>(player)) {
+                    mine->MarkLocal();
+                }
                 if (hasLocal) {
                     // Sent with its velocity, so receivers can blend and extrapolate it.
                     const ULONGLONG now = GetTickCount64();
