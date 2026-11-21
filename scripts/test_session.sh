@@ -99,7 +99,6 @@ sleep 6 # the last 5 s window of checks
 
 # 2. The table: each phase's checks (lines of checks.log written during it), summed.
 tail -c +"$((checks_from + 1))" "$checks" > "$results/checks.log" 2>/dev/null || true
-cp -f "$marks" "$results/"
 python3 -I - "$results/checks.log" "$marks" <<'PY' | tee "$results/summary.txt"
 import re, sys
 from collections import OrderedDict
