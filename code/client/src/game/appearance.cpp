@@ -1308,6 +1308,60 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    namespace {
+        void ReadOutfitGuid(uintptr_t agent, uint64_t *outfit) {
+            __try {
+                const uintptr_t component = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                const uintptr_t state     = component ? *reinterpret_cast<const uintptr_t *>(component + 0x80) : 0;
+                if (state) {
+                    outfit[0] = *reinterpret_cast<const uint64_t *>(state + 0x30);
+                    outfit[1] = *reinterpret_cast<const uint64_t *>(state + 0x38);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+    } // namespace
+
+    std::string DescribeWorn(uintptr_t agent) {
+        uint64_t worn[32][2] {};
+        if (!agent || !ReadWorn(agent, worn)) {
+            return "(unreadable)";
+        }
+        std::string out;
+        for (int slot = 0; slot < 32; ++slot) {
+            if (!worn[slot][0] && !worn[slot][1]) {
+                continue;
+            }
+            uint8_t guid[16];
+            std::memcpy(guid, worn[slot], 16);
+            const uintptr_t type = FindItemType(guid);
+            char name[96] {"?"};
+            uint32_t visual = 0;
+            if (type) {
+                ReadSmallString(type + 0x98, name, sizeof(name));
+                ReadU32(type + 0x134, &visual);
+            }
+            char one[160];
+            std::snprintf(one, sizeof(one), "%s%02X:%s%s", out.empty() ? "" : " ", slot, name, visual ? (" (vis " + std::to_string(visual) + ")").c_str() : "");
+            out += one;
+        }
+        // The outfit (a whole set: *(S+0x80)+0x30/+0x38, remote_appearance.md 4), on server agents.
+        uint64_t outfit[2] {};
+        ReadOutfitGuid(agent, outfit);
+        if (outfit[0] || outfit[1]) {
+            uint8_t guid[16];
+            std::memcpy(guid, outfit, 16);
+            const uintptr_t type = FindItemType(guid);
+            char name[96] {"?"};
+            if (type) {
+                ReadSmallString(type + 0x98, name, sizeof(name));
+            }
+            out += std::string("; outfit ") + name;
+        }
+        return out;
+    }
+
     Look BackOverrides(const Look &look) {
         const auto catalog = GetCatalog();
         if (catalog.empty()) {

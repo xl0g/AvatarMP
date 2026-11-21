@@ -1408,6 +1408,9 @@ namespace AvatarMP::Game {
             Core::Checks::Record("look.backed", replica && missing == 0, static_cast<float>(__popcnt(missing)), "player %llu: outfit keys asked 0x%x, gear visual keys worn on the replica 0x%x, unbacked 0x%x",
                 static_cast<unsigned long long>(playerId), askedKeys, wornKeys, missing);
         }
+        Core::Trace("native: character %llu wears on our server: %s", static_cast<unsigned long long>(index), DescribeWorn(agent).c_str());
+        Core::Trace("native: character %llu wears on its replica: %s", static_cast<unsigned long long>(index), replica ? DescribeWorn(replica).c_str() : "no replica");
+        Core::Trace("native: we wear on our server: %s", DescribeWorn(gLocalForRespawn).c_str());
         Core::Checks::Record("look.outfit", replica && serverOverrides == replicaOverrides, 1.0f, "player %llu: outfit server [%s], replica [%s]", static_cast<unsigned long long>(playerId), serverOverrides.c_str(),
             replicaOverrides.c_str());
     }

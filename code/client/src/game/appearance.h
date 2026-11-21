@@ -95,6 +95,9 @@ namespace AvatarMP::Game {
     Look BackOverrides(const Look &look);
     // The visual keys (type+0x134) of what the agent wears, as bits. Server thread.
     uint32_t WornVisualKeys(uintptr_t agent);
+    // What the agent wears, slot by slot ("02:item_gear_assembled_leg (vis 5)"), and its outfit set
+    // (server agents). Server thread.
+    std::string DescribeWorn(uintptr_t agent);
 
     std::string ApplyLook(uintptr_t agent, const Look &look, bool shared, bool clone, bool items = true);
     // A character going for good (native leave): what was made for it forgotten. Server thread.

@@ -31,6 +31,9 @@ namespace AvatarMP::Game {
     Mount GetLocalMount();
     // The client replica of the player's mount, as last drawn (0 if none seen).
     uintptr_t MountReplicaOf(uint64_t playerId);
+    // Main thread, every frame: the native riders' replicas against their mounts (ride.* checks) and
+    // our own rider against our own mount (calib: lines).
+    void MeasureNativeRiders();
     std::string CaptureMountAnimation(bool all);
     void ApplyMountAnimation(uint64_t playerId, const std::string &data);
 

@@ -1,0 +1,10 @@
+# The observer's outfit-piece redraw (vanity-override callback 0x143799CB0) and what it calls.
+143799CB0 VanityOverrides_Changed
+1437841B0 OverrideEntryOfKey          # (state+0x20, &key)
+1409496B0 ListIndexOf                 # (list+0x58, item GUID): -1 when absent
+143737D40 Display_Attach              # (display, item, 0)
+143823300 Display_Clear               # (display, &slot)
+144452A50 Item_Prepare
+1436F4C20 Component_Refresh
+1441E7260 ResolveById
+1441E8A60 DisplayOf

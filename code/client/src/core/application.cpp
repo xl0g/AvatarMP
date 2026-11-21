@@ -759,6 +759,7 @@ namespace AvatarMP::Core {
         Checks::Flush();
         CallTrace::Poll();
         TestSwitches::Poll();
+        Game::MeasureNativeRiders();
         GetImGUI()->PushWidget([this]() {
             Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_RIGHT_BOTTOM, fmt::format("AvatarMP {}", AvatarMP::Version::rel));
             if (_showDebugOverlay && !_remotePlayers.empty()) {
