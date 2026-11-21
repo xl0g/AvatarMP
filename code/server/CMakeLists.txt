@@ -1,8 +1,12 @@
+# Features are globbed (project_architecture.md 2.1): adding one needs no edit here.
+file(GLOB_RECURSE AVATARMP_SERVER_FEATURES CONFIGURE_DEPENDS "src/features/*/*.cpp")
+
 set(AVATARMP_SERVER_FILES
     src/main.cpp
     src/core/server.cpp
     ../shared/register_entities.cpp
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
+    ${AVATARMP_SERVER_FEATURES}
 )
 
 add_executable(AvatarMPServer ${AVATARMP_SERVER_FILES})

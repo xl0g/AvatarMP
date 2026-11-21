@@ -90,6 +90,9 @@ namespace AvatarMP {
     } // namespace
 
     void Server::PostInit() {
+        _recordingService = std::make_unique<Features::Recording::RecordingService>(*this, [this](const std::string &text) {
+            Say(text);
+        });
         // Players stream within PlayerEntity::kStreamRange of each other (set on every avatar and bot
         // below), with a margin before they stream out again.
         if (auto *replication = Replication(*this)) {
@@ -207,6 +210,7 @@ namespace AvatarMP {
                 relayed.part     = payload.part > 2 ? 0 : payload.part; // 2: movement block
                 relayed.data     = payload.data;
                 net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, sender.Connection(), Framework::Networking::Channel::Presentation);
+                _recordingService->NotifyAnimationState(senderId, relayed.part, relayed.data);
                 PostToTick([this, senderId, part = relayed.part, data = payload.data]() {
                     OnAnimationState(senderId, part, data);
                 });
@@ -221,6 +225,7 @@ namespace AvatarMP {
                 relayed.playerId = senderId;
                 relayed.entries  = payload.entries;
                 net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, sender.Connection(), Framework::Networking::Channel::Presentation);
+                _recordingService->NotifyShots(senderId, relayed.entries);
                 PostToTick([this, senderId, at = Seconds(), entries = payload.entries]() {
                     if (senderId == _anchorId && _botMode == BotMode::Follow) {
                         _botShots.emplace_back(at, entries);
@@ -232,6 +237,10 @@ namespace AvatarMP {
             net->RegisterRPC<Shared::RPC::Damage>([this, net](const Shared::RPC::Damage &payload, Sender sender, EntityWorld &world) {
                 const uint64_t senderId = sender.Avatar();
                 if (!senderId || payload.amount <= 0.0f || payload.amount > 10000.0f) {
+                    return;
+                }
+                // A replay has no game to be hurt in.
+                if (_recordingService->IsReplay(payload.targetId)) {
                     return;
                 }
                 std::string senderName, targetName;
@@ -283,6 +292,7 @@ namespace AvatarMP {
                 relayed.playerId = senderId;
                 relayed.entries  = payload.entries;
                 net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, sender.Connection(), Framework::Networking::Channel::Presentation);
+                _recordingService->NotifyArrows(senderId, relayed.entries);
                 PostToTick([this, senderId, at = Seconds(), entries = payload.entries]() {
                     if (senderId == _anchorId && _botMode == BotMode::Follow) {
                         _botArrows.emplace_back(at, entries);
@@ -310,6 +320,9 @@ namespace AvatarMP {
     }
 
     void Server::PreShutdown() {
+        if (_recordingService) {
+            _recordingService->Reset();
+        }
         Framework::Logging::GetLogger("AvatarMP")->info("Server shutting down");
     }
 
@@ -333,6 +346,7 @@ namespace AvatarMP {
         RunTickTasks();
         RunTestCommands();
         UpdateBot();
+        _recordingService->Update();
         LogPlayerPositions();
         UpdateInfo();
         SendRules();
@@ -352,8 +366,8 @@ namespace AvatarMP {
             for (std::string arg; in >> arg;) {
                 args.push_back(arg);
             }
-            if (word == "bot") {
-                HandleCommand(_anchorId, "bot", args);
+            if (word == "bot" || word == "rec") {
+                HandleCommand(_anchorId, word, args);
             }
             else if (word == "items") {
                 _botItems.clear();
@@ -789,6 +803,11 @@ namespace AvatarMP {
             _rulesSent.clear(); // sent again to everyone
             return;
         }
+        // /rec list | play <file|latest> [nickname] [loop] [here] | stop | split (features/recording).
+        if (command == "rec") {
+            _recordingService->HandleCommand(senderNetworkId, args);
+            return;
+        }
         if (command != "bot") {
             Say(fmt::format("Unknown command /{}", command));
             return;
@@ -847,7 +866,7 @@ namespace AvatarMP {
             Say(_botLook < 0 ? "The bot looks like you." : fmt::format("The bot is {} with a random face.", how));
         }
         else {
-            Say("/bot follow | stand | record | stop | play | off | look [male|female]   -   also /tp <name>, /heal [name], /revive <name>, /time <hour>|off");
+            Say("/bot follow | stand | record | stop | play | off | look [male|female]   -   /rec list | play | stop | split   -   also /tp <name>, /heal [name], /revive <name>, /time <hour>|off");
         }
     }
 
@@ -922,7 +941,7 @@ namespace AvatarMP {
         last = now;
         std::vector<std::string> names;
         replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
-            if (player.Id() != _botId.load()) {
+            if (player->ownerGUID != MafiaNet::UNASSIGNED_PEER_GUID) { // not the bots, not replays
                 names.push_back(player->nickname);
             }
         });

@@ -4,6 +4,7 @@
 #include <networking/replication/world.h>
 
 #include "shared/features/player/player_entity.h"
+#include "features/recording/recording_service.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -115,6 +116,9 @@ namespace AvatarMP {
         bool _recordingNow         = false;
         double _recordingStartedAt = 0.0;
         double _playStartedAt      = 0.0;
+
+        // Every real player's session on disk, and replays of them (rec ...).
+        std::unique_ptr<Features::Recording::RecordingService> _recordingService;
 
         void LogPlayerPositions();
         // For the launcher's server list (GET /avatarmp on the HTTP API port): who is playing,
