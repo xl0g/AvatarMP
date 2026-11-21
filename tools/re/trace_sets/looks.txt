@@ -1,0 +1,7 @@
+# Looks on the observer (docs/re/remote_appearance.md 3): the client state callbacks, the inventory
+# lookup of an override key and the character display rebuild.
+143797A30 Client_GearOverrides_Changed   # state 0x1499A21E0 callback: each override key looked up in the replica's inventory
+143799CB0 Client_VanityOverrides_Changed # state 0x1499A2118 (S+0x60) callback
+14377F840 Inventory_FindItem             # replica inventory lookup of an item GUID
+1438173F0 Display_Step2
+1436F0CE0 Display_Step3

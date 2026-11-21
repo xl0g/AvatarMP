@@ -68,6 +68,7 @@ sleep 10
 mkdir -p "$results" "$recordings"
 cp -f "$repo/tests/recordings/ride_direhorse.rec" "$recordings/scenario_ride.rec"
 marks="$results/phases.tsv"
+calltrace_cmd="$game/AvatarMP/calltrace.cmd"
 : > "$marks"
 checks_from=$(stat -c %s "$checks" 2>/dev/null || echo 0)
 calltrace_from=$(stat -c %s "$game/AvatarMP/calltrace.log" 2>/dev/null || echo 0)
@@ -87,11 +88,14 @@ run_phase() {
 phase_spawn() { send "rec stop"; send "bot off"; hold 3; send "items ${look_a[*]}"; send "bot stand"; hold 20; }
 phase_gender_female() { send "bot look female"; hold 15; }
 phase_gender_male() { send "bot look male"; hold 15; }
-phase_items() { send "items ${look_b[*]}"; hold 15; }
+phase_items() {
+    printf 'start looks\n' > "$calltrace_cmd"; hold 2
+    send "items ${look_b[*]}"; hold 15
+    printf 'stop\n' > "$calltrace_cmd"
+}
 phase_respawn() { send "bot off"; hold 6; send "items ${look_a[*]}"; send "bot stand"; hold 20; }
 # The ride is also call-traced (core/call_trace.h, set tools/re/trace_sets/riding.txt): the riding path
 # as this client's game runs it for the replayed rider's replica.
-calltrace_cmd="$game/AvatarMP/calltrace.cmd"
 phase_ride() {
     send "bot off"; hold 3
     printf 'start riding\n' > "$calltrace_cmd"; hold 2
