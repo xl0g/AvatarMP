@@ -38,6 +38,11 @@ namespace AvatarMP::Core::CallTrace {
         std::mutex gFileMutex;
         FILE *gFile = nullptr;
         std::string gLastCommand;
+        // "filter <hex>...": only calls with one of these values in rcx/rdx/r8/r9 are logged (an
+        // entity whose writers are wanted, among the calls for every other one).
+        constexpr size_t kMaxFilter = 8;
+        std::atomic<uint64_t> gFilter[kMaxFilter] {};
+        std::atomic<size_t> gFilterCount {0};
         ULONGLONG gPolledAt = 0;
         uintptr_t gBase     = 0;
 
@@ -53,6 +58,16 @@ namespace AvatarMP::Core::CallTrace {
         // Called by every stub. regs: [0] r9, [1] r8, [2] rdx, [3] rcx, [4] return address.
         void __fastcall LogCall(uint64_t index, const uint64_t *regs) {
             Function *function = gFunctions[index];
+            if (const size_t filters = gFilterCount.load(std::memory_order_relaxed)) {
+                bool match = false;
+                for (size_t f = 0; f < filters && !match; ++f) {
+                    const uint64_t want = gFilter[f].load(std::memory_order_relaxed);
+                    match = regs[0] == want || regs[1] == want || regs[2] == want || regs[3] == want;
+                }
+                if (!match) {
+                    return;
+                }
+            }
             const uint32_t n   = function->calls.fetch_add(1, std::memory_order_relaxed);
             if (n >= kLoggedPerFunction) {
                 return;
@@ -237,15 +252,37 @@ namespace AvatarMP::Core::CallTrace {
         if (!in) {
             return;
         }
-        std::string command;
+        std::string command, line, filter;
         std::getline(in, command);
+        while (std::getline(in, line)) {
+            if (line.rfind("filter", 0) == 0) {
+                filter = line.substr(6);
+            }
+        }
         while (!command.empty() && (command.back() == '\r' || command.back() == ' ')) {
             command.pop_back();
         }
-        if (command == gLastCommand) {
+        if (command + "|" + filter == gLastCommand) {
             return;
         }
-        gLastCommand = command;
+        gLastCommand = command + "|" + filter;
+        {
+            std::istringstream values(filter);
+            std::string text;
+            size_t n = 0;
+            gFilterCount = 0;
+            while (values >> text && n < kMaxFilter) {
+                try {
+                    gFilter[n++] = std::stoull(text, nullptr, 16);
+                }
+                catch (...) {
+                }
+            }
+            gFilterCount = n;
+            if (n) {
+                Trace("calltrace: only calls naming %zu given values are logged", n);
+            }
+        }
         if (command.rfind("start ", 0) == 0) {
             Start(command.substr(6));
         }

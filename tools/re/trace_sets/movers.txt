@@ -1,0 +1,8 @@
+# Who moves an entity: the engine's position/transform setters and the riding pieces that call them.
+# Use with "filter <entity>" (calltrace.cmd second line) to keep one entity's calls.
+142E02530 Entity_SetPosition
+142E07500 Entity_SetTransform
+14295D5D0 CharState_SetTransform
+1440E2760 RidingContextRemote_Update
+143CFDF00 AttachRiderToMount
+143AEABF0 NpcController_Ridden
