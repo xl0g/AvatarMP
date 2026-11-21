@@ -84,4 +84,7 @@ namespace AvatarMP::Game {
 
     // The NPC config name of an agent (a client or server entity), or false.
     bool ReadAgentConfigName(uintptr_t agent, char *name, size_t size);
+    // The NPC config the game makes a mount of that type from (0 ikran, 1 direhorse: cfg+0x7A8), found
+    // in the config database once it is read; empty before.
+    std::string MountConfigOf(int type);
 } // namespace AvatarMP::Game

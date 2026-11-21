@@ -2,10 +2,14 @@
 
 #include "native_mount.h"
 
+#include "server_world.h"
+
 #include "core/trace.h"
 
 #include <atomic>
 #include <cstring>
+#include <mutex>
+#include <string>
 #include <iterator>
 
 namespace AvatarMP::Game::NativeMount {
@@ -95,22 +99,25 @@ namespace AvatarMP::Game::NativeMount {
     }
 
     namespace {
-        // Mount configs (their config gives the NPC its own mount type and the ridden context). The
-        // ikran's: "wildlife_banshee_friendly" is a wild one (own mount type -1, refused, 2026-11-21);
-        // the "_mounted" one mirrors the direhorse's, "wildlife_banshee_mount" is the next candidate.
-        const char *const kIkranConfigs[] = {"wildlife_banshee_friendly_mounted", "wildlife_banshee_mount"};
-        std::atomic<size_t> gIkranConfig {0};
+        // The mount config of each type, as the game's config database says (server_world.h
+        // MountConfigOf); a name of ours only until the database is read. ("wildlife_banshee_friendly"
+        // and "..._friendly_mounted" are wild ikrans: own mount type -1, refused, 2026-11-21.)
+        std::string gConfigs[2] {"wildlife_banshee_mount", "wildlife_direhorse_friendly_mounted"};
+        std::mutex gConfigsMutex;
     } // namespace
 
     const char *ConfigFor(int type) {
-        return type == 0 ? kIkranConfigs[gIkranConfig.load() % std::size(kIkranConfigs)] : "wildlife_direhorse_friendly_mounted";
+        const int t = type == 0 ? 0 : 1;
+        std::lock_guard lock(gConfigsMutex);
+        if (const std::string found = MountConfigOf(t); !found.empty() && found != gConfigs[t]) {
+            Core::Trace("ride: %s mounts from the config database: %s", t == 0 ? "ikran" : "direhorse", found.c_str());
+            gConfigs[t] = found;
+        }
+        return gConfigs[t].c_str();
     }
 
     void ConfigRefused(int type) {
-        if (type == 0) {
-            const size_t next = (gIkranConfig.fetch_add(1) + 1) % std::size(kIkranConfigs);
-            Core::Trace("ride: ikran config refused, next: %s", kIkranConfigs[next]);
-        }
+        Core::Trace("ride: the %s config %s made no mount", type == 0 ? "ikran" : "direhorse", ConfigFor(type));
     }
 
     bool ReadGuid(uintptr_t agent, uint64_t guid[2]) {

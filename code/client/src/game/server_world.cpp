@@ -97,7 +97,24 @@ namespace AvatarMP::Game {
             }
         }
 
-        // Writes every NPC config (UUID and name) to npc_configs.txt in the client folder, once.
+        // The mount configs found in the database, per mount type (0 ikran, 1 direhorse): the game's
+        // own say on what can be ridden (cfg+0x7A8, docs/re/mounts.md 0).
+        std::mutex gMountConfigMutex;
+        std::string gMountConfig[2];
+
+        // How fit a mount config's name is to give a remote player's mount (lower is better): the plain
+        // friendly one, not a quest, expansion, NG+, debug or rider-included variant.
+        int MountConfigRank(const std::string &name) {
+            int rank = static_cast<int>(name.size());
+            for (const char *bad : {"_ng", "dlc", "mq", "debug", "with_rider", "test", "gym", "onrails", "bonding", "donothing", "target"}) {
+                if (name.find(bad) != std::string::npos) {
+                    rank += 1000;
+                }
+            }
+            return rank;
+        }
+
+        // Writes every NPC config (UUID, name, mount type) to npc_configs.txt in the client folder, once.
         void DumpConfigDatabase() {
             uintptr_t realm = 0, db = 0, entries = 0;
             uint32_t count = 0;
@@ -120,12 +137,22 @@ namespace AvatarMP::Game {
                 uintptr_t uuid0 = 0, uuid1 = 0, config = 0;
                 char name[160] {};
                 if (ReadPointer(entry, &uuid0) && ReadPointer(entry + 8, &uuid1) && ReadPointer(entry + 0x10, &config) && config && ReadEngineString(config + kConfigName, name, sizeof(name))) {
-                    fprintf(file, "%016llX%016llX  %p  %s\n", static_cast<unsigned long long>(uuid0), static_cast<unsigned long long>(uuid1), reinterpret_cast<void *>(config), name);
+                    uint32_t mountType = 0xFFFFFFFF;
+                    ReadU32(config + 0x7A8, &mountType);
+                    fprintf(file, "%016llX%016llX  %p  mount %2d  %s\n", static_cast<unsigned long long>(uuid0), static_cast<unsigned long long>(uuid1), reinterpret_cast<void *>(config),
+                        static_cast<int>(mountType), name);
                     ++named;
+                    if (mountType <= 1) {
+                        std::lock_guard lock(gMountConfigMutex);
+                        std::string &best = gMountConfig[mountType];
+                        if (best.empty() || MountConfigRank(name) < MountConfigRank(best)) {
+                            best = name;
+                        }
+                    }
                 }
             }
             fclose(file);
-            Core::Trace("server: %u NPC configs (%u named) written to npc_configs.txt", count, named);
+            Core::Trace("server: %u NPC configs (%u named) written to npc_configs.txt; mount configs: ikran %s, direhorse %s", count, named, MountConfigOf(0).c_str(), MountConfigOf(1).c_str());
         }
 
         // --- Test spawn (F9) and despawn (F10) of an NPC near the player ---
@@ -1279,6 +1306,14 @@ namespace AvatarMP::Game {
             return;
         }
         CallDespawn(manager, group);
+    }
+
+    std::string MountConfigOf(int type) {
+        if (type < 0 || type > 1) {
+            return {};
+        }
+        std::lock_guard lock(gMountConfigMutex);
+        return gMountConfig[type];
     }
 
     bool ReadNpcGroup(uintptr_t record, uint64_t group[2]) {

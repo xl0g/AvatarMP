@@ -580,7 +580,10 @@ namespace AvatarMP::Game {
             const bool ready = ReadGuid(gPendingMount, guid) && (guid[0] || guid[1]);
             if (ready) {
                 const bool linked = Link(localAgent, gPendingMount, 1); // instant mount-up (up 0) for both kinds
-                Core::Trace("mount: our %s ready (GUID %016llX %016llX), mounted %s", gPendingType == 0 ? "ikran" : "direhorse", static_cast<unsigned long long>(guid[0]), static_cast<unsigned long long>(guid[1]), linked ? "yes" : "NO");
+                char config[96] {"?"};
+                ReadAgentConfigName(gPendingMount, config, sizeof(config));
+                Core::Trace("mount: our %s ready (GUID %016llX %016llX, config %s), mounted %s", gPendingType == 0 ? "ikran" : "direhorse", static_cast<unsigned long long>(guid[0]),
+                    static_cast<unsigned long long>(guid[1]), config, linked ? "yes" : "NO");
                 gPendingMount = 0;
             }
             else if (GetTickCount64() - gPendingSince > 10000) {
