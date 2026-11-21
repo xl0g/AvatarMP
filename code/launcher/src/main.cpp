@@ -954,6 +954,61 @@ namespace {
         }
     }
 
+    // The shared baseline save (data/baseline.save, published as AvatarMP/baseline.save): a late
+    // base-game save whose progression opens what freeroam needs (ikran, mounts, regions). Every save
+    // slot of the game's Ubisoft save folders (savegames/<account>/<product>/*.save) is replaced by it
+    // before the game starts; the player's own is kept once beside it as *.save.before-avatarmp.
+    // Multiplayer sessions never write it (the client blocks saving).
+    void InstallBaselineSave() {
+        std::error_code error;
+        const fs::path baseline = gGame / L"AvatarMP" / L"baseline.save";
+        if (!fs::exists(baseline, error)) {
+            return;
+        }
+        const std::string wanted = Sha256(baseline);
+        std::vector<fs::path> roots {gGame.parent_path().parent_path() / L"savegames"};
+        if (const wchar_t *programs = _wgetenv(L"ProgramFiles(x86)")) {
+            roots.push_back(fs::path(programs) / L"Ubisoft" / L"Ubisoft Game Launcher" / L"savegames");
+        }
+        int installed = 0, already = 0;
+        for (const fs::path &root : roots) {
+            if (!fs::is_directory(root, error)) {
+                continue;
+            }
+            for (const auto &account : fs::directory_iterator(root, error)) {
+                for (const wchar_t *product : {L"4740", L"5093"}) {
+                    const fs::path folder = account.path() / product;
+                    if (!fs::is_directory(folder, error)) {
+                        continue;
+                    }
+                    for (const auto &file : fs::directory_iterator(folder, error)) {
+                        if (file.path().extension() != L".save") {
+                            continue;
+                        }
+                        if (Sha256(file.path()) == wanted) {
+                            ++already;
+                            continue;
+                        }
+                        const fs::path kept = fs::path(file.path().wstring() + L".before-avatarmp");
+                        if (!fs::exists(kept, error)) {
+                            fs::copy_file(file.path(), kept, error);
+                        }
+                        if (fs::copy_file(baseline, file.path(), fs::copy_options::overwrite_existing, error)) {
+                            ++installed;
+                            Log("baseline save installed in " + Narrow(file.path().wstring()) + " (the previous one kept as .before-avatarmp)");
+                        }
+                        else {
+                            Log("baseline save NOT installed in " + Narrow(file.path().wstring()) + ": " + error.message());
+                        }
+                    }
+                }
+            }
+        }
+        if (!installed && !already) {
+            Log("baseline save: no save slot found (start the game once from Ubisoft Connect to create one)");
+        }
+    }
+
     void Connect(const std::string &host, int port, const std::string &name) {
         {
             std::lock_guard lock(gState.mutex);
@@ -998,6 +1053,7 @@ namespace {
             SetSetting("last_api", api);
         }
         Log("connect to " + name + " (" + host + ":" + std::to_string(port) + ") as " + nickname);
+        InstallBaselineSave();
         // launch=direct (the default): afop.exe started here; launch=uplay: through Ubisoft Connect.
         if (Setting("launch") == "uplay") {
             const std::wstring launch = std::wstring(L"uplay://launch/") + kUbisoftGameId + L"/0";

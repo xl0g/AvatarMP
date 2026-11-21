@@ -49,6 +49,7 @@ rsync -a --exclude dinput8.dll --exclude AvatarMPLauncher.exe --exclude afop_dum
     --exclude 'vulkan-1.dll' --exclude 'vk_swiftshader*' --exclude item_catalog.txt --exclude npc_configs.txt --exclude server.txt --exclude imgui.ini \
     --exclude '*.pdb' --exclude '*.ilk' --exclude '*.lib' --exclude '*.exp' "$bin/" "$stage/AvatarMP/"
 cp "$bin/dinput8.dll" "$stage/"
+cp "$repo/data/baseline.save" "$stage/AvatarMP/baseline.save"
 for dll in "${runtime[@]}"; do
     cp "$repo/_external/redist/$dll.dll" "$stage/"
 done

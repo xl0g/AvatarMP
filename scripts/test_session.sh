@@ -70,6 +70,7 @@ cp -f "$repo/tests/recordings/ride_direhorse.rec" "$recordings/scenario_ride.rec
 marks="$results/phases.tsv"
 : > "$marks"
 checks_from=$(stat -c %s "$checks" 2>/dev/null || echo 0)
+calltrace_from=$(stat -c %s "$game/AvatarMP/calltrace.log" 2>/dev/null || echo 0)
 
 run_phase() {
     local name=$1
@@ -88,7 +89,16 @@ phase_gender_female() { send "bot look female"; hold 15; }
 phase_gender_male() { send "bot look male"; hold 15; }
 phase_items() { send "items ${look_b[*]}"; hold 15; }
 phase_respawn() { send "bot off"; hold 6; send "items ${look_a[*]}"; send "bot stand"; hold 20; }
-phase_ride() { send "bot off"; hold 3; send "rec play scenario_ride.rec $nick here"; hold 48; send "rec stop"; hold 4; }
+# The ride is also call-traced (core/call_trace.h, set tools/re/trace_sets/riding.txt): the riding path
+# as this client's game runs it for the replayed rider's replica.
+calltrace_cmd="$game/AvatarMP/calltrace.cmd"
+phase_ride() {
+    send "bot off"; hold 3
+    printf 'start riding\n' > "$calltrace_cmd"; hold 2
+    send "rec play scenario_ride.rec $nick here"; hold 48
+    printf 'stop\n' > "$calltrace_cmd"
+    send "rec stop"; hold 4
+}
 
 for phase in spawn gender_female gender_male items respawn ride; do
     run_phase "$phase"
@@ -96,6 +106,9 @@ done
 send "bot off"
 send "rec stop"
 sleep 6 # the last 5 s window of checks
+
+# The call trace of this session (its part of calltrace.log).
+[[ -f "$game/AvatarMP/calltrace.log" ]] && tail -c +"$((calltrace_from + 1))" "$game/AvatarMP/calltrace.log" > "$results/calltrace.log"
 
 # 2. The table: each phase's checks (lines of checks.log written during it), summed.
 tail -c +"$((checks_from + 1))" "$checks" > "$results/checks.log" 2>/dev/null || true
