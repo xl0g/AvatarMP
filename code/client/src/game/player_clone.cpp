@@ -1586,16 +1586,15 @@ namespace AvatarMP::Game {
                 placedAt = now;
                 PlaceEntity(character.agent, placed, pose.heading);
             }
-            // The server's copy follows otherwise (5 times a second), so the game knows where it is.
-            // The teleport is answered every tick until done, as the owner's game client would: never
-            // answered, the character stayed where it was made (the world's start point), 24 to 129 m
-            // from its replica (test session 2026-11-21).
+            // Without movement blocks (a bot, or between a replay's blocks): placed on the player's pose
+            // every tick as the block path places it. Teleporting it 5 times a second kept its teleport
+            // controller busy, which pins the entity to the teleport's start (clone_context_tick.md 3):
+            // it stayed where it was made, 24 to 1384 m from its replica (test sessions 2026-11-21).
+            // Any teleport still pending is answered as its game client would.
             else if (!IsDeadHere(character.playerId)) {
-                if (now - placedAt >= 200) {
-                    placedAt = now;
-                    Teleport(character.agent, pose.position, pose.heading);
-                }
+                placedAt = now;
                 SettleTeleport(character.agent);
+                PlaceEntity(character.agent, pose.position, pose.heading);
             }
         }
         // Mounts of the remote players who ride, the fallback's puppets (with none listed, any left

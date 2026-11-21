@@ -5,7 +5,6 @@
 1410849E0 RidingReceiver               # server receiver of a guest's riding block (recv, hdr, block)
 142968B90 WriteRidingBlock             # riding context slot 32: writes the riding block (client side runs it for the local player)
 # Client side (observer replicas and our own avatar)
-143CB5190 RemotePose_Update            # remote pose interpolation, per remote player per frame
 143CFA790 ApplyRidingSnapshot          # mode-2 snapshot: riding data into *(cs+0x50), rs+4 = 1
 143CF7A80 ApplyOnFootSnapshot          # mode-1 snapshot: rs+4 = 0
 1440EA570 Transition_ToRidingRemote    # enter the remote riding context

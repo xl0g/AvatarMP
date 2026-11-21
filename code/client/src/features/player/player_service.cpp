@@ -7,6 +7,7 @@
 
 #include "core/checks.h"
 #include "core/trace.h"
+#include "game/guest_movement.h"
 #include "game/native_mount.h"
 #include "game/player_clone.h"
 #include "game/pvp.h"
@@ -621,8 +622,8 @@ namespace AvatarMP::Features::Player {
                 if (Game::NativeMount::ReadPosition(character.agent, at) && Game::NativeMount::ReadPosition(replica, replicaAt)) {
                     const float dx = at[0] - replicaAt[0], dy = at[1] - replicaAt[1], dz = at[2] - replicaAt[2];
                     const float gap = std::sqrt(dx * dx + dy * dy + dz * dz);
-                    Core::Checks::Record("replica.place", gap < 2.0f, gap, "player %llu's replica %.2f m from its character (%.1f %.1f %.1f / %.1f %.1f %.1f)", U(character.playerId), gap, replicaAt[0], replicaAt[1],
-                        replicaAt[2], at[0], at[1], at[2]);
+                    Core::Checks::Record("replica.place", gap < 2.0f, gap, "player %llu's replica %.2f m from its character (%.1f %.1f %.1f / %.1f %.1f %.1f), moved by %s, teleport state %d", U(character.playerId), gap,
+                        replicaAt[0], replicaAt[1], replicaAt[2], at[0], at[1], at[2], Game::IsNativelyMoved(character.playerId) ? "its movement blocks" : "teleports", Game::TeleportState(character.agent));
                 }
             }
         }

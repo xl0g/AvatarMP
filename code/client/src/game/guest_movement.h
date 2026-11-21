@@ -60,6 +60,8 @@ namespace AvatarMP::Game {
     // it), the teleport acknowledged as a client's "teleport done" would, then the movement context's
     // update that applies it. Returns the teleport state seen (-1: none).
     int SettleTeleport(uintptr_t agent);
+    // Read only: the agent's teleport controller state (tp+0xC8), -1 without one.
+    int TeleportState(uintptr_t agent);
 
     // An agent's state block of a type (descRva: the RVA of the type's descriptor global, u16 id at
     // +0xD4), from its replicated state container *(agent+0x7A8); 0 if none. Server agents and client

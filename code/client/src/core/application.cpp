@@ -9,6 +9,7 @@
 #include "trace.h"
 
 #include "game/guest_movement.h"
+#include "game/native_mount.h"
 #include "game/player_clone.h"
 #include "game/session_guard.h"
 #include "game/session_start.h"
@@ -143,6 +144,9 @@ namespace AvatarMP::Core {
         Game::InitCamera();
         Game::InitPuppetAnimation();
         Game::InitNativePlayers();
+        // The native mount steps check their functions' first bytes once, now: later, a call trace
+        // (core/call_trace.h) hooking the same functions made them look foreign (2026-11-21).
+        Game::NativeMount::Resolve();
         Game::InitSessionGuard();
         Game::InitSessionStart();
         Game::InitShots(0);

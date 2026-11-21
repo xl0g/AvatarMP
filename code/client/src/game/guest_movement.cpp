@@ -468,6 +468,16 @@ namespace AvatarMP::Game {
         return state;
     }
 
+    int TeleportState(uintptr_t agent) {
+        __try {
+            const uintptr_t tp = agent ? *reinterpret_cast<const uintptr_t *>(agent + 0x6A8) : 0;
+            return tp ? *reinterpret_cast<const int *>(tp + 0xC8) : -1;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return -1;
+        }
+    }
+
     uintptr_t StateBlockOf(uintptr_t agent, uintptr_t descRva) {
         return agent && Resolve() ? BlockOf(agent, descRva) : 0;
     }
