@@ -1337,6 +1337,9 @@ namespace AvatarMP::Game {
         else {
             // The game's own requests when usable (and the character has its own data).
             report = ownData ? RequestOutfit(agent, wanted) : std::string();
+            if (!report.empty()) {
+                report += ", " + ClearRemovedOutfit(agent, previous, wanted);
+            }
         }
         if (!report.empty() && !genderFirst) {
             report += ", " + RequestGear(agent, previous, wanted);
@@ -1403,6 +1406,11 @@ namespace AvatarMP::Game {
                     }
                 }
             }
+            // Exactly the outfit keys asked are set on our server (a piece taken out of the look is
+            // cleared, not left drawn).
+            const uint32_t serverKeys = ReplicatedOverrideKeys(agent);
+            Core::Checks::Record("look.asked", serverKeys == askedKeys, static_cast<float>(__popcnt(serverKeys ^ askedKeys)), "player %llu: outfit keys asked 0x%x, set on our server 0x%x",
+                static_cast<unsigned long long>(playerId), askedKeys, serverKeys);
             const uint32_t wornKeys = replica ? WornVisualKeys(replica) : 0;
             const uint32_t missing  = askedKeys & ~wornKeys;
             Core::Checks::Record("look.backed", replica && missing == 0, static_cast<float>(__popcnt(missing)), "player %llu: outfit keys asked 0x%x, gear visual keys worn on the replica 0x%x, unbacked 0x%x",

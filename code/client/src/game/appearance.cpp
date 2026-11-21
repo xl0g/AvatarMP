@@ -1051,6 +1051,19 @@ namespace AvatarMP::Game {
         return DescribeOverrides(StateBlockOf(agent, kOverrideStateDescRva));
     }
 
+    uint32_t ReplicatedOverrideKeys(uintptr_t agent) {
+        uint32_t keys[32];
+        uint64_t guids[32][2];
+        const int n = ReadOverrideEntries(StateBlockOf(agent, kOverrideStateDescRva), keys, guids, 32);
+        uint32_t mask = 0;
+        for (int i = 0; i < n; ++i) {
+            if (keys[i] < 32 && (guids[i][0] || guids[i][1])) {
+                mask |= 1u << keys[i];
+            }
+        }
+        return mask;
+    }
+
     std::string DescribeOverrideBlocks(uintptr_t agent) {
         const uintptr_t component = ComponentOverrideBlock(agent), state = StateBlockOf(agent, kOverrideStateDescRva);
         char line[128];

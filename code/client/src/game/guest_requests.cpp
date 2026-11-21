@@ -49,6 +49,7 @@ namespace AvatarMP::Game {
         bool gUsable               = false;
 
         constexpr uintptr_t kOverrideMetaRva = 0x99A2310; // vanity override request (field +0x30: item type GUID)
+        constexpr uintptr_t kClearOverrideMetaRva = 0x99A23B0; // clear one override key (field +0x30: u8 key; handler 0x140D0C600, guest_requests_looks.md)
         constexpr uintptr_t kEquipMetaRva    = 0x99A2220; // equip request (+0x30 instance GUID, +0x50 u8 equip)
         constexpr uintptr_t kDiscardMetaRva  = 0x99A20B0; // discard request (+0x30 instance GUID)
         constexpr uintptr_t kFacialMetaRva   = 0x99A0D30; // facial value request (+0x30 int type, +0x48 float)
@@ -367,6 +368,48 @@ namespace AvatarMP::Game {
         }
         char report[96];
         std::snprintf(report, sizeof(report), "%d outfit pieces requested, %d unlocked, %d failed", requested, granted, failed);
+        return report;
+    }
+
+    std::string ClearRemovedOutfit(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look) {
+        if (!gToggleLookRequests.load() || !agent || !Resolve()) {
+            return {};
+        }
+        const auto catalog = GetCatalog();
+        const auto keysOf  = [&catalog](const Shared::Entities::PlayerLook &of) {
+            uint32_t keys = 0;
+            for (uint8_t i = 0; i < of.itemCount && i < Shared::Entities::PlayerLook::kMaxItems; ++i) {
+                for (const auto &item : catalog) {
+                    if (std::memcmp(item.guid, of.items[i], 16) == 0) {
+                        if (item.overrideKey >= 1 && item.overrideKey < 32) {
+                            keys |= 1u << item.overrideKey;
+                        }
+                        break;
+                    }
+                }
+            }
+            return keys;
+        };
+        // Keys the previous look had and this one has not: the piece would stay drawn otherwise.
+        const uint32_t removed = keysOf(previous) & ~keysOf(look);
+        int cleared = 0, failed = 0;
+        for (uint8_t key = 1; key < 32; ++key) {
+            if (!(removed & (1u << key))) {
+                continue;
+            }
+            const int result = Inject(agent, kClearOverrideMetaRva, [key](uint8_t *msg) {
+                msg[0x30] = key;
+            });
+            if (result == 1) {
+                ++cleared;
+            }
+            else {
+                ++failed;
+                Core::Trace("requests: clearing outfit key %u on %p: %s", key, reinterpret_cast<void *>(agent), result == -3 ? "CRASHED (caught)" : (result == 0 ? "no handler or refused" : "could not be made"));
+            }
+        }
+        char report[64];
+        std::snprintf(report, sizeof(report), "%d outfit pieces taken off, %d failed", cleared, failed);
         return report;
     }
 

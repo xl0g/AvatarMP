@@ -58,6 +58,8 @@ namespace AvatarMP::Game {
     std::string ReadReplicatedOverrides(uintptr_t agent);
     // Calibration: the component's block and the replicated state block, and whether they are one.
     std::string DescribeOverrideBlocks(uintptr_t agent);
+    // The outfit keys set in the agent's replicated override state, as bits.
+    uint32_t ReplicatedOverrideKeys(uintptr_t agent);
     // The visual slot key the game gives an outfit piece (vanity +0x10), and ours (catalog), for a look item.
     std::string OverrideKeysOf(const uint8_t *guid);
     // The worn gear piece of a base's slot replaced in place by a new one built from the base, as the
