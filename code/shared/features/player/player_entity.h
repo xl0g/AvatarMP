@@ -5,6 +5,7 @@
 #include <mafianet/string.h>
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 // TODO: the namespace becomes AvatarMP::Shared::Features with the rest of the feature move; kept as
@@ -19,7 +20,11 @@ namespace AvatarMP::Shared::Entities {
     // game's catalog. Chosen by the player in the appearance editor, kept by the server, worn by the
     // player's character on every client, theirs included.
     struct PlayerLook {
-        static constexpr size_t kMaxItems = 24;
+        // A full look: 15 feature slots, 5 outfit pieces and the 5 gear bases under them (an outfit
+        // piece is drawn only over gear of its slot, appearance.h BackOverrides), plus room. Was 24:
+        // a full look had no room for the gear its outfit needed (test session 2026-11-21).
+        static constexpr size_t kMaxItems       = 32;
+        static constexpr size_t kLegacyMaxItems = 24; // recordings and look.bin written before
         uint8_t known     = 0;
         uint8_t isMale    = 0;
         uint8_t itemCount = 0;
@@ -28,7 +33,23 @@ namespace AvatarMP::Shared::Entities {
         uint8_t items[kMaxItems][16] {};
 
         bool operator==(const PlayerLook &) const = default;
+
+        // From bytes of this struct or of the 24-item one before it (the items come last).
+        static bool FromBytes(const void *data, size_t size, PlayerLook &out);
     };
+
+    inline bool PlayerLook::FromBytes(const void *data, size_t size, PlayerLook &out) {
+        constexpr size_t kLegacySize = sizeof(PlayerLook) - (kMaxItems - kLegacyMaxItems) * 16;
+        if (size != sizeof(PlayerLook) && size != kLegacySize) {
+            return false;
+        }
+        out = PlayerLook {};
+        std::memcpy(&out, data, size);
+        if (out.itemCount > (size == sizeof(PlayerLook) ? kMaxItems : kLegacyMaxItems)) {
+            out.itemCount = 0;
+        }
+        return true;
+    }
 
     // The weapon a player has (docs/re/weapons.md section 3): its item type and the types of its
     // parts, the loadout byte and whether it is in hand. Their character on other clients is given

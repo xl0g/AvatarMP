@@ -702,6 +702,7 @@ namespace AvatarMP::Game {
             uint32_t frames     = 0;
             float maxFromMatrix = 0.0f, maxAcross = 0.0f, sumAcross = 0.0f, maxJump = 0.0f;
             float lastMount[3] {};
+            ULONGLONG lastMountAt = 0;
         };
         std::unordered_map<uint64_t, NativeRider> gNativeRiders; // under gRidingMutex
         std::atomic_bool gAnyLinked {false};                     // gLinkedType holds a link
@@ -844,13 +845,19 @@ namespace AvatarMP::Game {
                     state.maxJump       = std::max(state.maxJump, jump);
                     state.sumAcross += across;
                     // Counted from 1 s after the mount-up (the context takes a few frames to enter).
-                    if (GetTickCount64() - state.changedAt >= 1000) {
+                    // Bounds from our own rider on our own mount (calib: lines): up to 0.91 m across.
+                    // Steps are judged as speeds: the replica's animation updates come at varying rates.
+                    const ULONGLONG nowMs = GetTickCount64();
+                    if (nowMs - state.changedAt >= 1000) {
                         Core::Checks::Record("ride.matrix", fromMatrix < 0.25f, fromMatrix, "player %llu's mount replica %.2f m from the riding matrix", static_cast<unsigned long long>(playerId), fromMatrix);
-                        Core::Checks::Record("ride.saddle", across < 0.5f, across, "player %llu's rider %.2f m across its mount", static_cast<unsigned long long>(playerId), across);
-                        if (state.frames) {
-                            Core::Checks::Record("ride.jump", jump < 1.0f, jump, "player %llu's mount moved %.2f m in a frame", static_cast<unsigned long long>(playerId), jump);
+                        Core::Checks::Record("ride.saddle", across < 1.0f, across, "player %llu's rider %.2f m across its mount", static_cast<unsigned long long>(playerId), across);
+                        if (state.frames && state.lastMountAt && nowMs > state.lastMountAt) {
+                            const float speed = jump * 1000.0f / static_cast<float>(nowMs - state.lastMountAt);
+                            Core::Checks::Record("ride.jump", speed < 25.0f, speed, "player %llu's mount moved %.2f m in %llu ms (%.1f m/s)", static_cast<unsigned long long>(playerId), jump,
+                                static_cast<unsigned long long>(nowMs - state.lastMountAt), speed);
                         }
                     }
+                    state.lastMountAt = nowMs;
                     std::memcpy(state.lastMount, mountNow, sizeof(mountNow));
                     ++state.frames;
                 }

@@ -621,7 +621,9 @@ namespace AvatarMP::Core {
                         _savedLookLoaded = true;
                         if (FILE *file = std::fopen((gProjectPath + "\\look.bin").c_str(), "rb")) {
                             Shared::Entities::PlayerLook saved;
-                            if (std::fread(&saved, sizeof(saved), 1, file) == 1 && saved.known && saved.itemCount <= Shared::Entities::PlayerLook::kMaxItems) {
+                            char bytes[sizeof(saved) + 1];
+                            const size_t read = std::fread(bytes, 1, sizeof(bytes), file);
+                            if (Shared::Entities::PlayerLook::FromBytes(bytes, read, saved) && saved.known) {
                                 _savedLook = saved;
                             }
                             std::fclose(file);
@@ -1250,7 +1252,9 @@ namespace AvatarMP::Core {
                 _savedLookLoaded = true;
                 if (FILE *file = std::fopen((gProjectPath + "\\look.bin").c_str(), "rb")) {
                     Shared::Entities::PlayerLook saved;
-                    if (std::fread(&saved, sizeof(saved), 1, file) == 1 && saved.known && saved.itemCount <= Shared::Entities::PlayerLook::kMaxItems) {
+                    char bytes[sizeof(saved) + 1];
+                    const size_t read = std::fread(bytes, 1, sizeof(bytes), file);
+                    if (Shared::Entities::PlayerLook::FromBytes(bytes, read, saved) && saved.known) {
                         _savedLook = saved;
                     }
                     std::fclose(file);

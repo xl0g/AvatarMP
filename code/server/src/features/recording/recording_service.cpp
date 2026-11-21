@@ -219,7 +219,8 @@ namespace AvatarMP::Features::Recording {
                 loaded.error = loaded.file + " is not a recording";
                 return loaded;
             }
-            if (version != kVersion || lookSize != sizeof(PlayerLook) || weaponSize != sizeof(PlayerWeapon) || mountSize != sizeof(PlayerMount)) {
+            constexpr size_t kLegacyLookSize = sizeof(PlayerLook) - (PlayerLook::kMaxItems - PlayerLook::kLegacyMaxItems) * 16;
+            if (version != kVersion || (lookSize != sizeof(PlayerLook) && lookSize != kLegacyLookSize) || weaponSize != sizeof(PlayerWeapon) || mountSize != sizeof(PlayerMount)) {
                 loaded.error = loaded.file + " was recorded by another server version";
                 return loaded;
             }
@@ -604,7 +605,7 @@ namespace AvatarMP::Features::Recording {
         for (size_t i = 0; i < first; ++i) {
             const auto &record = records[i];
             if (record.type == Look) {
-                DecodeRaw(record.payload, replay.look);
+                PlayerLook::FromBytes(record.payload.data(), record.payload.size(), replay.look);
             }
             else if (record.type == Weapon) {
                 DecodeRaw(record.payload, replay.weapon);
@@ -688,7 +689,7 @@ namespace AvatarMP::Features::Recording {
                 const auto &record = records[replay.cursor];
                 switch (record.type) {
                 case Pose: poseChanged |= DecodePose(record.payload, replay.pose); break;
-                case Look: lookChanged |= DecodeRaw(record.payload, replay.look); break;
+                case Look: lookChanged |= PlayerLook::FromBytes(record.payload.data(), record.payload.size(), replay.look); break;
                 case Weapon: weaponChanged |= DecodeRaw(record.payload, replay.weapon); break;
                 case Mount: mountChanged |= DecodeRaw(record.payload, replay.mount); break;
                 case AnimationState:
