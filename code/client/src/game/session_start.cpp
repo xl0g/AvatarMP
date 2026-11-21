@@ -65,26 +65,29 @@ namespace AvatarMP::Game {
             }
         }
 
-        // The "Continue" profile: the largest last-used time (entry+0xE0).
-        int ContinueIndex(const Frontend &f) {
+        // The profiles from the most recently used ("Continue") down (last-used time at entry+0xE0).
+        int ProfilesByUse(const Frontend &f, int *order, uint64_t *times, int max) {
             __try {
-                int best            = -1;
-                uint64_t bestTime   = 0;
-                for (uint32_t i = 0; i < f.profiles && i < 64; ++i) {
+                int n = 0;
+                for (uint32_t i = 0; i < f.profiles && i < 64 && n < max; ++i) {
                     const uintptr_t entry = gGetProfileEntry(f.pm, i);
                     if (!entry) {
                         continue;
                     }
                     const uint64_t time = *reinterpret_cast<const uint64_t *>(entry + 0xE0);
-                    if (best < 0 || time > bestTime) {
-                        best     = static_cast<int>(i);
-                        bestTime = time;
+                    int at              = n++;
+                    while (at > 0 && times[at - 1] < time) {
+                        order[at] = order[at - 1];
+                        times[at] = times[at - 1];
+                        --at;
                     }
+                    order[at] = static_cast<int>(i);
+                    times[at] = time;
                 }
-                return best;
+                return n;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
-                return -1;
+                return 0;
             }
         }
 
@@ -133,14 +136,36 @@ namespace AvatarMP::Game {
             if ((f.localMode != 1 && f.localMode != 2) || f.selected) {
                 return;
             }
-            const int index = ContinueIndex(f);
-            if (index < 0) {
+            int order[64];
+            uint64_t times[64];
+            const int count = ProfilesByUse(f, order, times, 64);
+            if (!count) {
                 return;
             }
-            // Refused while the profile manager is busy: tried again next frame.
+            // The most recent profile first, as "Continue". Refused while the profile manager is busy,
+            // so tried again for 3 s; a profile still refused then (one this game cannot load, such
+            // as a save from an expansion not owned) gives way to the next one.
+            static int candidate        = 0;
+            static ULONGLONG candidateAt = 0;
+            static uint32_t refusals     = 0;
+            if (!candidateAt) {
+                candidateAt = now;
+                for (int i = 0; i < count; ++i) {
+                    Core::Trace("start: profile %d, last used %llu%s", order[i], static_cast<unsigned long long>(times[i]), i == 0 ? " (Continue)" : "");
+                }
+            }
+            const int index = order[candidate % count];
             if (Select(f, index)) {
-                Core::Trace("start: profile %d selected, the world starts", index);
+                Core::Trace("start: profile %d selected after %u refusals, the world starts", index, refusals);
                 gWanted = false;
+                return;
+            }
+            ++refusals;
+            if (now - candidateAt >= 3000) {
+                Core::Trace("start: profile %d refused for 3 s (%u times): trying profile %d", index, refusals, order[(candidate + 1) % count]);
+                ++candidate;
+                candidateAt = now;
+                refusals    = 0;
             }
         }
 
