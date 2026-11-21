@@ -45,6 +45,7 @@ namespace AvatarMP::Game {
         Stale,    // no fresh block of that kind (the player is between kinds, or silent)
         Rebasing, // the blocks are far from the shown pose: a new offset is being measured
         Failed,   // unreadable character, or the receiver crashed (caught)
+        Held,     // no new block since the last one handed over: only the movement context ran
     };
     struct MountedDrive {
         float riderBlock[3] {}; // where the block (rebased) puts the rider and the mount

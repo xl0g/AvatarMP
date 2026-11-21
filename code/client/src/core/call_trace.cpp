@@ -74,15 +74,25 @@ namespace AvatarMP::Core::CallTrace {
             }
             char caller[64];
             Describe(regs[4], caller, sizeof(caller));
+            // Three frames above the caller, for callers that are shared helpers.
+            void *frames[6] {};
+            const USHORT got = RtlCaptureStackBackTrace(2, 6, frames, nullptr);
+            char above[200] {};
+            size_t used = 0;
+            for (USHORT f = 1; f < got && f < 4 && used + 40 < sizeof(above); ++f) {
+                char one[48];
+                Describe(reinterpret_cast<uintptr_t>(frames[f]), one, sizeof(one));
+                used += std::snprintf(above + used, sizeof(above) - used, " < %s", one);
+            }
             SYSTEMTIME now;
             GetLocalTime(&now);
             std::lock_guard lock(gFileMutex);
             if (!gFile) {
                 return;
             }
-            std::fprintf(gFile, "[%02u:%02u:%02u.%03u] [tid %lu] %s #%u rcx %llx rdx %llx r8 %llx r9 %llx from %s\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentThreadId(),
+            std::fprintf(gFile, "[%02u:%02u:%02u.%03u] [tid %lu] %s #%u rcx %llx rdx %llx r8 %llx r9 %llx from %s%s\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentThreadId(),
                 function->name.c_str(), n + 1, static_cast<unsigned long long>(regs[3]), static_cast<unsigned long long>(regs[2]), static_cast<unsigned long long>(regs[1]),
-                static_cast<unsigned long long>(regs[0]), caller);
+                static_cast<unsigned long long>(regs[0]), caller, above);
         }
 
         // The entry stub: saves the argument registers (and xmm0-3), calls LogCall(index, regs),

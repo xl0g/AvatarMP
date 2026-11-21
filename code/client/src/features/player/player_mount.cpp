@@ -223,6 +223,7 @@ namespace AvatarMP::Features::Player {
         case Game::DriveResult::Stale: ++rider.stale; break;
         case Game::DriveResult::Rebasing: ++rider.rebasing; break;
         case Game::DriveResult::Failed: ++rider.failed; break;
+        case Game::DriveResult::Held: ++rider.held; break;
         }
         if (now < rider.checkAt) {
             return;
@@ -236,11 +237,11 @@ namespace AvatarMP::Features::Player {
         uint64_t age              = 0;
         Game::LatestRemoteMovement(playerId, &latest, &age);
         Core::Trace("ride: %llu riding its %s: character at %.1f %.1f %.1f (%.2f m from the block's rider), mount %p at %.1f %.1f %.1f (%.2f m from the block's mount, %.2f m from the character); "
-                    "context +0x%llx; ticks driven %u, stale %u, rebasing %u, failed %u; latest block %s, %llu ms old; teleport state %d",
+                    "context +0x%llx; ticks driven %u, held %u, stale %u, rebasing %u, failed %u; latest block %s, %llu ms old; teleport state %d",
             U(playerId), TypeName(rider.type), riderAt[0], riderAt[1], riderAt[2], rider.driven ? Distance(riderAt, rider.riderBlock) : -1.0f, P(rider.mount), mountAt[0], mountAt[1], mountAt[2],
-            rider.driven ? Distance(mountAt, rider.mountBlock) : -1.0f, Distance(riderAt, mountAt), U(NM::ContextRva(rider.agent)), rider.driven, rider.stale, rider.rebasing, rider.failed,
+            rider.driven ? Distance(mountAt, rider.mountBlock) : -1.0f, Distance(riderAt, mountAt), U(NM::ContextRva(rider.agent)), rider.driven, rider.held, rider.stale, rider.rebasing, rider.failed,
             Game::MovementKindName(latest), U(age), rider.teleportState);
-        rider.driven = rider.stale = rider.rebasing = rider.failed = 0;
+        rider.driven = rider.held = rider.stale = rider.rebasing = rider.failed = 0;
         // What this client's game shows of it: the replica's own block, against the server's.
         uint64_t replicaAge        = 0;
         const uintptr_t replica    = Game::ReplicaOfPlayer(playerId, &replicaAge);

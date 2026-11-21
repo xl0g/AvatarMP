@@ -64,7 +64,7 @@ namespace AvatarMP::Features::Player {
             bool drives      = false;
             // Riding checks, over the last trace period.
             uint64_t checkAt = 0;
-            uint32_t driven = 0, stale = 0, rebasing = 0, failed = 0;
+            uint32_t driven = 0, held = 0, stale = 0, rebasing = 0, failed = 0;
             int teleportState = -1;
             float riderBlock[3] {};
             float mountBlock[3] {};

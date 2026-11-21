@@ -198,9 +198,11 @@ namespace AvatarMP::Game {
         struct Latest {
             uint8_t packed[kMaxPacked] {};
             ULONGLONG at = 0;
+            uint32_t seq = 0; // one more per block received
         };
         struct Remote {
             Latest latest[kKindCount];
+            uint32_t fedSeq[kKindCount] {}; // the last block of each kind handed to the receiver
             MovementKind lastKind = MovementKind::None;
             ULONGLONG lastAt      = 0;
             ULONGLONG drivenAt    = 0;
@@ -255,7 +257,8 @@ namespace AvatarMP::Game {
 
         // The latest fresh block of a kind, rebased, copied out. False when there is none or while
         // rebasing (rebasing true then).
-        bool TakeValues(uint64_t playerId, const KindInfo &info, const float *shown, ULONGLONG now, uint8_t *values, bool *rebasing) {
+        // already (optional): set when this block was handed over before; it is then not marked again.
+        bool TakeValues(uint64_t playerId, const KindInfo &info, const float *shown, ULONGLONG now, uint8_t *values, bool *rebasing, bool *already = nullptr) {
             *rebasing = false;
             std::lock_guard lock(gRemoteMutex);
             const auto it = gRemote.find(playerId);
@@ -266,6 +269,10 @@ namespace AvatarMP::Game {
             const Latest &latest = remote.latest[IndexOf(info.kind)];
             if (!latest.at || now - latest.at > kFreshMs) {
                 return false;
+            }
+            if (already) {
+                *already = latest.seq == remote.fedSeq[IndexOf(info.kind)];
+                remote.fedSeq[IndexOf(info.kind)] = latest.seq;
             }
             std::memcpy(values, latest.packed, info.packed);
             float rider[3];
@@ -546,6 +553,7 @@ namespace AvatarMP::Game {
         auto &latest  = remote.latest[IndexOf(kind)];
         std::memcpy(latest.packed, data.data() + 2, info->packed);
         latest.at       = now;
+        ++latest.seq;
         remote.lastKind = kind;
         remote.lastAt   = now;
     }
@@ -621,9 +629,17 @@ namespace AvatarMP::Game {
         }
         const ULONGLONG now = GetTickCount64();
         uint8_t values[kMaxPacked];
-        bool rebasing = false;
-        if (!TakeValues(playerId, *info, shown, now, values, &rebasing)) {
+        bool rebasing = false, already = false;
+        if (!TakeValues(playerId, *info, shown, now, values, &rebasing, &already)) {
             return rebasing ? DriveResult::Rebasing : DriveResult::Stale;
+        }
+        // A block is handed to the receiver once, when it arrives, as the guest's own game sends it:
+        // handed again every tick with a new time, the rider stood still for a tick then jumped to
+        // the next block, which observers' interpolation showed as a back-and-forth (2026-11-21).
+        // Between blocks only the movement context runs.
+        if (already) {
+            UpdateContext(agent);
+            return DriveResult::Held;
         }
         std::memcpy(drive->riderBlock, values + info->riderAt, sizeof(drive->riderBlock));
         std::memcpy(drive->mountBlock, values + info->mountAt, sizeof(drive->mountBlock));
