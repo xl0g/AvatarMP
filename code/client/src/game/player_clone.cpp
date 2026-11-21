@@ -14,6 +14,7 @@
 #include "guest_requests.h"
 #include "session_guard.h"
 
+#include "core/checks.h"
 #include "core/profile.h"
 #include "core/trace.h"
 
@@ -1345,12 +1346,14 @@ namespace AvatarMP::Game {
         uint64_t server[32][2] {}, shown[32][2] {};
         const bool serverOk = ReadWorn(agent, server), shownOk = replica && ReadWorn(replica, shown);
         std::string diff;
-        int same = 0;
+        int same = 0, differ = 0;
         for (int slot = 0; slot < 32; ++slot) {
             if (server[slot][0] == shown[slot][0] && server[slot][1] == shown[slot][1]) {
                 same += server[slot][0] || server[slot][1] ? 1 : 0;
                 continue;
             }
+            // Slot 0x1B (hair cap): the replica draws the observer's own (a known engine behaviour).
+            differ += slot != 0x1B ? 1 : 0;
             char one[96];
             std::snprintf(one, sizeof(one), " [%02X server %016llX%016llX, shown %016llX%016llX]", slot, static_cast<unsigned long long>(server[slot][0]), static_cast<unsigned long long>(server[slot][1]),
                 static_cast<unsigned long long>(shown[slot][0]), static_cast<unsigned long long>(shown[slot][1]));
@@ -1366,8 +1369,12 @@ namespace AvatarMP::Game {
                 asked += (asked.empty() ? "" : ", ") + keys;
             }
         }
-        Core::Trace("native: character %llu outfit check: asked [%s]; server [%s]; replica [%s]", static_cast<unsigned long long>(index), asked.c_str(), ReadOverrides(agent).c_str(),
-            replica ? ReadOverrides(replica).c_str() : "no replica");
+        const std::string serverOverrides = ReadOverrides(agent), replicaOverrides = replica ? ReadOverrides(replica) : "no replica";
+        Core::Trace("native: character %llu outfit check: asked [%s]; server [%s]; replica [%s]", static_cast<unsigned long long>(index), asked.c_str(), serverOverrides.c_str(), replicaOverrides.c_str());
+        Core::Checks::Record("look.worn", serverOk && shownOk && differ == 0, static_cast<float>(differ), "player %llu: %d slots differ between our server and the replica%s", static_cast<unsigned long long>(playerId),
+            differ, serverOk && shownOk ? "" : " (unreadable)");
+        Core::Checks::Record("look.outfit", replica && serverOverrides == replicaOverrides, 1.0f, "player %llu: outfit server [%s], replica [%s]", static_cast<unsigned long long>(playerId), serverOverrides.c_str(),
+            replicaOverrides.c_str());
     }
 
     void ProcessNativePlayers(uintptr_t worldOwner, const std::vector<NativeCharacter> &characters) {

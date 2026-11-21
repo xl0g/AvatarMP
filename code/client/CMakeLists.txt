@@ -8,6 +8,7 @@ set(AVATARMP_CLIENT_FILES
     ../shared/register_entities.cpp
     src/core/dump.cpp
     src/core/trace.cpp
+    src/core/checks.cpp
     src/core/hooks/direct_input.cpp
     src/core/hooks/swap_chain.cpp
     src/game/camera.cpp

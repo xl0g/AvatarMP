@@ -5,6 +5,7 @@
 #include "player.h"
 #include "player_native.h"
 
+#include "core/checks.h"
 #include "core/trace.h"
 #include "game/native_mount.h"
 #include "game/player_clone.h"
@@ -13,6 +14,7 @@
 #include <networking/replication/entity_registry.h>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 
 namespace AvatarMP::Features::Player {
@@ -346,7 +348,7 @@ namespace AvatarMP::Features::Player {
         slot.lookAt       = 0;
         slot.pending      = {};
         slot.pendingSince = 0;
-        slot.checkAt      = 0;
+        slot.checkAt      = slot.look.known ? now + 5000 : 0; // the worn check once its replica is up
         slot.diedAt       = 0;
         slot.playerDied   = false;
         slot.leaveWaitSince = 0;
@@ -598,23 +600,30 @@ namespace AvatarMP::Features::Player {
             characters.push_back({playerId, slot.index, slot.agent, _mounts.DrivesMovement(playerId)});
         }
         Game::ProcessNativePlayers(worldOwner, characters);
-        // Where each character is on our server, against its shown pose and its client replica.
-        static uint64_t placesAt = 0;
-        if (now - placesAt >= 5000 && !characters.empty()) {
-            placesAt = now;
+        // Observer-side checks, every second: each character's replica exists, is drawn, and stands
+        // where the character is (on foot; riders are checked by the mount measures).
+        if (now - _checkedAt >= 1000) {
+            _checkedAt = now;
             for (const auto &character : characters) {
-                float at[3] {}, replicaAt[3] {};
-                Game::RemotePlayerPose pose;
-                const bool havePose     = Game::PoseOfPlayer(character.playerId, pose);
+                const auto slot = _slots.find(character.playerId);
+                if (slot == _slots.end() || now - slot->second.madeAt < 3000) {
+                    continue;
+                }
                 uint64_t age            = 0;
                 const uintptr_t replica = Game::ReplicaOfPlayer(character.playerId, &age);
-                Game::NativeMount::ReadPosition(character.agent, at);
-                if (replica) {
-                    Game::NativeMount::ReadPosition(replica, replicaAt);
+                const bool drawn        = replica && age < 1000;
+                Core::Checks::Record("replica.shown", drawn, replica ? static_cast<float>(age) : 1e9f, "player %llu's character made %llu ms ago: %s", U(character.playerId), U(now - slot->second.madeAt),
+                    replica ? "replica not drawn lately" : "no replica ever drawn");
+                if (!drawn || character.mountDriven) {
+                    continue;
                 }
-                Core::Trace("player: %llu's character %p at %.1f %.1f %.1f, shown pose %.1f %.1f %.1f%s; replica %p at %.1f %.1f %.1f, drawn %llu ms ago", static_cast<unsigned long long>(character.playerId),
-                    reinterpret_cast<void *>(character.agent), at[0], at[1], at[2], pose.position[0], pose.position[1], pose.position[2], havePose ? "" : " (no pose)", reinterpret_cast<void *>(replica),
-                    replicaAt[0], replicaAt[1], replicaAt[2], static_cast<unsigned long long>(replica ? age : 0));
+                float at[3] {}, replicaAt[3] {};
+                if (Game::NativeMount::ReadPosition(character.agent, at) && Game::NativeMount::ReadPosition(replica, replicaAt)) {
+                    const float dx = at[0] - replicaAt[0], dy = at[1] - replicaAt[1], dz = at[2] - replicaAt[2];
+                    const float gap = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    Core::Checks::Record("replica.place", gap < 2.0f, gap, "player %llu's replica %.2f m from its character (%.1f %.1f %.1f / %.1f %.1f %.1f)", U(character.playerId), gap, replicaAt[0], replicaAt[1],
+                        replicaAt[2], at[0], at[1], at[2]);
+                }
             }
         }
         if (now - _lastSummaryAt >= 5000 && (!_jobs.empty() || !_staged.empty() || _deferredSinceSummary || !_leaving.empty())) {

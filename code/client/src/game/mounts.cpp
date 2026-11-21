@@ -3,6 +3,7 @@
 #include "mounts.h"
 
 #include "native_mount.h"
+#include "core/checks.h"
 #include "anim_records.h"
 #include "patterns.h"
 #include "server_world.h"
@@ -841,6 +842,14 @@ namespace AvatarMP::Game {
                     state.maxAcross     = std::max(state.maxAcross, across);
                     state.maxJump       = std::max(state.maxJump, jump);
                     state.sumAcross += across;
+                    // Counted from 1 s after the mount-up (the context takes a few frames to enter).
+                    if (GetTickCount64() - state.changedAt >= 1000) {
+                        Core::Checks::Record("ride.matrix", fromMatrix < 0.25f, fromMatrix, "player %llu's mount replica %.2f m from the riding matrix", static_cast<unsigned long long>(playerId), fromMatrix);
+                        Core::Checks::Record("ride.saddle", across < 0.5f, across, "player %llu's rider %.2f m across its mount", static_cast<unsigned long long>(playerId), across);
+                        if (state.frames) {
+                            Core::Checks::Record("ride.jump", jump < 1.0f, jump, "player %llu's mount moved %.2f m in a frame", static_cast<unsigned long long>(playerId), jump);
+                        }
+                    }
                     std::memcpy(state.lastMount, mountNow, sizeof(mountNow));
                     ++state.frames;
                 }
@@ -877,6 +886,8 @@ namespace AvatarMP::Game {
         const float dx = seen.position[0] - mountAt[0], dz = seen.position[2] - mountAt[2];
         const float across = std::sqrt(dx * dx + dz * dz), above = seen.position[1] - mountAt[1];
         if (rider.riding) {
+            Core::Checks::Record("ride.context", seen.contextRva == expected && seen.mounted, 1.0f, "player %llu's replica in context +0x%llx, its MC mounted %d", static_cast<unsigned long long>(playerId),
+                static_cast<unsigned long long>(seen.contextRva), seen.mounted ? 1 : 0);
             Core::Trace("ride: replica %p of %llu riding: context +0x%llx (%s, remote %s +0x%llx), rs+4 %d, its MC mounted %d type %d partner %016llX %016llX; mount replica %p: rider %.2f m across, %.2f m above it%s",
                 reinterpret_cast<void *>(replica), static_cast<unsigned long long>(playerId), static_cast<unsigned long long>(seen.contextRva), seen.contextRva == expected ? "OK" : "NOT the riding one",
                 type == 0 ? "flying" : "riding", static_cast<unsigned long long>(expected), seen.flag, seen.mounted ? 1 : 0, seen.type, static_cast<unsigned long long>(seen.partner[0]),
@@ -887,6 +898,8 @@ namespace AvatarMP::Game {
                 rider.maxJump);
         }
         else {
+            Core::Checks::Record("ride.dismount", seen.contextRva != expected && !seen.mounted, 1.0f, "player %llu's replica 1.5 s after the dismount: context +0x%llx, its MC mounted %d",
+                static_cast<unsigned long long>(playerId), static_cast<unsigned long long>(seen.contextRva), seen.mounted ? 1 : 0);
             Core::Trace("ride: replica %p of %llu after the dismount: context +0x%llx (%s), rs+4 %d, its MC mounted %d type %d; %.2f m from the mount replica %p", reinterpret_cast<void *>(replica),
                 static_cast<unsigned long long>(playerId), static_cast<unsigned long long>(seen.contextRva), seen.contextRva == expected ? "STILL riding" : "left the riding context", seen.flag, seen.mounted ? 1 : 0,
                 seen.type, haveMount ? across : -1.0f, reinterpret_cast<void *>(mountReplica));

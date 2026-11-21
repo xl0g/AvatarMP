@@ -146,6 +146,7 @@ namespace AvatarMP::Features::Player {
         bool _freeUnsafe        = false; // a free crashed: every later leave keeps its client (R2)
         uintptr_t _realClient   = 0;     // our own game client the characters were made under
         uint64_t _lastSpawnTry  = 0;
+        uint64_t _checkedAt = 0; // last observer-side check (Checks)
         uint64_t _lastSummaryAt = 0;
         uint64_t _lastPacketsAt = 0;
         size_t _deferredSinceSummary = 0;
