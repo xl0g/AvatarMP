@@ -117,7 +117,7 @@ namespace AvatarMP::Game {
         using MarkDirty_t     = void(__fastcall *)(uintptr_t);
         using SelectContext_t = void(__fastcall *)(uintptr_t);
         using Recv_t          = void(__fastcall *)(uintptr_t, const void *, const void *);
-        using ContextType_t   = int(__fastcall *)(uintptr_t);
+        using ContextType_t   = uint8_t(__fastcall *)(uintptr_t); // returns in al; the rest of eax is garbage
         GetBlock_t gGetBlock   = nullptr;
         MarkDirty_t gMarkDirty = nullptr;
         bool gResolved         = false;
