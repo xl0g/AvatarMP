@@ -1157,6 +1157,12 @@ namespace AvatarMP::Game {
             if (std::strstr(name, "dlc") || std::strstr(name, "DLC")) {
                 continue;
             }
+            // Companions' items (item_customization_companion_head_f_default): worn by a player
+            // character, its replica is never built on any client, so nobody sees that player
+            // (2026-11-21). Left out of the editor and of every look applied.
+            if (std::strstr(name, "companion")) {
+                continue;
+            }
             const bool feature = raw.kind == 11 && raw.slot >= 0x10 && raw.slot < 0x20;
             // Outfit pieces: vanity overrides for the gear's visual slots (head 1, torso 2, arms 3,
             // waist 4, legs 5). Worn gear itself is assembled from bases and parts: not yet.
