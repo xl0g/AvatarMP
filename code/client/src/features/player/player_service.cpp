@@ -6,6 +6,7 @@
 #include "player_native.h"
 
 #include "core/trace.h"
+#include "game/native_mount.h"
 #include "game/player_clone.h"
 #include "game/pvp.h"
 
@@ -597,6 +598,25 @@ namespace AvatarMP::Features::Player {
             characters.push_back({playerId, slot.index, slot.agent, _mounts.DrivesMovement(playerId)});
         }
         Game::ProcessNativePlayers(worldOwner, characters);
+        // Where each character is on our server, against its shown pose and its client replica.
+        static uint64_t placesAt = 0;
+        if (now - placesAt >= 5000 && !characters.empty()) {
+            placesAt = now;
+            for (const auto &character : characters) {
+                float at[3] {}, replicaAt[3] {};
+                Game::RemotePlayerPose pose;
+                const bool havePose     = Game::PoseOfPlayer(character.playerId, pose);
+                uint64_t age            = 0;
+                const uintptr_t replica = Game::ReplicaOfPlayer(character.playerId, &age);
+                Game::NativeMount::ReadPosition(character.agent, at);
+                if (replica) {
+                    Game::NativeMount::ReadPosition(replica, replicaAt);
+                }
+                Core::Trace("player: %llu's character %p at %.1f %.1f %.1f, shown pose %.1f %.1f %.1f%s; replica %p at %.1f %.1f %.1f, drawn %llu ms ago", static_cast<unsigned long long>(character.playerId),
+                    reinterpret_cast<void *>(character.agent), at[0], at[1], at[2], pose.position[0], pose.position[1], pose.position[2], havePose ? "" : " (no pose)", reinterpret_cast<void *>(replica),
+                    replicaAt[0], replicaAt[1], replicaAt[2], static_cast<unsigned long long>(replica ? age : 0));
+            }
+        }
         if (now - _lastSummaryAt >= 5000 && (!_jobs.empty() || !_staged.empty() || _deferredSinceSummary || !_leaving.empty())) {
             _lastSummaryAt = now;
             Core::Trace("player: %zu characters, %zu leaving, %zu clients kept, %zu jobs queued, %zu budget deferrals in the last 5 s", characters.size(), _leaving.size(), _kept.size(), _jobs.size() + _staged.size(),

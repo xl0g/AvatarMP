@@ -1129,12 +1129,44 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Which agents the animation hook sees, traced every 5 s: our characters' replicas (by their
+        // GUID tag) by extension kind, against all remote ones.
+        std::atomic<uint32_t> gSeenRemote {0}, gSeenOursRemote {0}, gSeenOursOther {0};
+        std::atomic<ULONGLONG> gSeenSince {0};
+        void CountReplicas(uintptr_t agent, int kind) {
+            uint64_t guid[2] {};
+            const bool ours = agent && ReadGuid(agent, guid) && guid[0] == kGuidTag;
+            if (kind == 1) {
+                ++gSeenRemote;
+            }
+            if (ours) {
+                ++(kind == 1 ? gSeenOursRemote : gSeenOursOther);
+                if (kind != 1) {
+                    static std::atomic<uintptr_t> traced {0};
+                    if (traced.exchange(agent) != agent) {
+                        Core::Trace("native: our character's agent %p (index %llu) animated as kind %d (not a remote replica)", reinterpret_cast<void *>(agent), static_cast<unsigned long long>(guid[1]), kind);
+                    }
+                }
+            }
+            const ULONGLONG now = GetTickCount64();
+            ULONGLONG since     = gSeenSince.load();
+            if (!since) {
+                gSeenSince.compare_exchange_strong(since, now);
+                return;
+            }
+            if (now - since >= 5000 && gSeenSince.compare_exchange_strong(since, now)) {
+                Core::Trace("native: in 5 s the animation hook saw %u remote-player updates, %u of them our characters' replicas, %u of our characters as another kind; poses %s",
+                    gSeenRemote.exchange(0), gSeenOursRemote.exchange(0), gSeenOursOther.exchange(0), gAnyPose.load() ? "yes" : "none");
+            }
+        }
+
         uintptr_t __fastcall AnimUpdate(uintptr_t self, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
             uintptr_t agent = 0;
             int kind        = 0;
             {
                 Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 kind = PlayerKind(self, &agent);
+                CountReplicas(agent, kind);
             if (kind == 1 && gAnyPose.load(std::memory_order_relaxed)) {
                 ShowReplica(self, agent);
             }
