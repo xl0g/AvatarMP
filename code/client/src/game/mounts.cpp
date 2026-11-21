@@ -125,9 +125,23 @@ namespace AvatarMP::Game {
                 starts[count++] = static_cast<uint32_t>(offset);
                 offset += 0x18;
             }
+            // A span ends at the next record, found or not: every record starts with its vtable. Records
+            // of another layout (transform/IK, vtable 0x14633C948, their name at +0x10) are not found
+            // by the name check, and were copied whole inside the span before them, their name
+            // strings' heap pointers from the sender's game included: the next graph rebind (an
+            // equip) wrote through them and crashed, or the replica's destruction freed them
+            // (docs/re/crash_animvars_after_equip.md, 2026-11-21).
             for (size_t i = 0; i < count; ++i) {
-                const uint32_t end = i + 1 < count ? starts[i + 1] : static_cast<uint32_t>(kNpcVarsSize);
-                gRecords[i]        = {starts[i] + 0x1C, end - (starts[i] + 0x1C)};
+                const uint32_t value = starts[i] + 0x1C;
+                uint32_t end         = i + 1 < count ? starts[i + 1] : static_cast<uint32_t>(kNpcVarsSize);
+                for (uint32_t at = (value + 7) & ~7u; at + 8 <= end; at += 8) {
+                    uint64_t qword = 0;
+                    if (ReadQword(vars + at, &qword) && qword >= gBase + 0x5000000 && qword < gBase + 0x7000000) {
+                        end = at;
+                        break;
+                    }
+                }
+                gRecords[i] = {value, end > value ? end - value : 0};
             }
             gRecordCount = count;
             Core::Trace("mount: %zu animation variable records", count);
