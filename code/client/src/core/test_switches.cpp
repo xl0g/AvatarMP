@@ -1,0 +1,54 @@
+#include <utils/safe_win32.h>
+
+#include "test_switches.h"
+
+#include "application.h"
+#include "trace.h"
+
+#include <fstream>
+#include <sstream>
+#include <string>
+
+namespace AvatarMP::Core::TestSwitches {
+    namespace {
+        ULONGLONG gPolledAt = 0;
+        std::string gLast;
+
+        void Set(std::atomic_bool &value, const std::string &name, bool wanted) {
+            if (value.exchange(wanted) != wanted) {
+                Trace("switch: %s %s", name.c_str(), wanted ? "on" : "off");
+            }
+        }
+    } // namespace
+
+    void Poll() {
+        const ULONGLONG now = GetTickCount64();
+        if (now - gPolledAt < 1000) {
+            return;
+        }
+        gPolledAt = now;
+        std::ifstream in(gProjectPath + "\\switches.txt");
+        std::stringstream text;
+        if (in) {
+            text << in.rdbuf();
+        }
+        if (text.str() == gLast) {
+            return;
+        }
+        gLast = text.str();
+        bool mountCopy = true, riderCopy = true;
+        std::istringstream lines(gLast);
+        std::string name;
+        int value = 1;
+        while (lines >> name >> value) {
+            if (name == "mount_anim_copy") {
+                mountCopy = value != 0;
+            }
+            else if (name == "rider_anim_copy") {
+                riderCopy = value != 0;
+            }
+        }
+        Set(gMountAnimCopy, "mount_anim_copy", mountCopy);
+        Set(gRiderAnimCopy, "rider_anim_copy", riderCopy);
+    }
+} // namespace AvatarMP::Core::TestSwitches

@@ -87,11 +87,13 @@ namespace AvatarMP::Features::Player {
         auto it = _riders.find(playerId);
         if (it == _riders.end()) {
             // 1. The mount: an NPC of a mount config (cfg+0x7A8 = type, which gives it the ridden
-            // context and makes it ownable), where the player's mount is.
+            // context and makes it ownable), where the character is. (The player's mount position is
+            // in the sender's coordinates: a replay's was 8 km away, and its replica reached observers
+            // 8 s late, the rider unattached until then; test session 2026-11-21.)
             const int type = wanted.type;
-            float position[3] {wanted.position[0], wanted.position[1], wanted.position[2]};
-            if (position[0] == 0.0f && position[1] == 0.0f && position[2] == 0.0f) {
-                NM::ReadPosition(agent, position);
+            float position[3] {};
+            if (!NM::ReadPosition(agent, position)) {
+                std::memcpy(position, wanted.position, sizeof(position));
             }
             used                  = true;
             uintptr_t record      = 0;

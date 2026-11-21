@@ -104,7 +104,19 @@ phase_ride() {
     send "rec stop"; hold 4
 }
 
-for phase in spawn gender_female gender_male items respawn ride; do
+# The same ride with our animation copies off (mount and rider): A/B of who should animate a native
+# rider (core/test_switches.h).
+switches="$game/AvatarMP/switches.txt"
+rm -f "$switches"
+phase_ride_nocopy() {
+    printf 'mount_anim_copy 0\nrider_anim_copy 0\n' > "$switches"; hold 2
+    send "bot off"; hold 2
+    send "rec play scenario_ride.rec $nick here"; hold 48
+    send "rec stop"; hold 4
+    rm -f "$switches"
+}
+
+for phase in spawn gender_female gender_male items respawn ride ride_nocopy; do
     run_phase "$phase"
 done
 send "bot off"

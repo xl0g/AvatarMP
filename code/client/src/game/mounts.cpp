@@ -4,6 +4,7 @@
 
 #include "native_mount.h"
 #include "core/checks.h"
+#include "core/test_switches.h"
 #include "anim_records.h"
 #include "patterns.h"
 #include "server_world.h"
@@ -1137,7 +1138,11 @@ namespace AvatarMP::Game {
             Decode(remote, remote.pending.front().second);
             remote.pending.pop_front();
         }
-        CopyBlock(vars, remote.block, remote.known, false);
+        // A natively seated rider's mount is animated by its riding context: our copy only under the
+        // test switch (A/B in test sessions).
+        if (!shown.linked || Core::TestSwitches::gMountAnimCopy.load()) {
+            CopyBlock(vars, remote.block, remote.known, false);
+        }
         return true;
     }
 

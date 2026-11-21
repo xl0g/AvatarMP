@@ -15,6 +15,7 @@
 #include "session_guard.h"
 
 #include "core/checks.h"
+#include "core/test_switches.h"
 #include "core/profile.h"
 #include "core/trace.h"
 
@@ -1101,7 +1102,9 @@ namespace AvatarMP::Game {
                 }
             }
             FirstStep(agent, 2, "animation values");
-            CopyBlock(vars, remote.block, remote.known, false);
+            if (!IsRiding(playerId) || Core::TestSwitches::gRiderAnimCopy.load()) {
+                CopyBlock(vars, remote.block, remote.known, false);
+            }
             FirstStep(agent, 3, "stance");
             CopyStance(agent, &remote.stance, false);
         }
