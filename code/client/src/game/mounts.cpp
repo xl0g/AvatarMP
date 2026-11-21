@@ -2,6 +2,7 @@
 
 #include "mounts.h"
 
+#include "native_mount.h"
 #include "patterns.h"
 #include "server_world.h"
 #include "toggles.h"
@@ -78,8 +79,19 @@ namespace AvatarMP::Game {
             Mount mount;
             bool linked = false; // its rider seated by the game: placed by the game too
         };
-        std::vector<Shown> gShown; // under gRemoteMutex
+        std::vector<Shown> gShown; // under gRemoteMutex: the fallback's puppets
+        // Mounts of riders seated the native way (the mount adapter): animated here, never placed.
+        struct NativeShown {
+            uint64_t guid[2];
+            uint64_t playerId;
+            int type;
+        };
+        std::vector<NativeShown> gNativeShown; // under gRemoteMutex
         std::atomic_bool gAnyShown {false};
+
+        void UpdateAnyShown() {
+            gAnyShown = !gShown.empty() || !gNativeShown.empty();
+        }
 
         bool ReadQword(uintptr_t address, uint64_t *out) {
             __try {
@@ -232,75 +244,6 @@ namespace AvatarMP::Game {
             }
         }
 
-        int ReadAgentInt(uintptr_t agent, uintptr_t offset) {
-            __try {
-                return *reinterpret_cast<const int *>(agent + offset);
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return -1;
-            }
-        }
-
-        // rs+0x90..+0xCF (the mount's world matrix in the rider's riding state) from the mount's own
-        // entity matrix (agent+0x40..+0x7F).
-        bool SeatOnMount(uintptr_t rider, uintptr_t mount, int type) {
-            __try {
-                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(rider + 0x1A8);
-                const uintptr_t rs = cs ? *reinterpret_cast<const uintptr_t *>(cs + (type == 0 ? 0x48 : 0x50)) : 0;
-                if (!rs) {
-                    return false;
-                }
-                std::memcpy(reinterpret_cast<void *>(rs + 0x90), reinterpret_cast<const void *>(mount + 0x40), 0x40);
-                return true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-        }
-
-        // The rider's own place in its riding state, as the riding-block receiver writes it for a
-        // client-driven rider (docs/re/mounts_v3.md A2): CharState_SetTransform(*(cs+0x28), its matrix)
-        // 0x14295D5D0, Filter_Reset(*(cs+0x30)+8, {yaw, pitch, 0}) 0x14114A2E0, rs+0x80 the mount's euler.
-        bool SeatRider(uintptr_t rider, int type, const float *mountEuler) {
-            __try {
-                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(rider + 0x1A8);
-                if (!cs) {
-                    return false;
-                }
-                const uintptr_t state  = *reinterpret_cast<const uintptr_t *>(cs + 0x28);
-                const uintptr_t filter = *reinterpret_cast<const uintptr_t *>(cs + 0x30);
-                alignas(16) float matrix[16];
-                std::memcpy(matrix, reinterpret_cast<const void *>(rider + 0x40), sizeof(matrix));
-                if (state) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t, const float *)>(gBase + 0x295D5D0)(state, matrix);
-                }
-                if (filter) {
-                    const float yawPitch[3] {*reinterpret_cast<const float *>(rider + 0xA0), 0.0f, 0.0f};
-                    reinterpret_cast<void(__fastcall *)(uintptr_t, const float *)>(gBase + 0x114A2E0)(filter + 8, yawPitch);
-                }
-                const uintptr_t rs = *reinterpret_cast<const uintptr_t *>(cs + (type == 0 ? 0x48 : 0x50));
-                if (rs) {
-                    std::memcpy(reinterpret_cast<void *>(rs + 0x80), mountEuler, sizeof(float) * 3);
-                }
-                return true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-        }
-
-        // The server movement context of an agent (*(*(agent+0x388)+0x1C0)), its vtable RVA.
-        uintptr_t ContextRva(uintptr_t agent) {
-            __try {
-                const uintptr_t ctrl = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
-                const uintptr_t ctx  = ctrl ? *reinterpret_cast<const uintptr_t *>(ctrl + 0x1C0) : 0;
-                return ctx ? *reinterpret_cast<const uintptr_t *>(ctx) - gBase : 0;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return 0;
-            }
-        }
-
         bool ReadPose(uintptr_t agent, float *position, float *euler) {
             __try {
                 std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), sizeof(float) * 3);
@@ -369,7 +312,6 @@ namespace AvatarMP::Game {
             uintptr_t mount   = 0; // server agent
             uintptr_t record  = 0; // its spawn record
             uint8_t type      = 0;
-            bool linked       = false;
             ULONGLONG placedAt = 0;
             ULONGLONG spawnedAt = 0;
         };
@@ -722,9 +664,23 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Riders seated the native way (the mount adapter, server thread), for their replicas here.
+        struct NativeRider {
+            int type             = -1;
+            bool riding          = false;
+            ULONGLONG changedAt  = 0;
+            ULONGLONG tracedAt   = 0;
+            bool afterTraced     = false;
+        };
+        std::unordered_map<uint64_t, NativeRider> gNativeRiders; // under gRidingMutex
+        std::atomic_bool gAnyLinked {false};                     // gLinkedType holds a link
+
         uintptr_t __fastcall RemotePoseUpdate(uintptr_t self, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8) {
             const uintptr_t result = RemotePoseUpdate_original(self, a2, a3, a4, a5, a6, a7, a8);
-            if (!gToggleRiding.load() || (!gAnyShown.load(std::memory_order_relaxed) && gLinkedType.empty())) {
+            // The client riding hack: the fallback's only (gFallbackPuppetMounts). Natively seated
+            // riders get their riding state from their replicated blocks.
+            const bool fallback = gFallbackPuppetMounts.load();
+            if (!gAnyLinked.load(std::memory_order_relaxed) && (!fallback || !gAnyShown.load(std::memory_order_relaxed))) {
                 return result;
             }
             const uintptr_t rider = AgentOfPose(self);
@@ -740,7 +696,7 @@ namespace AvatarMP::Game {
             // The player's mount now, if they ride.
             int type        = -1;
             uintptr_t mount = 0;
-            {
+            if (fallback) {
                 std::lock_guard remoteLock(gRemoteMutex);
                 for (const auto &shown : gShown) {
                     if (shown.playerId == playerId && shown.mount.mounted) {
@@ -759,12 +715,19 @@ namespace AvatarMP::Game {
                     linked = -1;
                 }
                 gRiding[playerId] = false;
+                if (!fallback) {
+                    gLinkedType.erase(rider);
+                    gAnyLinked = std::any_of(gLinkedType.begin(), gLinkedType.end(), [](const auto &entry) { return entry.second >= 0; });
+                }
                 return result;
             }
             if (linked != type) {
                 const bool ok = LinkClient(rider, mount, type);
                 Core::Trace("mount: player %llu's character linked to mount replica %p (type %d) on this client: %s", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(mount), type, ok ? "yes" : "NO");
                 linked = ok ? type : -2;
+                if (ok) {
+                    gAnyLinked = true;
+                }
             }
             gRiding[playerId] = linked == type && FlagRiding(rider, mount, type);
             return result;
@@ -787,34 +750,107 @@ namespace AvatarMP::Game {
     }
 
     bool IsRiding(uint64_t playerId) {
-        {
-            std::lock_guard lock(gRemoteMutex);
-            for (const auto &shown : gShown) {
-                if (shown.playerId == playerId && shown.linked) {
-                    return true;
-                }
-            }
-        }
         std::lock_guard lock(gRidingMutex);
+        if (const auto it = gNativeRiders.find(playerId); it != gNativeRiders.end() && it->second.riding) {
+            return true;
+        }
         const auto it = gRiding.find(playerId);
         return it != gRiding.end() && it->second;
     }
 
+    void SetNativeRider(uint64_t playerId, int type, bool riding) {
+        std::lock_guard lock(gRidingMutex);
+        auto &rider = gNativeRiders[playerId];
+        if (rider.riding == riding && rider.type == type && rider.changedAt) {
+            return;
+        }
+        rider.type        = type;
+        rider.riding      = riding;
+        rider.changedAt   = GetTickCount64();
+        rider.tracedAt    = 0;
+        rider.afterTraced = false;
+    }
+
+    void SetNativeMountShown(uint64_t playerId, const uint64_t guid[2], int type, bool shown) {
+        std::lock_guard lock(gRemoteMutex);
+        gNativeShown.erase(std::remove_if(gNativeShown.begin(), gNativeShown.end(), [&](const NativeShown &entry) { return entry.playerId == playerId; }), gNativeShown.end());
+        if (shown) {
+            gNativeShown.push_back({{guid[0], guid[1]}, playerId, type});
+        }
+        UpdateAnyShown();
+    }
+
+    void ObserveRiderReplica(uint64_t playerId, uintptr_t replica) {
+        // The observer's side of a native mount-up (docs/re/mounts_v4.md 3.3 trace points): 1 s after
+        // it, then every 2 s while riding; once 1.5 s after the dismount.
+        const ULONGLONG now = GetTickCount64();
+        NativeRider rider;
+        uintptr_t mountReplica = 0;
+        {
+            std::lock_guard lock(gRidingMutex);
+            if (gNativeRiders.empty()) {
+                return;
+            }
+            const auto it = gNativeRiders.find(playerId);
+            if (it == gNativeRiders.end()) {
+                return;
+            }
+            NativeRider &state = it->second;
+            if (state.riding) {
+                if (now - state.changedAt < 1000 || (state.tracedAt > state.changedAt && now - state.tracedAt < 2000)) {
+                    return;
+                }
+            }
+            else {
+                if (state.afterTraced) {
+                    gNativeRiders.erase(it);
+                    return;
+                }
+                if (now - state.changedAt < 1500) {
+                    return;
+                }
+                state.afterTraced = true;
+            }
+            state.tracedAt = now;
+            rider          = state;
+            if (const auto found = gMountReplica.find(playerId); found != gMountReplica.end()) {
+                mountReplica = found->second;
+            }
+        }
+        const int type = rider.type < 0 ? 1 : rider.type;
+        NativeMount::ReplicaRiding seen;
+        NativeMount::ReadReplica(replica, type, seen);
+        const uintptr_t expected = type == 0 ? NativeMount::kRemoteFlyingContextRva : NativeMount::kRemoteRidingContextRva;
+        float mountAt[3] {};
+        const bool haveMount = mountReplica && NativeMount::ReadPosition(mountReplica, mountAt);
+        const float dx = seen.position[0] - mountAt[0], dz = seen.position[2] - mountAt[2];
+        const float across = std::sqrt(dx * dx + dz * dz), above = seen.position[1] - mountAt[1];
+        if (rider.riding) {
+            Core::Trace("ride: replica %p of %llu riding: context +0x%llx (%s, remote %s +0x%llx), rs+4 %d, its MC mounted %d type %d partner %016llX %016llX; mount replica %p: rider %.2f m across, %.2f m above it%s",
+                reinterpret_cast<void *>(replica), static_cast<unsigned long long>(playerId), static_cast<unsigned long long>(seen.contextRva), seen.contextRva == expected ? "OK" : "NOT the riding one",
+                type == 0 ? "flying" : "riding", static_cast<unsigned long long>(expected), seen.flag, seen.mounted ? 1 : 0, seen.type, static_cast<unsigned long long>(seen.partner[0]),
+                static_cast<unsigned long long>(seen.partner[1]), reinterpret_cast<void *>(mountReplica), haveMount ? across : -1.0f, haveMount ? above : 0.0f,
+                haveMount ? (across < 1.0f && above > 0.5f && above < 3.0f ? " (on the saddle)" : " (NOT on the saddle)") : " (mount replica not seen yet)");
+        }
+        else {
+            Core::Trace("ride: replica %p of %llu after the dismount: context +0x%llx (%s), rs+4 %d, its MC mounted %d type %d; %.2f m from the mount replica %p", reinterpret_cast<void *>(replica),
+                static_cast<unsigned long long>(playerId), static_cast<unsigned long long>(seen.contextRva), seen.contextRva == expected ? "STILL riding" : "left the riding context", seen.flag, seen.mounted ? 1 : 0,
+                seen.type, haveMount ? across : -1.0f, reinterpret_cast<void *>(mountReplica));
+        }
+    }
+
     std::string ReleaseMountOf(uint64_t playerId, uintptr_t agent, bool native) {
-        std::string report = "no mount";
+        std::string report = "no puppet mount";
         for (auto it = gRidden.begin(); it != gRidden.end();) {
             if (it->playerId != playerId && it->rider != agent) {
                 ++it;
                 continue;
             }
-            // Unlinked while the rider still exists (the native leave dismounts it too, 0x140D28BF0).
-            if (native && it->linked && it->rider == agent) {
-                Unlink(it->rider);
-            }
+            // (The fallback never links the character: only the puppet goes.)
             if (native) {
                 DespawnNpc(it->record);
             }
-            report = !native ? "mount forgotten" : (it->linked ? "mount unlinked and put away" : "mount put away");
+            report = !native ? "puppet mount forgotten" : "puppet mount put away";
             it     = gRidden.erase(it);
         }
         {
@@ -830,22 +866,15 @@ namespace AvatarMP::Game {
             }
             gMountReplica.erase(playerId);
             gRiding.erase(playerId);
+            gNativeRiders.erase(playerId);
         }
         {
             std::lock_guard lock(gRemoteMutex);
             gShown.erase(std::remove_if(gShown.begin(), gShown.end(), [&](const Shown &shown) { return shown.playerId == playerId; }), gShown.end());
-            gAnyShown = !gShown.empty();
+            gNativeShown.erase(std::remove_if(gNativeShown.begin(), gNativeShown.end(), [&](const NativeShown &shown) { return shown.playerId == playerId; }), gNativeShown.end());
+            UpdateAnyShown();
         }
         return report;
-    }
-
-    bool IsSeatedCharacter(uintptr_t agent) {
-        for (const auto &ridden : gRidden) {
-            if (ridden.rider == agent && ridden.linked) {
-                return true;
-            }
-        }
-        return false;
     }
 
     bool InitMounts() {
@@ -868,7 +897,7 @@ namespace AvatarMP::Game {
         gSetMountType = reinterpret_cast<SetMountType_t>(check("SetMountType", "40 55 48 83 EC 30 8B 02 48 8B", 0x295DC80));
         const auto poseUpdate = check("RemotePose::Update", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 48 8B 49 08 E8 ? ? ? ? 45 33", 0x3CB5190);
         // (The client-side riding hack: replaced by the server riding context, docs/re/mounts_v2.md.)
-        constexpr bool kClientRidingHack = true; // installed; used only with "Their mount (experimental)"
+        constexpr bool kClientRidingHack = true; // installed; acts only for the fallback (gFallbackPuppetMounts)
         if (kClientRidingHack && poseUpdate && gSetMountType && MH_CreateHook(reinterpret_cast<void *>(poseUpdate), reinterpret_cast<LPVOID>(&RemotePoseUpdate), reinterpret_cast<void **>(&RemotePoseUpdate_original)) == MH_OK) {
             MH_EnableHook(reinterpret_cast<void *>(poseUpdate));
         }
@@ -960,24 +989,37 @@ namespace AvatarMP::Game {
             const auto it = std::find_if(gShown.begin(), gShown.end(), [&](const Shown &candidate) {
                 return candidate.guid[0] == guid[0] && candidate.guid[1] == guid[1];
             });
-            if (it == gShown.end()) {
-                return false;
+            if (it != gShown.end()) {
+                shown = *it;
             }
-            shown = *it;
+            else {
+                // A natively seated rider's mount: the game places it (the remote riding context, from
+                // the rider's riding state); only its animation is copied here.
+                const auto native = std::find_if(gNativeShown.begin(), gNativeShown.end(), [&](const NativeShown &candidate) {
+                    return candidate.guid[0] == guid[0] && candidate.guid[1] == guid[1];
+                });
+                if (native == gNativeShown.end()) {
+                    return false;
+                }
+                shown.playerId      = native->playerId;
+                shown.mount.mounted = 1;
+                shown.mount.type    = static_cast<uint8_t>(native->type);
+                shown.linked        = true;
+            }
         }
         static std::atomic<uintptr_t> traced {0};
         if (traced.exchange(agent) != agent) {
             float where[3] {}, euler[3] {};
             ReadPose(agent, where, euler);
-            Core::Trace("mount: replica %p of player %llu's mount found at %.1f %.1f %.1f, placed at %.1f %.1f %.1f", reinterpret_cast<void *>(agent), static_cast<unsigned long long>(shown.playerId), where[0], where[1], where[2],
-                shown.mount.position[0], shown.mount.position[1], shown.mount.position[2]);
+            Core::Trace("mount: replica %p of player %llu's mount found at %.1f %.1f %.1f, %s", reinterpret_cast<void *>(agent), static_cast<unsigned long long>(shown.playerId), where[0], where[1], where[2],
+                shown.linked ? "left to the game (native riding)" : "placed by hand (fallback)");
         }
         {
             std::lock_guard lock(gRidingMutex);
             gMountReplica[shown.playerId] = agent;
         }
-        // Placed where the remote player's mount is, turned as it is (pitch and roll for the ikran),
-        // unless its rider is seated by the game (then the game places it from the riding state).
+        // Fallback: placed where the remote player's mount is, turned as it is (pitch and roll for the
+        // ikran). Natively seated: the game places it from the rider's riding state.
         if (!shown.linked) {
             if (gSetRotation) {
                 Rotate(agent, shown.mount.euler);
@@ -1067,9 +1109,6 @@ namespace AvatarMP::Game {
             // Put away too when its player got a new character (respawn): the mount belonged to the
             // old one, retired (a respawn while riding crashed, 2026-11-18).
             if (it != gRidden.end() && (!rider.mount.mounted || it->type != rider.mount.type || it->rider != rider.agent)) {
-                if (it->linked && it->rider == rider.agent) {
-                    Unlink(it->rider);
-                }
                 DespawnNpc(it->record);
                 Core::Trace("mount: player %llu's mount put away", static_cast<unsigned long long>(rider.playerId));
                 gRidden.erase(it);
@@ -1091,10 +1130,9 @@ namespace AvatarMP::Game {
                 if (!mount) {
                     continue;
                 }
-                // Linked once its GUID is known (below): the game seats the character itself.
-                const bool linked = false;
+                // Never linked: the fallback leaves the character on foot on our server (the native way
+                // is the mount adapter's, features/player/player_mount.h).
                 Ridden ridden {};
-                ridden.linked   = linked;
                 ridden.playerId = rider.playerId;
                 ridden.rider    = rider.agent;
                 ridden.mount    = mount;
@@ -1103,35 +1141,6 @@ namespace AvatarMP::Game {
                 ridden.spawnedAt = now;
                 gRidden.push_back(ridden);
                 it = gRidden.end() - 1;
-            }
-            // The character mounted on it the game's way (docs/re/mounts_v2.md 3.2): MountUp puts its
-            // server movement in the riding context, which replicates the riding block; every tick
-            // the rider's own riding state is copied in, so every game seats it where its player is.
-            if (!it->linked && gMountUp && gToggleNativeRiding.load()) {
-                uint64_t guid[2] {};
-                if (ReadGuid(it->mount, guid) && (guid[0] || guid[1]) && now - it->spawnedAt > 500) {
-                    it->linked = Link(rider.agent, it->mount, rider.mount.type);
-                    Core::Trace("mount: player %llu's character mounted on %p: %s, its movement context +0x%llx (riding +0x5B761E0), +0x510 %d", static_cast<unsigned long long>(rider.playerId),
-                        reinterpret_cast<void *>(it->mount), it->linked ? "yes" : "FAILED", static_cast<unsigned long long>(ContextRva(rider.agent)), ReadAgentInt(rider.agent, 0x510));
-                }
-            }
-            // Seated: the server's copy of the mount placed on the player's mount pose every tick
-            // (placement keeps its orders, unlike a teleport), and the rider's riding state given
-            // that copy's own world matrix (the sender's is in its client's coordinates: the mount
-            // floated in the void with it).
-            if (it->linked) {
-                PlaceEntity(it->mount, rider.mount.position, rider.mount.euler[0]);
-                SeatOnMount(rider.agent, it->mount, rider.mount.type);
-                SeatRider(rider.agent, rider.mount.type, rider.mount.euler);
-                static ULONGLONG lastTrace = 0;
-                if (now - lastTrace >= 1000) {
-                    lastTrace = now;
-                    float riderAt[3] {}, mountAt[3] {}, e[3] {};
-                    ReadPose(rider.agent, riderAt, e);
-                    ReadPose(it->mount, mountAt, e);
-                    Core::Trace("mount: seated player %llu: character at %.1f %.1f %.1f, mount at %.1f %.1f %.1f (player's mount %.1f %.1f %.1f), context +0x%llx", static_cast<unsigned long long>(rider.playerId),
-                        riderAt[0], riderAt[1], riderAt[2], mountAt[0], mountAt[1], mountAt[2], rider.mount.position[0], rider.mount.position[1], rider.mount.position[2], static_cast<unsigned long long>(ContextRva(rider.agent)));
-                }
             }
             // The server's copy only follows from afar (keeps it in every client's reach): each
             // teleport put the mount's animation back to idle. Clients place it every frame.
@@ -1148,7 +1157,7 @@ namespace AvatarMP::Game {
             if (ReadGuid(it->mount, entry.guid)) {
                 entry.playerId = rider.playerId;
                 entry.mount    = rider.mount;
-                entry.linked   = it->linked;
+                entry.linked   = false;
                 shown.push_back(entry);
             }
         }
@@ -1161,15 +1170,12 @@ namespace AvatarMP::Game {
                 ++it;
                 continue;
             }
-            if (it->linked) {
-                Unlink(it->rider);
-            }
             DespawnNpc(it->record);
             Core::Trace("mount: player %llu gone: their mount put away", static_cast<unsigned long long>(it->playerId));
             it = gRidden.erase(it);
         }
         std::lock_guard lock(gRemoteMutex);
-        gShown    = std::move(shown);
-        gAnyShown = !gShown.empty();
+        gShown = std::move(shown);
+        UpdateAnyShown();
     }
 } // namespace AvatarMP::Game

@@ -1281,6 +1281,19 @@ namespace AvatarMP::Game {
         CallDespawn(manager, group);
     }
 
+    bool ReadNpcGroup(uintptr_t record, uint64_t group[2]) {
+        return record && ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&group[0])) && ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&group[1]))
+            && (group[0] || group[1]);
+    }
+
+    void DespawnNpcGroup(const uint64_t group[2]) {
+        const uintptr_t manager = CurrentSpawnManager();
+        if (!manager || !gDespawnGroup || !(group[0] || group[1])) {
+            return;
+        }
+        CallDespawn(manager, group);
+    }
+
     bool PlaceEntity(uintptr_t entity, const float position[3], float heading) {
         if (!gSetPosition || !gSetHeading || !gSyncMatrix) {
             return false;

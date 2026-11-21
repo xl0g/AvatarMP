@@ -1,5 +1,7 @@
 #pragma once
 
+#include "player_mount.h"
+
 #include "shared/features/player/player_entity.h"
 
 #include <glm/vec3.hpp>
@@ -23,7 +25,7 @@ namespace AvatarMP::Features::Player {
     // the server thread's.
     class PlayerService final {
       public:
-        // At most this many heavy jobs (spawn, despawn, free, look change) per server tick (about
+        // At most this many heavy jobs (spawn, despawn, free, look change, mount steps) per server tick (about
         // 30 a second): two characters rebuilt in one tick crashed the game (2026-11-20).
         static constexpr int kHeavyJobsPerTick = 1;
         // A character's player's look is waited for this long before it is made undressed.
@@ -47,12 +49,14 @@ namespace AvatarMP::Features::Player {
         void Reset();
 
         // Main thread, from the Player replica's Replica3 hooks.
-        void NotifyStreamedIn(uint64_t playerId, const std::string &nickname, bool isLocal, const Shared::Entities::PlayerLook &look, float health, const glm::vec3 &position);
-        void NotifyState(uint64_t playerId, const Shared::Entities::PlayerLook &look, float health);
+        void NotifyStreamedIn(uint64_t playerId, const std::string &nickname, bool isLocal, const Shared::Entities::PlayerLook &look, float health, const Shared::Entities::PlayerMount &mount,
+            const glm::vec3 &position);
+        void NotifyState(uint64_t playerId, const Shared::Entities::PlayerLook &look, float health, const Shared::Entities::PlayerMount &mount);
         void NotifyStreamedOut(uint64_t playerId, bool isLocal);
 
       private:
-        using Look = Shared::Entities::PlayerLook;
+        using Look  = Shared::Entities::PlayerLook;
+        using Mount = Shared::Entities::PlayerMount;
 
         // --- Inbox (main thread -> server thread) ---
         enum class EventKind : uint8_t { StreamedIn, State, StreamedOut, Reset };
@@ -62,13 +66,14 @@ namespace AvatarMP::Features::Player {
             std::string nickname;
             Look look;
             float health = -1.0f;
+            Mount mount;
             float position[3] {};
         };
         std::mutex _inboxMutex;
         std::vector<Event> _inbox;
 
         // --- Server thread from here on ---
-        enum class JobKind : uint8_t { Spawn, Despawn, Look, Free };
+        enum class JobKind : uint8_t { Spawn, Despawn, Look, Free, MountUp, Dismount };
         static const char *KindName(JobKind kind);
         struct Job {
             JobKind kind;
@@ -86,6 +91,7 @@ namespace AvatarMP::Features::Player {
             bool streamed = false;
             Look look;              // wanted, as replicated
             float health = -1.0f;
+            Mount mount;            // wanted: whether it rides, and on what (the mount adapter's)
             float position[3] {};   // as constructed: where the character is made without a pose yet
             uint64_t requestedAt = 0;
             // Its character (agent 0: none).
@@ -132,6 +138,8 @@ namespace AvatarMP::Features::Player {
             uintptr_t agent;
         };
         std::vector<Forgotten> _forgetAgain;
+        // Native riding (docs/design/remote_players_v2.md, step 4).
+        MountAdapter _mounts;
 
         uint64_t _nextIndex     = 1;     // monotonic: a character index (its GUID) is never reused
         bool _broken            = false; // a spawn went wrong: no more spawns
@@ -148,6 +156,7 @@ namespace AvatarMP::Features::Player {
         void CancelJobs(uint64_t playerId);
         void DropNativeContext(const char *why);
         void PlanLooksAndDeaths(uint64_t now);
+        void PlanMounts(uint64_t now);
         void RunJobs(uintptr_t worldOwner, uint64_t now);
         void WatchLeaving(uintptr_t worldOwner, uint64_t now);
 
@@ -157,5 +166,6 @@ namespace AvatarMP::Features::Player {
         bool RunDespawn(uintptr_t worldOwner, const Job &job, uint64_t now, bool &used);
         bool RunLook(const Job &job, uint64_t now, bool &used);
         bool RunFree(uintptr_t worldOwner, const Job &job, uint64_t now, bool &used);
+        bool RunMount(const Job &job, uint64_t now, bool &used);
     };
 } // namespace AvatarMP::Features::Player

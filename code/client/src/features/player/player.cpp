@@ -34,17 +34,21 @@ namespace AvatarMP::Features::Player {
         _isLocal                = replication && ownerGUID == replication->GetMyGUID();
         _notedLook              = look;
         _notedHealth            = health;
+        _notedMounted           = mount.mounted;
+        _notedMountType         = mount.type;
         if (auto *service = Service()) {
-            service->NotifyStreamedIn(GetNetworkID(), nickname, _isLocal, look, health, position);
+            service->NotifyStreamedIn(GetNetworkID(), nickname, _isLocal, look, health, mount, position);
         }
     }
 
     void Player::OnDeserialized(bool transformUpdated) {
-        if (!_isLocal && (!(look == _notedLook) || health != _notedHealth)) {
-            _notedLook   = look;
-            _notedHealth = health;
+        if (!_isLocal && (!(look == _notedLook) || health != _notedHealth || mount.mounted != _notedMounted || (mount.mounted && mount.type != _notedMountType))) {
+            _notedLook      = look;
+            _notedHealth    = health;
+            _notedMounted   = mount.mounted;
+            _notedMountType = mount.type;
             if (auto *service = Service()) {
-                service->NotifyState(GetNetworkID(), look, health);
+                service->NotifyState(GetNetworkID(), look, health, mount);
             }
         }
         if (!transformUpdated) {

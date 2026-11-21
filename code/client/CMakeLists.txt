@@ -20,6 +20,7 @@ set(AVATARMP_CLIENT_FILES
     src/game/session_start.cpp
     src/game/weapons.cpp
     src/game/mounts.cpp
+    src/game/native_mount.cpp
     src/game/guest_movement.cpp
     src/game/guest_requests.cpp
     src/game/pvp.cpp

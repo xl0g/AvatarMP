@@ -70,5 +70,12 @@ adapter, not worked around elsewhere.
    SetNativePlayers' per-frame list. Verify: a player streams in, out, leaves, comes back.
 2. Movement adapter (today's guest_movement) into the service.
 3. Look adapter (today's guest_requests + ApplyLook before world) into the queue; slot 0x1B.
-4. Mount adapter, the native riding way (guest_requests_mounts.md).
+4. Mount adapter, the native riding way (guest_requests_mounts.md). Done 2026-11-21, untested in game:
+   `features/player/player_mount.{h,cpp}` (policy, checks) over `game/native_mount.{h,cpp}` (native
+   steps). The sender sends its active movement block (on foot 2, riding 8, flying 7: AnimationState
+   part 2, version 3); a rider's character gets an owned mount NPC (AssignOwnedMount), the guest's
+   mount-up request (jobs MountUp/Dismount), then its riding block every tick into its own block +
+   receiver + context update (clone_context_tick.md 4). Blocks far from the shown pose (a replay
+   played elsewhere) are rebased once measured for 1 s. The old puppet path stays behind
+   `gFallbackPuppetMounts` (F8, Players: "Their mount: old puppet fallback"). Trace lines: `ride:`.
 5. Weapons, PvP, mount puppets: same shape.

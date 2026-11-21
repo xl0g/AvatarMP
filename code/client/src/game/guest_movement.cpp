@@ -5,9 +5,12 @@
 #include "core/trace.h"
 #include "toggles.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <unordered_map>
 
@@ -15,57 +18,122 @@ namespace AvatarMP::Game {
     namespace {
         uintptr_t gBase = 0;
 
-        // The on-foot block's value fields (docs/re/guest_requests_mounts.md 1.3,
-        // docs/re/clone_context_tick.md 2), in this order on the network. Left out: the moving
-        // platform (+0x3A8..: ids differ between games).
+        // A block's value fields, in this order on the network. Each value V+off has its dirty byte at
+        // V+off-8 and its listener node at V+off-0x10 (docs/re/clone_context_tick.md 2).
         struct Field {
             uint16_t offset;
             uint16_t size;
         };
+        // On foot (guest_requests_mounts.md 1.3, clone_context_tick.md 2). Left out: the moving
+        // platform (+0x3A8..: ids differ between games).
         constexpr Field kOnFoot[] = {{0x48, 12}, {0x68, 8}, {0x80, 4}, {0x98, 1}, {0xB0, 1}, {0xC8, 1}, {0xE0, 1}, {0xF8, 4}, {0x110, 4}, {0x128, 4},
             {0x160, 8}, {0x178, 4}, {0x190, 4}, {0x1A8, 4}, {0x220, 4}, {0x238, 1}, {0x250, 1}, {0x268, 1}, {0x280, 1}, {0x390, 1},
             {0x298, 4}, {0x2B0, 4}, {0x2C8, 4}, {0x2E0, 8}, {0x2F8, 4}, {0x310, 4}, {0x328, 4}, {0x30, 1}};
-        constexpr size_t kPacked = [] {
+        // Ground riding (guest_requests_mounts.md 1.4, mounts_v2.md 1.1): every value the writer
+        // 0x142968B90 sets, the receiver's and the ones only observers read (+0xE0 mount euler,
+        // +0x120, +0x218..).
+        constexpr Field kRiding[] = {{0x48, 4}, {0x60, 12}, {0x80, 12}, {0xA0, 12}, {0xC0, 12}, {0xE0, 12}, {0x100, 12}, {0x120, 16}, {0x140, 4}, {0x158, 4},
+            {0x170, 4}, {0x188, 1}, {0x1A0, 4}, {0x1B8, 4}, {0x1D0, 4}, {0x1E8, 4}, {0x200, 4}, {0x218, 4}, {0x230, 4}, {0x248, 4}};
+        // Flying (guest_requests_mounts.md 1.5). Left out: +0x168 (0x68 bytes, its layout not read).
+        constexpr Field kFlying[] = {{0x30, 4}, {0x48, 4}, {0x60, 12}, {0x80, 12}, {0xA0, 12}, {0xC0, 12}, {0xE0, 12}, {0x100, 12}, {0x120, 4}, {0x138, 4},
+            {0x150, 4}, {0x1E0, 24}, {0x208, 4}, {0x220, 4}, {0x238, 4}, {0x250, 4}, {0x268, 4}, {0x280, 4}, {0x298, 4}, {0x2B0, 4},
+            {0x2C8, 4}, {0x2E0, 1}, {0x2F8, 1}, {0x310, 1}, {0x328, 1}, {0x340, 1}};
+
+        template <size_t N>
+        constexpr size_t PackedSize(const Field (&fields)[N]) {
             size_t total = 0;
-            for (const auto &field : kOnFoot) {
+            for (const auto &field : fields) {
                 total += field.size;
             }
             return total;
-        }();
-        constexpr uint8_t kVersion   = 2;
-        constexpr uint8_t kKindOnFoot = 2;
-        constexpr size_t kBlockSize  = 0x400;
+        }
+        constexpr size_t kMaxPacked = std::max({PackedSize(kOnFoot), PackedSize(kRiding), PackedSize(kFlying)});
 
-        constexpr uintptr_t kOnFootDescRva   = 0x99A12B0; // block type descriptor (u16 id at +0xD4)
-        constexpr uintptr_t kServerClockRva  = 0x99A1590;
-        constexpr uintptr_t kGetBlockRva     = 0x94D4E0;
-        constexpr uintptr_t kOnFootRecvRva   = 0x1082D00;
+        // Where the network packs a block's positions (the first field of each kind is not always
+        // one): rider (or on-foot) position, then the mount's.
+        constexpr size_t kNoField = SIZE_MAX;
+        template <size_t N>
+        constexpr size_t PackedAt(const Field (&fields)[N], uint16_t offset) {
+            size_t at = 0;
+            for (const auto &field : fields) {
+                if (field.offset == offset) {
+                    return at;
+                }
+                at += field.size;
+            }
+            return kNoField;
+        }
 
-        using GetBlock_t = uintptr_t(__fastcall *)(uintptr_t, uint16_t);
-        using MarkDirty_t = void(__fastcall *)(uintptr_t);
+        struct KindInfo {
+            MovementKind kind;
+            const Field *fields;
+            size_t fieldCount;
+            size_t packed;
+            uintptr_t descRva; // block type descriptor (u16 id at +0xD4)
+            uintptr_t recvRva; // the server's receiver (recv, hdr, block)
+            size_t riderAt;    // packed offsets of the positions rebased for a replay
+            size_t mountAt;
+        };
+        const KindInfo kKinds[] = {
+            {MovementKind::OnFoot, kOnFoot, std::size(kOnFoot), PackedSize(kOnFoot), 0x99A12B0, 0x1082D00, PackedAt(kOnFoot, 0x48), kNoField},
+            {MovementKind::Riding, kRiding, std::size(kRiding), PackedSize(kRiding), 0x99A13C8, 0x10849E0, PackedAt(kRiding, 0x80), PackedAt(kRiding, 0xC0)},
+            {MovementKind::Flying, kFlying, std::size(kFlying), PackedSize(kFlying), 0x99A13A0, 0x10825B0, PackedAt(kFlying, 0x80), PackedAt(kFlying, 0xC0)},
+        };
+        constexpr size_t kKindCount = std::size(kKinds);
+
+        const KindInfo *InfoOf(MovementKind kind) {
+            for (const auto &info : kKinds) {
+                if (info.kind == kind) {
+                    return &info;
+                }
+            }
+            return nullptr;
+        }
+
+        size_t IndexOf(MovementKind kind) {
+            for (size_t i = 0; i < kKindCount; ++i) {
+                if (kKinds[i].kind == kind) {
+                    return i;
+                }
+            }
+            return kKindCount;
+        }
+
+        // Version 3: the kind byte names one of kKinds. Version 2 (on foot only, same layout) is read too.
+        constexpr uint8_t kVersion   = 3;
+        constexpr uint8_t kVersionV2 = 2;
+
+        constexpr uintptr_t kServerClockRva = 0x99A1590;
+        constexpr uintptr_t kGetBlockRva    = 0x94D4E0;
+        constexpr uintptr_t kMarkDirtyRva   = 0x90A9B0;
+        // A rider's blocks this far (m) from its shown pose: from a replay moved elsewhere (the server
+        // moves the replayed pose, not the blocks); a new offset is measured over kRebaseMs.
+        constexpr float kRebaseDistance = 8.0f;
+        constexpr float kRebaseSpread   = 5.0f;
+        constexpr ULONGLONG kRebaseMs   = 1000;
+        constexpr ULONGLONG kFreshMs    = 500;
+
+        using GetBlock_t      = uintptr_t(__fastcall *)(uintptr_t, uint16_t);
+        using MarkDirty_t     = void(__fastcall *)(uintptr_t);
         using SelectContext_t = void(__fastcall *)(uintptr_t);
+        using Recv_t          = void(__fastcall *)(uintptr_t, const void *, const void *);
+        using ContextType_t   = int(__fastcall *)(uintptr_t);
+        GetBlock_t gGetBlock   = nullptr;
         MarkDirty_t gMarkDirty = nullptr;
-        using Recv_t     = void(__fastcall *)(uintptr_t, const void *, const void *);
-        GetBlock_t gGetBlock = nullptr;
-        Recv_t gOnFootRecv   = nullptr;
-        bool gResolved       = false;
-        bool gUsable         = false;
+        bool gResolved         = false;
 
         bool Resolve() {
             if (gResolved) {
-                return gUsable;
+                return true;
             }
             gResolved = true;
             gBase     = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             // Fixed addresses of this game build (the build is checked at start, application.cpp).
-            const uintptr_t getBlock = gBase + kGetBlockRva;
-            const uintptr_t recv     = gBase + kOnFootRecvRva;
-            gGetBlock   = reinterpret_cast<GetBlock_t>(getBlock);
-            gMarkDirty  = reinterpret_cast<MarkDirty_t>(gBase + 0x90A9B0);
-            gOnFootRecv = reinterpret_cast<Recv_t>(recv);
-            gUsable     = true;
-            Core::Trace("move: on-foot receiver %p, GetBlock %p", reinterpret_cast<void *>(recv), reinterpret_cast<void *>(getBlock));
-            return gUsable;
+            gGetBlock  = reinterpret_cast<GetBlock_t>(gBase + kGetBlockRva);
+            gMarkDirty = reinterpret_cast<MarkDirty_t>(gBase + kMarkDirtyRva);
+            Core::Trace("move: receivers on foot %p, riding %p, flying %p; GetBlock %p", reinterpret_cast<void *>(gBase + kKinds[0].recvRva), reinterpret_cast<void *>(gBase + kKinds[1].recvRva),
+                reinterpret_cast<void *>(gBase + kKinds[2].recvRva), reinterpret_cast<void *>(gGetBlock));
+            return true;
         }
 
         uint16_t BlockId(uintptr_t descRva) {
@@ -78,10 +146,10 @@ namespace AvatarMP::Game {
             }
         }
 
-        uintptr_t OnFootBlock(uintptr_t agent) {
+        uintptr_t BlockOf(uintptr_t agent, uintptr_t descRva) {
             __try {
                 const uintptr_t container = *reinterpret_cast<const uintptr_t *>(agent + 0x7A8);
-                const uint16_t id         = BlockId(kOnFootDescRva);
+                const uint16_t id         = BlockId(descRva);
                 return container && id ? gGetBlock(container, id) : 0;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -89,12 +157,28 @@ namespace AvatarMP::Game {
             }
         }
 
-        bool Pack(uintptr_t block, uint8_t *out) {
+        // The type of the agent's active movement context (riding.md 1: ctx vfunc +0x10: 2 on foot,
+        // 7 flying, 8 riding, 9 swimming), or -1.
+        int ActiveContextType(uintptr_t agent) {
+            __try {
+                const uintptr_t ctrl = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
+                const uintptr_t ctx  = ctrl ? *reinterpret_cast<const uintptr_t *>(ctrl + 0x1C0) : 0;
+                if (!ctx) {
+                    return -1;
+                }
+                return reinterpret_cast<ContextType_t>((*reinterpret_cast<void ***>(ctx))[0x10 / sizeof(void *)])(ctx);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
+            }
+        }
+
+        bool Pack(uintptr_t block, const KindInfo &info, uint8_t *out) {
             __try {
                 size_t at = 0;
-                for (const auto &field : kOnFoot) {
-                    std::memcpy(out + at, reinterpret_cast<const void *>(block + field.offset), field.size);
-                    at += field.size;
+                for (size_t i = 0; i < info.fieldCount; ++i) {
+                    std::memcpy(out + at, reinterpret_cast<const void *>(block + info.fields[i].offset), info.fields[i].size);
+                    at += info.fields[i].size;
                 }
                 return true;
             }
@@ -105,26 +189,102 @@ namespace AvatarMP::Game {
 
         // Local, as last read.
         std::mutex gLocalMutex;
-        uint8_t gLocal[kPacked] {};
-        bool gLocalNew = false;
+        uint8_t gLocal[kMaxPacked] {};
+        MovementKind gLocalKind = MovementKind::None;
+        bool gLocalNew          = false;
 
-        // Remote, latest per player.
+        // Remote: the latest block of each kind per player, and the replay offset.
+        struct Latest {
+            uint8_t packed[kMaxPacked] {};
+            ULONGLONG at = 0;
+        };
         struct Remote {
-            uint8_t packed[kPacked] {};
-            ULONGLONG at        = 0;
-            ULONGLONG drivenAt  = 0;
+            Latest latest[kKindCount];
+            MovementKind lastKind = MovementKind::None;
+            ULONGLONG lastAt      = 0;
+            ULONGLONG drivenAt    = 0;
+            float offset[3] {};
+            // A new offset being measured: the mean of the samples so far.
+            float candidate[3] {};
+            uint32_t candidateCount = 0;
+            ULONGLONG candidateSince = 0;
         };
         std::mutex gRemoteMutex;
         std::unordered_map<uint64_t, Remote> gRemote;
 
-        bool CallReceiver(uintptr_t recv, const uint8_t *hdr, const uint8_t *block) {
-            __try {
-                gOnFootRecv(recv, hdr, block);
+        float Distance(const float *a, const float *b) {
+            const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
+        // The offset that puts the player's blocks on their shown pose (zero but for a replay moved
+        // elsewhere), under gRemoteMutex. False while one is being measured (the block is not used).
+        bool Rebase(uint64_t playerId, Remote &remote, const float *block, const float *shown, ULONGLONG now) {
+            if (!shown) {
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            const float placed[3] {block[0] + remote.offset[0], block[1] + remote.offset[1], block[2] + remote.offset[2]};
+            if (!std::isfinite(placed[0] + placed[1] + placed[2]) || Distance(placed, shown) <= kRebaseDistance) {
+                remote.candidateCount = 0;
+                return true;
+            }
+            const float sample[3] {shown[0] - block[0], shown[1] - block[1], shown[2] - block[2]};
+            if (remote.candidateCount && Distance(sample, remote.candidate) > kRebaseSpread) {
+                remote.candidateCount = 0;
+            }
+            if (!remote.candidateCount) {
+                std::memcpy(remote.candidate, sample, sizeof(sample));
+                remote.candidateCount = 1;
+                remote.candidateSince = now;
                 return false;
             }
+            const float n = static_cast<float>(++remote.candidateCount);
+            for (int i = 0; i < 3; ++i) {
+                remote.candidate[i] += (sample[i] - remote.candidate[i]) / n;
+            }
+            if (now - remote.candidateSince < kRebaseMs) {
+                return false;
+            }
+            Core::Trace("move: player %llu's blocks rebased by %.1f %.1f %.1f (was %.1f %.1f %.1f): a replay moved elsewhere, or a jump (%u samples)", static_cast<unsigned long long>(playerId),
+                remote.candidate[0], remote.candidate[1], remote.candidate[2], remote.offset[0], remote.offset[1], remote.offset[2], remote.candidateCount);
+            std::memcpy(remote.offset, remote.candidate, sizeof(remote.offset));
+            remote.candidateCount = 0;
+            return true;
+        }
+
+        // The latest fresh block of a kind, rebased, copied out. False when there is none or while
+        // rebasing (rebasing true then).
+        bool TakeValues(uint64_t playerId, const KindInfo &info, const float *shown, ULONGLONG now, uint8_t *values, bool *rebasing) {
+            *rebasing = false;
+            std::lock_guard lock(gRemoteMutex);
+            const auto it = gRemote.find(playerId);
+            if (it == gRemote.end()) {
+                return false;
+            }
+            Remote &remote       = it->second;
+            const Latest &latest = remote.latest[IndexOf(info.kind)];
+            if (!latest.at || now - latest.at > kFreshMs) {
+                return false;
+            }
+            std::memcpy(values, latest.packed, info.packed);
+            float rider[3];
+            std::memcpy(rider, values + info.riderAt, sizeof(rider));
+            if (!Rebase(playerId, remote, rider, shown, now)) {
+                *rebasing = true;
+                return false;
+            }
+            for (const size_t at : {info.riderAt, info.mountAt}) {
+                if (at == kNoField) {
+                    continue;
+                }
+                float position[3];
+                std::memcpy(position, values + at, sizeof(position));
+                for (int i = 0; i < 3; ++i) {
+                    position[i] += remote.offset[i];
+                }
+                std::memcpy(values + at, position, sizeof(position));
+            }
+            return true;
         }
 
         bool ReadAgent(uintptr_t agent, uintptr_t *recv, float *position, int64_t *clock) {
@@ -143,37 +303,31 @@ namespace AvatarMP::Game {
             }
         }
 
-        void ReadDiagnostics(uintptr_t agent, int *control, int *mode, uintptr_t *context, uintptr_t *vtable) {
+        bool ReadPosition(uintptr_t agent, float *position) {
             __try {
-                *control              = *reinterpret_cast<const int *>(agent + 0x510);
-                *mode                 = *reinterpret_cast<const int *>(agent + 0x514);
-                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
-                *context              = holder ? *reinterpret_cast<const uintptr_t *>(holder + 0x1C0) : 0;
-                *vtable               = *context ? *reinterpret_cast<const uintptr_t *>(*context) : 0;
+                std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
+                return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
             }
         }
 
         // The sender's values into the character's own block, each changed one marked dirty as the
         // game's writers do (so the server relays the block to observers), then the receiver called
-        // with that block, as the network layer does; then the movement context's update.
-        struct Drive {
-            int teleportState = -1;
-            float entity[3] {};
-        };
-
-        bool DriveBlock(uintptr_t agent, uintptr_t recv, const uint8_t *values, const uint8_t *hdr, Drive *drive) {
+        // with that block, as the network layer does; then the movement context's update
+        // (clone_context_tick.md 4).
+        bool DriveBlock(uintptr_t agent, uintptr_t recv, const KindInfo &info, const uint8_t *values, const uint8_t *hdr, int *teleportState) {
             __try {
-                const uintptr_t block = OnFootBlock(agent);
+                const uintptr_t block = BlockOf(agent, info.descRva);
                 if (!block) {
                     return false;
                 }
                 // A teleport nobody acknowledges (our characters have no game client): answered as the
                 // client's "teleport done" would.
                 if (const uintptr_t tp = *reinterpret_cast<const uintptr_t *>(agent + 0x6A8)) {
-                    const int state      = *reinterpret_cast<const int *>(tp + 0xC8);
-                    drive->teleportState = state;
+                    const int state = *reinterpret_cast<const int *>(tp + 0xC8);
+                    *teleportState  = state;
                     if (state == 5) {
                         *reinterpret_cast<uint8_t *>(tp + 0xD4) = 1;
                     }
@@ -182,7 +336,8 @@ namespace AvatarMP::Game {
                     }
                 }
                 size_t at = 0;
-                for (const auto &field : kOnFoot) {
+                for (size_t i = 0; i < info.fieldCount; ++i) {
+                    const Field &field = info.fields[i];
                     const void *source = values + at;
                     at += field.size;
                     void *target = reinterpret_cast<void *>(block + field.offset);
@@ -195,59 +350,103 @@ namespace AvatarMP::Game {
                         gMarkDirty(node);
                     }
                 }
-                // No moving platform: ids differ between games.
-                std::memset(reinterpret_cast<void *>(block + 0x3A8), 0, 16);
-                gOnFootRecv(recv, hdr, reinterpret_cast<const void *>(block));
+                if (info.kind == MovementKind::OnFoot) {
+                    // No moving platform: ids differ between games.
+                    std::memset(reinterpret_cast<void *>(block + 0x3A8), 0, 16);
+                }
+                reinterpret_cast<Recv_t>(gBase + info.recvRva)(recv, hdr, reinterpret_cast<const void *>(block));
                 // The context update the server's agent pass would run (harmless if it runs too).
                 if (const uintptr_t comp = *reinterpret_cast<const uintptr_t *>(agent + 0x388)) {
                     reinterpret_cast<SelectContext_t>((*reinterpret_cast<void ***>(comp))[0xA8 / sizeof(void *)])(comp);
                 }
-                std::memcpy(drive->entity, reinterpret_cast<const void *>(agent + 0x94), 12);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
             }
         }
+
+        void MakeHeader(uint8_t *hdr, int64_t clock) {
+            std::memset(hdr, 0, 0x50);
+            std::memcpy(hdr + 0x20, &clock, 8);
+            std::memcpy(hdr + 0x28, &clock, 8);
+            hdr[0x44] = 1;
+        }
+
+        void MarkDriven(uint64_t playerId, ULONGLONG now) {
+            std::lock_guard lock(gRemoteMutex);
+            if (const auto it = gRemote.find(playerId); it != gRemote.end()) {
+                it->second.drivenAt = now;
+            }
+        }
     } // namespace
 
-    void CaptureLocalMovement(uintptr_t localAgent, bool mounted) {
-        if (!localAgent || mounted || !Resolve()) {
+    const char *MovementKindName(MovementKind kind) {
+        switch (kind) {
+        case MovementKind::OnFoot: return "on foot";
+        case MovementKind::Riding: return "riding";
+        case MovementKind::Flying: return "flying";
+        default: return "none";
+        }
+    }
+
+    void CaptureLocalMovement(uintptr_t localAgent) {
+        if (!localAgent || !Resolve()) {
             return;
         }
-        const uintptr_t block = OnFootBlock(localAgent);
-        uint8_t packed[kPacked];
-        if (!block || !Pack(block, packed)) {
+        // The active context's block (its writer only runs for that one); on foot otherwise, as before.
+        const int type          = ActiveContextType(localAgent);
+        const MovementKind kind = type == 8 ? MovementKind::Riding : (type == 7 ? MovementKind::Flying : MovementKind::OnFoot);
+        const KindInfo &info    = *InfoOf(kind);
+        const uintptr_t block   = BlockOf(localAgent, info.descRva);
+        uint8_t packed[kMaxPacked] {};
+        if (!block || !Pack(block, info, packed)) {
             return;
         }
         std::lock_guard lock(gLocalMutex);
-        if (std::memcmp(packed, gLocal, kPacked) != 0) {
-            std::memcpy(gLocal, packed, kPacked);
+        if (kind != gLocalKind) {
+            Core::Trace("move: our movement block is now %s (context type %d)", MovementKindName(kind), type);
+            gLocalKind = kind;
+            gLocalNew  = true;
+        }
+        if (std::memcmp(packed, gLocal, info.packed) != 0) {
+            std::memcpy(gLocal, packed, info.packed);
             gLocalNew = true;
         }
     }
 
     std::string TakeLocalMovement() {
         std::lock_guard lock(gLocalMutex);
-        if (!gLocalNew) {
+        const KindInfo *info = InfoOf(gLocalKind);
+        if (!gLocalNew || !info) {
             return {};
         }
         gLocalNew = false;
         std::string out;
         out.push_back(static_cast<char>(kVersion));
-        out.push_back(static_cast<char>(kKindOnFoot));
-        out.append(reinterpret_cast<const char *>(gLocal), kPacked);
+        out.push_back(static_cast<char>(gLocalKind));
+        out.append(reinterpret_cast<const char *>(gLocal), info->packed);
         return out;
     }
 
     void ApplyRemoteMovement(uint64_t playerId, const std::string &data) {
-        if (data.size() != 2 + kPacked || static_cast<uint8_t>(data[0]) != kVersion || static_cast<uint8_t>(data[1]) != kKindOnFoot) {
+        if (data.size() < 2) {
             return;
         }
+        const uint8_t version   = static_cast<uint8_t>(data[0]);
+        const MovementKind kind = static_cast<MovementKind>(static_cast<uint8_t>(data[1]));
+        const KindInfo *info    = InfoOf(kind);
+        if (!info || data.size() != 2 + info->packed || (version != kVersion && !(version == kVersionV2 && kind == MovementKind::OnFoot))) {
+            return;
+        }
+        const ULONGLONG now = GetTickCount64();
         std::lock_guard lock(gRemoteMutex);
-        auto &remote = gRemote[playerId];
-        std::memcpy(remote.packed, data.data() + 2, kPacked);
-        remote.at = GetTickCount64();
+        auto &remote  = gRemote[playerId];
+        auto &latest  = remote.latest[IndexOf(kind)];
+        std::memcpy(latest.packed, data.data() + 2, info->packed);
+        latest.at       = now;
+        remote.lastKind = kind;
+        remote.lastAt   = now;
     }
 
     void ForgetRemoteMovement(uint64_t playerId) {
@@ -255,19 +454,27 @@ namespace AvatarMP::Game {
         gRemote.erase(playerId);
     }
 
-    bool DriveOnFoot(uintptr_t agent, uint64_t playerId, float *placed) {
+    bool LatestRemoteMovement(uint64_t playerId, MovementKind *kind, uint64_t *ageMs) {
+        std::lock_guard lock(gRemoteMutex);
+        const auto it = gRemote.find(playerId);
+        if (it == gRemote.end() || !it->second.lastAt) {
+            return false;
+        }
+        *kind  = it->second.lastKind;
+        *ageMs = GetTickCount64() - it->second.lastAt;
+        return true;
+    }
+
+    bool DriveOnFoot(uintptr_t agent, uint64_t playerId, const float *shown, float *placed) {
         if (!gToggleNativeMove.load() || !agent || !Resolve()) {
             return false;
         }
-        const ULONGLONG now = GetTickCount64();
-        uint8_t values[kPacked];
-        {
-            std::lock_guard lock(gRemoteMutex);
-            const auto it = gRemote.find(playerId);
-            if (it == gRemote.end() || now - it->second.at > 500) {
-                return false;
-            }
-            std::memcpy(values, it->second.packed, kPacked);
+        const KindInfo &info = *InfoOf(MovementKind::OnFoot);
+        const ULONGLONG now  = GetTickCount64();
+        uint8_t values[kMaxPacked];
+        bool rebasing = false;
+        if (!TakeValues(playerId, info, shown, now, values, &rebasing)) {
+            return false;
         }
         uintptr_t recv = 0;
         float position[3] {};
@@ -277,32 +484,62 @@ namespace AvatarMP::Game {
         }
         // Far from where it is (a respawn, a teleport, the first block): moved there the old way.
         float target[3];
-        std::memcpy(target, values, 12); // +0x48 comes first
-        const float dx = target[0] - position[0], dy = target[1] - position[1], dz = target[2] - position[2];
-        if (!std::isfinite(dx + dy + dz) || dx * dx + dy * dy + dz * dz > 20.0f * 20.0f) {
+        std::memcpy(target, values + info.riderAt, 12);
+        const float gap = Distance(target, position);
+        if (!std::isfinite(gap) || gap > 20.0f) {
             return false;
         }
-        alignas(16) uint8_t hdr[0x50] {};
-        std::memcpy(hdr + 0x20, &clock, 8);
-        std::memcpy(hdr + 0x28, &clock, 8);
-        hdr[0x44] = 1;
-        Drive drive;
-        const bool ok = DriveBlock(agent, recv, values, hdr, &drive);
+        alignas(16) uint8_t hdr[0x50];
+        MakeHeader(hdr, clock);
+        int teleportState = -1;
+        const bool ok     = DriveBlock(agent, recv, info, values, hdr, &teleportState);
+        float entity[3] {};
+        if (ok) {
+            ReadPosition(agent, entity);
+        }
         static ULONGLONG lastTrace = 0;
         if (!ok || now - lastTrace >= 5000) {
-            lastTrace = now;
-            const float ex = drive.entity[0] - target[0], ez = drive.entity[2] - target[2];
+            lastTrace       = now;
+            const float ex = entity[0] - target[0], ez = entity[2] - target[2];
             Core::Trace("move: player %llu's block given to %p: %s (teleport state %d, entity %.2f m from the block)", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(agent),
-                ok ? "done" : "CRASHED (caught)", drive.teleportState, std::sqrt(ex * ex + ez * ez));
+                ok ? "done" : "CRASHED (caught)", teleportState, std::sqrt(ex * ex + ez * ez));
         }
         if (!ok) {
             gToggleNativeMove = false; // the old way from now on
             return false;
         }
         std::memcpy(placed, target, 12);
-        std::lock_guard lock(gRemoteMutex);
-        gRemote[playerId].drivenAt = now;
+        MarkDriven(playerId, now);
         return true;
+    }
+
+    DriveResult DriveMounted(uintptr_t agent, uint64_t playerId, MovementKind kind, const float *shown, MountedDrive *drive) {
+        const KindInfo *info = InfoOf(kind);
+        if (!agent || !info || kind == MovementKind::OnFoot || !Resolve()) {
+            return DriveResult::Failed;
+        }
+        const ULONGLONG now = GetTickCount64();
+        uint8_t values[kMaxPacked];
+        bool rebasing = false;
+        if (!TakeValues(playerId, *info, shown, now, values, &rebasing)) {
+            return rebasing ? DriveResult::Rebasing : DriveResult::Stale;
+        }
+        std::memcpy(drive->riderBlock, values + info->riderAt, sizeof(drive->riderBlock));
+        std::memcpy(drive->mountBlock, values + info->mountAt, sizeof(drive->mountBlock));
+        uintptr_t recv = 0;
+        float position[3] {};
+        int64_t clock = 0;
+        if (!ReadAgent(agent, &recv, position, &clock)) {
+            return DriveResult::Failed;
+        }
+        alignas(16) uint8_t hdr[0x50];
+        MakeHeader(hdr, clock);
+        if (!DriveBlock(agent, recv, *info, values, hdr, &drive->teleportState)) {
+            Core::Trace("move: player %llu's %s block to %p CRASHED (caught)", static_cast<unsigned long long>(playerId), MovementKindName(kind), reinterpret_cast<void *>(agent));
+            return DriveResult::Failed;
+        }
+        MarkDriven(playerId, now);
+        return DriveResult::Driven;
     }
 
     bool IsNativelyMoved(uint64_t playerId) {

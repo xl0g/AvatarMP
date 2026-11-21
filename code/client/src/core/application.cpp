@@ -1124,7 +1124,7 @@ namespace AvatarMP::Core {
                     ImGui::BulletText("%s", line.c_str());
                 }
                 ImGui::SeparatorText("What you see of others");
-                bool weapons = Game::gToggleWeapons.load(), riding = Game::gToggleRiding.load(), looks = Game::gToggleLooks.load();
+                bool weapons = Game::gToggleWeapons.load(), puppetMounts = Game::gFallbackPuppetMounts.load(), looks = Game::gToggleLooks.load();
                 bool features = Game::gToggleFeatures.load(), gear = Game::gToggleGear.load();
                 bool nativeMove = Game::gToggleNativeMove.load();
                 if (ImGui::Checkbox("Their movement, the co-op way", &nativeMove)) {
@@ -1146,9 +1146,10 @@ namespace AvatarMP::Core {
                 if (ImGui::Checkbox("Their gear", &gear)) {
                     Game::gToggleGear = gear;
                 }
-                if (ImGui::Checkbox("Their mount (experimental)", &riding)) {
-                    Game::gToggleRiding = riding;
+                if (ImGui::Checkbox("Their mount: old puppet fallback", &puppetMounts)) {
+                    Game::gFallbackPuppetMounts = puppetMounts;
                 }
+                Hint("Off: riders are seated on their own mount by the game (co-op way). On: a puppet mount placed by hand, the rider idle on it.");
                 ImGui::SeparatorText("PvP");
                 Hint("Shots between players deal damage (30% of normal). Arrows hit by their path.");
                 ImGui::EndTabItem();
@@ -1164,12 +1165,6 @@ namespace AvatarMP::Core {
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 if (ImGui::InputText("##humanconfig", _humanConfig, sizeof(_humanConfig)) && _playHuman) {
                     Game::SetNpcConfig(_humanConfig);
-                }
-                ImGui::SeparatorText("Native riding (test)");
-                Hint("Other players seated on their mount by the game itself. Unstable: the mount may float, the rider may not show, a respawn after it crashed.");
-                bool nativeRiding = Game::gToggleNativeRiding.load();
-                if (ImGui::Checkbox("Native riding", &nativeRiding)) {
-                    Game::gToggleNativeRiding = nativeRiding;
                 }
                 ImGui::EndTabItem();
             }

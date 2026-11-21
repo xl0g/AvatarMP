@@ -64,6 +64,8 @@ namespace AvatarMP::Game {
         uint64_t playerId;
         uint64_t index;
         uintptr_t agent;
+        // Mounted natively: its movement is the mount adapter's (features/player/player_mount.h).
+        bool mountDriven = false;
     };
     void ProcessNativePlayers(uintptr_t worldOwner, const std::vector<NativeCharacter> &characters);
 

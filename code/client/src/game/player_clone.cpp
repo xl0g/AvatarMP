@@ -984,6 +984,7 @@ namespace AvatarMP::Game {
                 return;
             }
             SetRiderReplica(playerId, agent);
+            ObserveRiderReplica(playerId, agent);
             {
                 std::lock_guard lock(gLookMutex);
                 gReplicaOfPlayer[playerId] = agent;
@@ -991,7 +992,8 @@ namespace AvatarMP::Game {
             }
             SetClientCharacter(playerId, agent);
             RemotePlayerPose pose;
-            // While riding, the game attaches the character to its mount's saddle: not placed here.
+            // While riding (natively seated, or the fallback's client hack), the game attaches the
+            // character to its mount's saddle: not placed here.
             // (Moved the co-op way, the replica still is not moved by the game: our characters' block
             // writer does not run, docs/design/remote_players.md. Placed here until it does.)
             if (!IsRiding(playerId) && !IsDeadHere(playerId) && PoseOf(playerId, pose)) {
@@ -1120,7 +1122,7 @@ namespace AvatarMP::Game {
             if (kind == 2) {
                 Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 ReadLocal(self, agent);
-                CaptureLocalMovement(agent, GetLocalMount().mounted != 0);
+                CaptureLocalMovement(agent);
                 ReadLocalRider(agent);
                 SetLocalCharacter(agent);
                 SetClientPlayer(agent);
@@ -1487,16 +1489,16 @@ namespace AvatarMP::Game {
                 continue;
             }
             auto &placedAt = gPlacedAt[character.playerId];
-            // Seated on its mount (native riding): placed, not teleported (a teleport leaves the riding
-            // context), every tick: its riding context does not move it (it stayed where it was made).
-            // Nor while dead here: moving its body restarted its ragdoll again and again.
-            if (IsSeatedCharacter(character.agent)) {
-                PlaceEntity(character.agent, pose.position, pose.heading);
+            // Mounted natively: the mount adapter feeds its riding block every tick; never placed nor
+            // teleported here (a teleport leaves the riding context).
+            if (character.mountDriven) {
+                continue;
             }
             // The co-op way: the player's own movement block to the game's receiver, every tick.
             // The character state is the game's; its entity is put there as the server's default
             // context does (it does not run for our characters: they stood still, 2026-11-20).
-            else if (float placed[3]; !IsDeadHere(character.playerId) && !RemoteMounted(character.playerId) && DriveOnFoot(character.agent, character.playerId, placed)) {
+            // Nor while dead here: moving its body restarted its ragdoll again and again.
+            if (float placed[3]; !IsDeadHere(character.playerId) && !RemoteMounted(character.playerId) && DriveOnFoot(character.agent, character.playerId, pose.position, placed)) {
                 placedAt = now;
                 PlaceEntity(character.agent, placed, pose.heading);
             }
@@ -1506,9 +1508,10 @@ namespace AvatarMP::Game {
                 Teleport(character.agent, pose.position, pose.heading);
             }
         }
-        // Mounts of the remote players who ride.
+        // Mounts of the remote players who ride, the fallback's puppets (with none listed, any left
+        // are put away).
         std::vector<RiderInfo> riders;
-        {
+        if (gFallbackPuppetMounts.load()) {
             std::lock_guard lock(gLookMutex);
             for (const auto &character : characters) {
                 if (const auto it = gRemoteMounts.find(character.playerId); it != gRemoteMounts.end()) {

@@ -9,8 +9,10 @@
 
 namespace AvatarMP::Game {
     // Mounts of remote players (docs/re/mounts.md). The sender reads its own mount on the client
-    // (state, pose, animation variables); for each remote player who rides, their character gets
-    // the same kind of mount on the game's server, linked as its rider, placed and animated here.
+    // (state, pose, animation variables). The native way (default) is the player feature's mount
+    // adapter (features/player/player_mount.h): it tells this module which riders it seated and their
+    // mounts, whose replicas are then animated here and left to the game. The fallback
+    // (gFallbackPuppetMounts): a puppet of the same kind beside the character, placed by hand.
     using Mount = Shared::Entities::PlayerMount;
 
     bool InitMounts();
@@ -30,8 +32,8 @@ namespace AvatarMP::Game {
     std::string CaptureMountAnimation(bool all);
     void ApplyMountAnimation(uint64_t playerId, const std::string &data);
 
-    // Game's server thread: the characters of remote players and their mount states; spawns,
-    // links, moves and puts away their mounts.
+    // Game's server thread, fallback only: the characters of remote players and their mount states;
+    // spawns, moves and puts away their puppet mounts (never linked to the character).
     struct RiderInfo {
         uint64_t playerId;
         uintptr_t agent;
@@ -45,14 +47,19 @@ namespace AvatarMP::Game {
     // Our character gets off its mount (on the next server tick).
     void RequestDismount();
     // Client: which replica shows which remote player (for their riding), and whether that rider
-    // is attached to its mount by the game (then it is not placed by hand).
+    // is seated on its mount by the game (then its replica is not placed by hand).
     void SetRiderReplica(uint64_t playerId, uintptr_t replica);
     bool IsRiding(uint64_t playerId);
     // The player is on a mount, as their game last said.
     bool RemoteMounted(uint64_t playerId);
-    // Game's server thread: whether that character is seated on its mount by the game (then it is
-    // not teleported: its riding context places it).
-    bool IsSeatedCharacter(uintptr_t agent);
+    // Native riding (from the mount adapter, game's server thread): the player's character is seated
+    // (riding true: its replica is left to the game) or got off; its mount's GUID (its replica is then
+    // animated, never placed).
+    void SetNativeRider(uint64_t playerId, int type, bool riding);
+    void SetNativeMountShown(uint64_t playerId, const uint64_t guid[2], int type, bool shown);
+    // Client: each frame a rider's replica is drawn: the observer's checks of a native mount-up and
+    // dismount, traced ("ride: replica ...").
+    void ObserveRiderReplica(uint64_t playerId, uintptr_t replica);
     // Game's server thread: that player's character is going (native leave, before it): its mount
     // unlinked from it and put away, and its replicas' riding links forgotten. A short report.
     // native false: the game session is gone, only our records are dropped.

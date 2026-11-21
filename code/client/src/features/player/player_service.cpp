@@ -31,6 +31,8 @@ namespace AvatarMP::Features::Player {
         case JobKind::Despawn: return "despawn";
         case JobKind::Look: return "look";
         case JobKind::Free: return "free";
+        case JobKind::MountUp: return "mount-up";
+        case JobKind::Dismount: return "dismount";
         }
         return "?";
     }
@@ -42,18 +44,18 @@ namespace AvatarMP::Features::Player {
 
     // --- Main thread ---
 
-    void PlayerService::NotifyStreamedIn(uint64_t playerId, const std::string &nickname, bool isLocal, const Look &look, float health, const glm::vec3 &position) {
+    void PlayerService::NotifyStreamedIn(uint64_t playerId, const std::string &nickname, bool isLocal, const Look &look, float health, const Mount &mount, const glm::vec3 &position) {
         Core::Trace("player: %llu (%s) streamed in at %.1f %.1f %.1f%s, look %s", U(playerId), nickname.c_str(), position.x, position.y, position.z, isLocal ? " (our own avatar: no character)" : "",
             look.known ? "known" : "not known yet");
         if (isLocal) {
             return;
         }
-        Event event {EventKind::StreamedIn, playerId, nickname, look, health, {position.x, position.y, position.z}};
+        Event event {EventKind::StreamedIn, playerId, nickname, look, health, mount, {position.x, position.y, position.z}};
         std::lock_guard lock(_inboxMutex);
         _inbox.push_back(std::move(event));
     }
 
-    void PlayerService::NotifyState(uint64_t playerId, const Look &look, float health) {
+    void PlayerService::NotifyState(uint64_t playerId, const Look &look, float health, const Mount &mount) {
         std::lock_guard lock(_inboxMutex);
         // Only the latest state counts: one waiting for this player is replaced (the inbox does not
         // grow while the game's server does not tick, in menus and loading screens).
@@ -64,11 +66,12 @@ namespace AvatarMP::Features::Player {
             if (it->kind == EventKind::State || it->kind == EventKind::StreamedIn) {
                 it->look   = look;
                 it->health = health;
+                it->mount  = mount;
                 return;
             }
             break;
         }
-        Event event {EventKind::State, playerId, {}, look, health};
+        Event event {EventKind::State, playerId, {}, look, health, mount};
         _inbox.push_back(std::move(event));
     }
 
@@ -139,6 +142,7 @@ namespace AvatarMP::Features::Player {
                 slot.nickname    = event.nickname;
                 slot.look        = event.look;
                 slot.health      = event.health;
+                slot.mount       = event.mount;
                 slot.requestedAt = now;
                 std::copy(std::begin(event.position), std::end(event.position), std::begin(slot.position));
                 // With a character still there (its despawn pending), the despawn queues the new one.
@@ -151,6 +155,7 @@ namespace AvatarMP::Features::Player {
                 if (const auto it = _slots.find(event.playerId); it != _slots.end()) {
                     it->second.look   = event.look;
                     it->second.health = event.health;
+                    it->second.mount  = event.mount;
                 }
                 break;
             case EventKind::StreamedOut:
@@ -185,8 +190,9 @@ namespace AvatarMP::Features::Player {
         _leaving.clear();
         _kept.clear();
         _forgetAgain.clear();
+        _mounts.Reset();
         const auto native = [](const Job &job) {
-            return job.kind == JobKind::Free || job.kind == JobKind::Look;
+            return job.kind == JobKind::Free || job.kind == JobKind::Look || job.kind == JobKind::MountUp || job.kind == JobKind::Dismount;
         };
         _jobs.erase(std::remove_if(_jobs.begin(), _jobs.end(), native), _jobs.end());
         _staged.erase(std::remove_if(_staged.begin(), _staged.end(), native), _staged.end());
@@ -236,6 +242,28 @@ namespace AvatarMP::Features::Player {
             }
             if (slot.look.known && !(slot.look == slot.given) && now - slot.pendingSince >= 1500) {
                 Queue(JobKind::Look, playerId, slot.index, now);
+            }
+        }
+    }
+
+    void PlayerService::PlanMounts(uint64_t now) {
+        for (auto &[playerId, slot] : _slots) {
+            if (!slot.agent || !slot.streamed || HasJob(JobKind::Despawn, playerId) || now - slot.madeAt < 1000) {
+                continue;
+            }
+            switch (_mounts.Plan(playerId, slot.agent, slot.mount)) {
+            case MountAdapter::Need::MountUp:
+                // Not on a dead character (it is replaced first), nor before a pending dismount ends.
+                if (!Game::HasDied(slot.agent) && !HasJob(JobKind::MountUp, playerId) && !HasJob(JobKind::Dismount, playerId)) {
+                    Queue(JobKind::MountUp, playerId, slot.index, now);
+                }
+                break;
+            case MountAdapter::Need::Dismount:
+                if (!HasJob(JobKind::Dismount, playerId)) {
+                    Queue(JobKind::Dismount, playerId, slot.index, now);
+                }
+                break;
+            case MountAdapter::Need::Nothing: break;
             }
         }
     }
@@ -357,7 +385,9 @@ namespace AvatarMP::Features::Player {
         }
         used = true;
         const uint64_t index = slot.index;
-        // a. Everything that names the character or its replica, on both sides, before the agent goes.
+        // a. Its mount first (off it, slot released, despawned), then everything that names the
+        // character or its replica, on both sides, before the agent goes.
+        Core::Trace("player: despawn of %llu, character %llu: a. mount: %s", U(job.playerId), U(index), _mounts.Release(job.playerId, slot.agent, true).c_str());
         Core::Trace("player: despawn of %llu, character %llu: a. forgotten: %s", U(job.playerId), U(index), Game::ForgetCharacter(job.playerId, index, slot.agent, true).c_str());
         _forgetAgain.push_back({job.playerId, index, slot.agent});
         Core::Trace("player: despawn of character %llu: b. %s", U(index), gateTrace.c_str());
@@ -447,6 +477,18 @@ namespace AvatarMP::Features::Player {
         return true;
     }
 
+    bool PlayerService::RunMount(const Job &job, uint64_t now, bool &used) {
+        const auto it = _slots.find(job.playerId);
+        if (it == _slots.end() || !it->second.agent) {
+            return true; // its character went (its mount with it)
+        }
+        Slot &slot = it->second;
+        if (job.kind == JobKind::MountUp) {
+            return _mounts.RunMountUp(job.playerId, slot.agent, slot.mount, now, used);
+        }
+        return _mounts.RunDismount(job.playerId, slot.agent, now, used);
+    }
+
     void PlayerService::RunJobs(uintptr_t worldOwner, uint64_t now) {
         // Jobs queued while running go to the next tick (and a deque cannot grow under its iterators).
         _jobs.insert(_jobs.end(), _staged.begin(), _staged.end());
@@ -483,6 +525,8 @@ namespace AvatarMP::Features::Player {
             case JobKind::Despawn: done = RunDespawn(worldOwner, job, now, used); break;
             case JobKind::Look: done = RunLook(job, now, used); break;
             case JobKind::Free: done = RunFree(worldOwner, job, now, used); break;
+            case JobKind::MountUp:
+            case JobKind::Dismount: done = RunMount(job, now, used); break;
             }
             if (used) {
                 --heavyLeft;
@@ -535,8 +579,11 @@ namespace AvatarMP::Features::Player {
             }
         }
         PlanLooksAndDeaths(now);
+        PlanMounts(now);
         WatchLeaving(worldOwner, now);
         RunJobs(worldOwner, now);
+        // The seated characters' riding blocks (light, every tick), before the on-foot drive skips them.
+        _mounts.Update(now);
         // 3 s after a look change: what it wears here and on our client's replica (the worn check).
         std::vector<Game::NativeCharacter> characters;
         for (auto &[playerId, slot] : _slots) {
@@ -547,7 +594,7 @@ namespace AvatarMP::Features::Player {
                 slot.checkAt = 0;
                 Game::CheckWorn(slot.index, playerId, slot.agent, slot.look);
             }
-            characters.push_back({playerId, slot.index, slot.agent});
+            characters.push_back({playerId, slot.index, slot.agent, _mounts.DrivesMovement(playerId)});
         }
         Game::ProcessNativePlayers(worldOwner, characters);
         if (now - _lastSummaryAt >= 5000 && (!_jobs.empty() || !_staged.empty() || _deferredSinceSummary || !_leaving.empty())) {

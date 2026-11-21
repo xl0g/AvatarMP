@@ -37,5 +37,8 @@ namespace AvatarMP::Features::Player {
         // What the service was last told (it only hears changes).
         Shared::Entities::PlayerLook _notedLook {};
         float _notedHealth = -2.0f;
+        // Only whether it rides, and on what (the mount adapter's input; the pose is not needed).
+        uint8_t _notedMounted   = 0;
+        uint8_t _notedMountType = 0;
     };
 } // namespace AvatarMP::Features::Player

@@ -12,16 +12,16 @@ namespace AvatarMP::Game {
     // Their outfit changes sent as the game's own requests (docs/design/remote_players.md). Off: the
     // overrides written directly, as before 2026-11-20.
     inline std::atomic_bool gToggleLookRequests {true};
-    // Remote riders put in the game's remote riding context on this client (seated on the saddle,
-    // following the mount): what co-op does on observers (docs/re/mounts_v4.md C). On 2026-11-19.
-    inline std::atomic_bool gToggleRiding {true};
     inline std::atomic_bool gToggleLooks {true};    // body (gender, face) and outfit pieces
     // Items made in the character's own inventory (a copy since 2026-11-17 evening). Were off after a
     // crash on 2026-11-17 (inventory then shared with our own character); on again 2026-11-19:
     // without gear worn, outfit pieces (overrides of the gear's look) showed nothing.
     inline std::atomic_bool gToggleFeatures {true}; // hair, tattoos... (items)
     inline std::atomic_bool gToggleGear {true};     // gear pieces (items)
-    // Remote riders seated by the game's server riding context (docs/re/mounts_v2.md). Off: the mount
-    // floated in the void, the rider was not shown, and a later respawn crashed (2026-11-18).
-    inline std::atomic_bool gToggleNativeRiding {false};
+    // Remote riders, fallback: the old puppet mount, placed by hand on every client every frame, with
+    // the client-side riding hack on the rider's replica (RemotePoseUpdate; the rider idled on the
+    // saddle at best, docs/re/mounts_v4.md C). Off (default): the native way, the mount adapter of the
+    // player feature (features/player/player_mount.h): the character gets an owned mount, the game's
+    // mount-up request, and its player's riding block every tick (docs/re/clone_context_tick.md 4).
+    inline std::atomic_bool gFallbackPuppetMounts {false};
 } // namespace AvatarMP::Game

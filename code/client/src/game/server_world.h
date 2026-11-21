@@ -46,6 +46,10 @@ namespace AvatarMP::Game {
     // DespawnNpc), or 0.
     uintptr_t SpawnNpcAt(const char *config, const float position[3], float heading, uintptr_t *record);
     void DespawnNpc(uintptr_t record);
+    // The spawn group of an NPC's record (record+0x50), read while the record is alive, and that
+    // group despawned later by its id (the manager looks it up: safe once the record is gone).
+    bool ReadNpcGroup(uintptr_t record, uint64_t group[2]);
+    void DespawnNpcGroup(const uint64_t group[2]);
 
     // Places an entity (a client replica as well as a server agent) at a position and heading.
     bool PlaceEntity(uintptr_t entity, const float position[3], float heading);
