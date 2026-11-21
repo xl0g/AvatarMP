@@ -545,7 +545,7 @@ namespace AvatarMP::Features::Player {
             }
             if (slot.checkAt && now >= slot.checkAt) {
                 slot.checkAt = 0;
-                Game::CheckWorn(slot.index, playerId, slot.agent);
+                Game::CheckWorn(slot.index, playerId, slot.agent, slot.look);
             }
             characters.push_back({playerId, slot.index, slot.agent});
         }

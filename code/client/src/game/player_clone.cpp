@@ -1213,7 +1213,7 @@ namespace AvatarMP::Game {
         return report;
     }
 
-    void CheckWorn(uint64_t index, uint64_t playerId, uintptr_t agent) {
+    void CheckWorn(uint64_t index, uint64_t playerId, uintptr_t agent, const Shared::Entities::PlayerLook &wanted) {
         // What it wears on our server and what our client's replica of it wears, slot by slot, in the
         // trace (where a change got lost, without guessing).
         uintptr_t replica = 0;
@@ -1239,6 +1239,16 @@ namespace AvatarMP::Game {
         }
         Core::Trace("native: character %llu worn check: server %s, replica %s, %d slots alike%s", static_cast<unsigned long long>(index), serverOk ? "read" : "UNREADABLE", shownOk ? "read" : "UNREADABLE", same,
             diff.empty() ? ", none different" : diff.c_str());
+        // Outfit pieces (overrides drawn over the gear): wanted, on our server, on the replica.
+        std::string asked;
+        for (uint8_t i = 0; i < wanted.itemCount && i < Look_t::kMaxItems; ++i) {
+            const std::string keys = OverrideKeysOf(wanted.items[i]);
+            if (!keys.empty()) {
+                asked += (asked.empty() ? "" : ", ") + keys;
+            }
+        }
+        Core::Trace("native: character %llu outfit check: asked [%s]; server [%s]; replica [%s]", static_cast<unsigned long long>(index), asked.c_str(), ReadOverrides(agent).c_str(),
+            replica ? ReadOverrides(replica).c_str() : "no replica");
     }
 
     void ProcessNativePlayers(uintptr_t worldOwner, const std::vector<NativeCharacter> &characters) {

@@ -971,6 +971,84 @@ namespace AvatarMP::Game {
         return WearGearBase(agent, baseGuid, &made, &removed, true);
     }
 
+    namespace {
+        int ReadOverrideEntries(uintptr_t agent, uint32_t *keys, uint64_t (*guids)[2], int max) {
+            __try {
+                const uintptr_t s     = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                const uintptr_t block = s ? *reinterpret_cast<const uintptr_t *>(s + 0x60) : 0;
+                if (!block) {
+                    return -1;
+                }
+                const uintptr_t slots = *reinterpret_cast<const uintptr_t *>(block + 0x30);
+                const uint32_t count  = *reinterpret_cast<const uint32_t *>(block + 0x38);
+                int n                 = 0;
+                for (uint32_t i = 0; i < count && n < max && slots; ++i) {
+                    const uintptr_t slot  = slots + i * 0x10;
+                    const uintptr_t entry = *reinterpret_cast<const uintptr_t *>(slot + 8);
+                    keys[n]               = *reinterpret_cast<const uint32_t *>(slot);
+                    guids[n][0]           = entry ? *reinterpret_cast<const uint64_t *>(entry + 0x30) : 0;
+                    guids[n][1]           = entry ? *reinterpret_cast<const uint64_t *>(entry + 0x38) : 0;
+                    ++n;
+                }
+                return n;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -2;
+            }
+        }
+
+        bool VanityKey(uintptr_t type, uint32_t *key) {
+            __try {
+                const uintptr_t vanity = *reinterpret_cast<const uintptr_t *>(type + 0x238);
+                if (!vanity) {
+                    return false;
+                }
+                *key = *reinterpret_cast<const uint32_t *>(vanity + 0x10);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
+    std::string ReadOverrides(uintptr_t agent) {
+        uint32_t keys[32];
+        uint64_t guids[32][2];
+        const int n = ReadOverrideEntries(agent, keys, guids, 32);
+        if (n < 0) {
+            return n == -1 ? "(none)" : "(UNREADABLE)";
+        }
+        std::string out;
+        for (int i = 0; i < n; ++i) {
+            char one[64];
+            std::snprintf(one, sizeof(one), "%s%u:%016llX%016llX", i ? " " : "", keys[i], static_cast<unsigned long long>(guids[i][0]), static_cast<unsigned long long>(guids[i][1]));
+            out += one;
+        }
+        return out.empty() ? "(empty)" : out;
+    }
+
+    std::string OverrideKeysOf(const uint8_t *guid) {
+        int ours = -1;
+        for (const auto &item : GetCatalog()) {
+            if (std::memcmp(item.guid, guid, 16) == 0) {
+                ours = item.overrideKey;
+                break;
+            }
+        }
+        if (ours < 0) {
+            return {};
+        }
+        uint32_t game = 0;
+        const uintptr_t type = FindItemType(guid);
+        const bool known     = type && VanityKey(type, &game);
+        uint64_t g[2];
+        std::memcpy(g, guid, 16);
+        char out[96];
+        std::snprintf(out, sizeof(out), "%016llX%016llX ours %d game %s%u", static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]), ours, known ? "" : "?", game);
+        return out;
+    }
+
     bool ReadWorn(uintptr_t agent, uint64_t worn[32][2]) {
         __try {
             const uintptr_t inv = *reinterpret_cast<const uintptr_t *>(agent + 0x210);

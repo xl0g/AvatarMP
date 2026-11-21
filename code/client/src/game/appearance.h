@@ -51,6 +51,11 @@ namespace AvatarMP::Game {
     // What an agent wears, slot by slot (0..0x1F): the worn item type GUIDs. Works on a server agent
     // and on a client replica (both keep their inventory at +0x210). False if unreadable.
     bool ReadWorn(uintptr_t agent, uint64_t worn[32][2]);
+    // Its outfit pieces as the game holds them: the overrides map *(S+0x60) (visual slot key -> item
+    // type GUID; S = agent+0x1F8), as "key:GUID" items, server agent or replica alike.
+    std::string ReadOverrides(uintptr_t agent);
+    // The visual slot key the game gives an outfit piece (vanity +0x10), and ours (catalog), for a look item.
+    std::string OverrideKeysOf(const uint8_t *guid);
     // The worn gear piece of a base's slot replaced in place by a new one built from the base, as the
     // crafting bench modifies worn gear (unequip, ReplaceItem reason 0x3D, equip: observers get the
     // pair). 0 done, negative as WearGearBase. Server thread.

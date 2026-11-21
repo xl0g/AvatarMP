@@ -56,7 +56,7 @@ namespace AvatarMP::Game {
     // (a gender change goes alone first, the items on the next change).
     std::string ChangeLook(uint64_t index, uint64_t playerId, uintptr_t agent, bool ownData, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &wanted, Shared::Entities::PlayerLook &given);
     // What a character wears on our server and on our client's replica, slot by slot, traced.
-    void CheckWorn(uint64_t index, uint64_t playerId, uintptr_t agent);
+    void CheckWorn(uint64_t index, uint64_t playerId, uintptr_t agent, const Shared::Entities::PlayerLook &wanted);
 
     // Every server tick: our own character (actions, loadout, look, PvP) and the characters the
     // PlayerService has, moved to their player's pose; their mounts.
