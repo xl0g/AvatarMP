@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <mutex>
@@ -380,6 +381,60 @@ namespace AvatarMP::Game {
             }
         }
     } // namespace
+
+    namespace {
+        void ReadReplicationState(uintptr_t serverAgent, uintptr_t server, uintptr_t replica, int *listening, uint64_t *listeners, uint8_t *dirty, float *replicaAt) {
+            __try {
+                const uintptr_t container = *reinterpret_cast<const uintptr_t *>(serverAgent + 0x7A8);
+                *listening                = *reinterpret_cast<const int *>(container + 0x308);
+                *listeners                = *reinterpret_cast<const uint64_t *>(container + 0xC8);
+                *dirty                    = server ? *reinterpret_cast<const uint8_t *>(server + 0x10) : 0xFF;
+                if (replica) {
+                    std::memcpy(replicaAt, reinterpret_cast<const void *>(replica + 0x94), 12);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+    } // namespace
+
+    std::string DescribeReplication(uintptr_t serverAgent, uintptr_t replica, MovementKind kind) {
+        char line[512];
+        const KindInfo *info = InfoOf(kind);
+        if (!info || !Resolve()) {
+            return "no block kind";
+        }
+        const uintptr_t server = BlockOf(serverAgent, info->descRva);
+        const uintptr_t client = replica ? BlockOf(replica, info->descRva) : 0;
+        uint8_t a[kMaxPacked] {}, b[kMaxPacked] {};
+        const bool haveA = server && Pack(server, *info, a);
+        const bool haveB = client && Pack(client, *info, b);
+        size_t differ = 0;
+        if (haveA && haveB) {
+            size_t at = 0;
+            for (size_t i = 0; i < info->fieldCount; ++i) {
+                differ += std::memcmp(a + at, b + at, info->fields[i].size) != 0;
+                at += info->fields[i].size;
+            }
+        }
+        int listening = -1;
+        uint8_t dirty = 0xFF;
+        uint64_t listeners = 0;
+        float riderServer[3] {}, riderClient[3] {}, replicaAt[3] {};
+        ReadReplicationState(serverAgent, server, replica, &listening, &listeners, &dirty, replicaAt);
+        if (haveA && info->riderAt != kNoField) {
+            std::memcpy(riderServer, a + info->riderAt, 12);
+        }
+        if (haveB && info->riderAt != kNoField) {
+            std::memcpy(riderClient, b + info->riderAt, 12);
+        }
+        std::snprintf(line, sizeof(line),
+            "%s block: server %p, replica %p (%s); %zu of %zu fields differ; server rider %.1f %.1f %.1f, replica's block rider %.1f %.1f %.1f, replica at %.1f %.1f %.1f; server container +0x308 %d, "
+            "+0xC8 %llx, block dirty %u",
+            MovementKindName(kind), reinterpret_cast<void *>(server), reinterpret_cast<void *>(client), replica ? "found" : "none", differ, info->fieldCount, riderServer[0], riderServer[1], riderServer[2],
+            riderClient[0], riderClient[1], riderClient[2], replicaAt[0], replicaAt[1], replicaAt[2], listening, static_cast<unsigned long long>(listeners), dirty);
+        return line;
+    }
 
     const char *MovementKindName(MovementKind kind) {
         switch (kind) {

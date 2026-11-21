@@ -1070,6 +1070,12 @@ namespace AvatarMP::Game {
         return true;
     }
 
+    uintptr_t MountReplicaOf(uint64_t playerId) {
+        std::lock_guard lock(gRidingMutex);
+        const auto it = gMountReplica.find(playerId);
+        return it != gMountReplica.end() ? it->second : 0;
+    }
+
     Mount GetLocalMount() {
         std::lock_guard lock(gLocalMutex);
         return gLocal;

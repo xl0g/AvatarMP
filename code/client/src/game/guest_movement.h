@@ -53,6 +53,11 @@ namespace AvatarMP::Game {
     };
     DriveResult DriveMounted(uintptr_t agent, uint64_t playerId, MovementKind kind, const float *shown, MountedDrive *drive);
 
+    // Replication check (any thread, reads only): the character's server block of that kind against
+    // the same block on its client replica, field by field, plus the container's dirty and listener
+    // state. One line for the trace.
+    std::string DescribeReplication(uintptr_t serverAgent, uintptr_t replica, MovementKind kind);
+
     // Their character was moved the native way lately (its replica is then left to the game).
     bool IsNativelyMoved(uint64_t playerId);
 } // namespace AvatarMP::Game

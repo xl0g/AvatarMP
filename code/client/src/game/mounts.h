@@ -29,6 +29,8 @@ namespace AvatarMP::Game {
 
     // The local player's mount state now, and its animation variables to send (changed ones, or all).
     Mount GetLocalMount();
+    // The client replica of the player's mount, as last drawn (0 if none seen).
+    uintptr_t MountReplicaOf(uint64_t playerId);
     std::string CaptureMountAnimation(bool all);
     void ApplyMountAnimation(uint64_t playerId, const std::string &data);
 

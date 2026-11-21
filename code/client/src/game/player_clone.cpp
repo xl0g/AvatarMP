@@ -1197,6 +1197,17 @@ namespace AvatarMP::Game {
         gPlayerOfIndex[index] = playerId;
     }
 
+    uintptr_t ReplicaOfPlayer(uint64_t playerId, uint64_t *ageMs) {
+        std::lock_guard lock(gLookMutex);
+        const auto it   = gReplicaOfPlayer.find(playerId);
+        const auto seen = gReplicaSeenAt.find(playerId);
+        if (it == gReplicaOfPlayer.end() || seen == gReplicaSeenAt.end()) {
+            return 0;
+        }
+        *ageMs = GetTickCount64() - seen->second;
+        return it->second;
+    }
+
     bool PoseOfPlayer(uint64_t playerId, RemotePlayerPose &pose) {
         return PoseOf(playerId, pose);
     }

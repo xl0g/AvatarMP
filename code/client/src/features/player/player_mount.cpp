@@ -239,6 +239,15 @@ namespace AvatarMP::Features::Player {
             rider.driven ? Distance(mountAt, rider.mountBlock) : -1.0f, Distance(riderAt, mountAt), U(NM::ContextRva(rider.agent)), rider.driven, rider.stale, rider.rebasing, rider.failed,
             Game::MovementKindName(latest), U(age), rider.teleportState);
         rider.driven = rider.stale = rider.rebasing = rider.failed = 0;
+        // What this client's game shows of it: the replica's own block, against the server's.
+        uint64_t replicaAge        = 0;
+        const uintptr_t replica    = Game::ReplicaOfPlayer(playerId, &replicaAge);
+        const uintptr_t mountShown = Game::MountReplicaOf(playerId);
+        float mountShownAt[3] {};
+        const bool haveMountShown = mountShown && NM::ReadPosition(mountShown, mountShownAt);
+        Core::Trace("ride: %llu replication: %s; replica last drawn %llu ms ago, context +0x%llx; mount replica %p at %.1f %.1f %.1f", U(playerId), Game::DescribeReplication(rider.agent, replica, kind).c_str(),
+            U(replica ? replicaAge : 0), U(replica ? NM::ContextRva(replica) : 0), P(mountShown), haveMountShown ? mountShownAt[0] : 0.0f, haveMountShown ? mountShownAt[1] : 0.0f,
+            haveMountShown ? mountShownAt[2] : 0.0f);
     }
 
     void MountAdapter::Update(uint64_t now) {

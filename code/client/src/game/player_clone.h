@@ -73,6 +73,8 @@ namespace AvatarMP::Game {
     // character is the PlayerService's, from replication).
     void SetNativePoses(const RemotePlayerPose *poses, size_t count);
     bool PoseOfPlayer(uint64_t playerId, RemotePlayerPose &pose);
+    // The player's client replica as last drawn (0 if never), and how long ago (ms).
+    uintptr_t ReplicaOfPlayer(uint64_t playerId, uint64_t *ageMs);
 
     // The local player's animation variables, encoded for AnimationState: those changed since the
     // last call, or all of them. Empty when there is nothing to send.
