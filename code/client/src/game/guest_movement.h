@@ -56,6 +56,11 @@ namespace AvatarMP::Game {
     // Replication check (any thread, reads only): the character's server block of that kind against
     // the same block on its client replica, field by field, plus the container's dirty and listener
     // state. One line for the trace.
+    // An agent's state block of a type (descRva: the RVA of the type's descriptor global, u16 id at
+    // +0xD4), from its replicated state container *(agent+0x7A8); 0 if none. Server agents and client
+    // replicas alike.
+    uintptr_t StateBlockOf(uintptr_t agent, uintptr_t descRva);
+
     std::string DescribeReplication(uintptr_t serverAgent, uintptr_t replica, MovementKind kind);
 
     // Their character was moved the native way lately (its replica is then left to the game).

@@ -140,3 +140,10 @@ for name, agg in rows:
 print('ALL PASS' if verdict_ok else 'SOME CHECKS FAILED')
 PY
 say "results in $results"
+
+# 3. Calibration lines of this session: our own rider against our own mount (the reference for
+# ride.saddle), and which override block each side reads (look.outfit).
+{
+    echo "== calibration"
+    tail -c +"$((from + 1))" "$trace" | grep -a -E "calib: |server blocks: " | sed -E 's/^\[[^]]*\] \[tid [0-9]+\] /   /' | cut -c1-260 | tail -n 12
+} | tee -a "$results/summary.txt"

@@ -436,6 +436,10 @@ namespace AvatarMP::Game {
         return line;
     }
 
+    uintptr_t StateBlockOf(uintptr_t agent, uintptr_t descRva) {
+        return agent && Resolve() ? BlockOf(agent, descRva) : 0;
+    }
+
     const char *MovementKindName(MovementKind kind) {
         switch (kind) {
         case MovementKind::OnFoot: return "on foot";

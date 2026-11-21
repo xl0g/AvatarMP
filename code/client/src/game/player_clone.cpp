@@ -1369,8 +1369,11 @@ namespace AvatarMP::Game {
                 asked += (asked.empty() ? "" : ", ") + keys;
             }
         }
-        const std::string serverOverrides = ReadOverrides(agent), replicaOverrides = replica ? ReadOverrides(replica) : "no replica";
-        Core::Trace("native: character %llu outfit check: asked [%s]; server [%s]; replica [%s]", static_cast<unsigned long long>(index), asked.c_str(), serverOverrides.c_str(), replicaOverrides.c_str());
+        // Both sides read from the replicated state block (the client's customization component is
+        // another class: its +0x60 is not the override state).
+        const std::string serverOverrides = ReadReplicatedOverrides(agent), replicaOverrides = replica ? ReadReplicatedOverrides(replica) : "no replica";
+        Core::Trace("native: character %llu outfit check: asked [%s]; server [%s]; replica [%s]; server blocks: %s", static_cast<unsigned long long>(index), asked.c_str(), serverOverrides.c_str(),
+            replicaOverrides.c_str(), DescribeOverrideBlocks(agent).c_str());
         Core::Checks::Record("look.worn", serverOk && shownOk && differ == 0, static_cast<float>(differ), "player %llu: %d slots differ between our server and the replica%s", static_cast<unsigned long long>(playerId),
             differ, serverOk && shownOk ? "" : " (unreadable)");
         Core::Checks::Record("look.outfit", replica && serverOverrides == replicaOverrides, 1.0f, "player %llu: outfit server [%s], replica [%s]", static_cast<unsigned long long>(playerId), serverOverrides.c_str(),

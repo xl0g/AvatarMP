@@ -54,6 +54,10 @@ namespace AvatarMP::Game {
     // Its outfit pieces as the game holds them: the overrides map *(S+0x60) (visual slot key -> item
     // type GUID; S = agent+0x1F8), as "key:GUID" items, server agent or replica alike.
     std::string ReadOverrides(uintptr_t agent);
+    // The same read from the agent's replicated state block (server agents and client replicas alike).
+    std::string ReadReplicatedOverrides(uintptr_t agent);
+    // Calibration: the component's block and the replicated state block, and whether they are one.
+    std::string DescribeOverrideBlocks(uintptr_t agent);
     // The visual slot key the game gives an outfit piece (vanity +0x10), and ours (catalog), for a look item.
     std::string OverrideKeysOf(const uint8_t *guid);
     // The worn gear piece of a base's slot replaced in place by a new one built from the base, as the

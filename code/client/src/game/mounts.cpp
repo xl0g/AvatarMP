@@ -1005,6 +1005,35 @@ namespace AvatarMP::Game {
             Core::Trace("mount: we %s (type %u, mount %p)", mount.mounted ? "mounted" : "dismounted", mount.type, reinterpret_cast<void *>(mountAgent));
         }
         gLocalMountAgent = mountAgent;
+        // Calibration of the observer checks (ride.saddle): where the game itself holds our own rider
+        // against our own mount, the same measure as for a remote rider's replica, every 2 s.
+        if (mount.mounted && mountAgent) {
+            static ULONGLONG since = 0;
+            static uint32_t frames = 0;
+            static float sumAcross = 0.0f, minAcross = 1e9f, maxAcross = 0.0f, sumAbove = 0.0f;
+            float riderAt[3] {}, mountAt[3] {};
+            if (NativeMount::ReadPosition(agent, riderAt) && NativeMount::ReadPosition(mountAgent, mountAt)) {
+                const float dx = riderAt[0] - mountAt[0], dz = riderAt[2] - mountAt[2];
+                const float across = std::sqrt(dx * dx + dz * dz);
+                sumAcross += across;
+                sumAbove += riderAt[1] - mountAt[1];
+                minAcross = std::min(minAcross, across);
+                maxAcross = std::max(maxAcross, across);
+                ++frames;
+            }
+            const ULONGLONG now = GetTickCount64();
+            if (!since) {
+                since = now;
+            }
+            if (now - since >= 2000 && frames) {
+                Core::Trace("calib: our own rider (type %u) over %u frames: %.2f m across our mount on average (min %.2f, max %.2f), %.2f m above it", mount.type, frames, sumAcross / frames, minAcross, maxAcross,
+                    sumAbove / frames);
+                since     = now;
+                frames    = 0;
+                sumAcross = sumAbove = maxAcross = 0.0f;
+                minAcross = 1e9f;
+            }
+        }
         std::lock_guard lock(gLocalMutex);
         gLocal.mounted = mount.mounted;
         gLocal.type    = mount.type;

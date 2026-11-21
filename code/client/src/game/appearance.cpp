@@ -3,6 +3,7 @@
 #include "appearance.h"
 
 #include "patterns.h"
+#include "guest_movement.h"
 
 #include "core/application.h"
 #include "toggles.h"
@@ -972,13 +973,27 @@ namespace AvatarMP::Game {
     }
 
     namespace {
-        int ReadOverrideEntries(uintptr_t agent, uint32_t *keys, uint64_t (*guids)[2], int max) {
+        // The vanity-override state (state type 0x1499A2118, remote_appearance.md 3): on our server the
+        // customization component's *(S+0x60); on any agent, server or client replica, the same block in
+        // its replicated state container. The client's component (another class) does not hold it at
+        // +0x60.
+        constexpr uintptr_t kOverrideStateDescRva = 0x99A2118;
+
+        uintptr_t ComponentOverrideBlock(uintptr_t agent) {
             __try {
-                const uintptr_t s     = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
-                const uintptr_t block = s ? *reinterpret_cast<const uintptr_t *>(s + 0x60) : 0;
-                if (!block) {
-                    return -1;
-                }
+                const uintptr_t s = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                return s ? *reinterpret_cast<const uintptr_t *>(s + 0x60) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        int ReadOverrideEntries(uintptr_t block, uint32_t *keys, uint64_t (*guids)[2], int max) {
+            if (!block) {
+                return -1;
+            }
+            __try {
                 const uintptr_t slots = *reinterpret_cast<const uintptr_t *>(block + 0x30);
                 const uint32_t count  = *reinterpret_cast<const uint32_t *>(block + 0x38);
                 int n                 = 0;
@@ -997,6 +1012,22 @@ namespace AvatarMP::Game {
             }
         }
 
+        std::string DescribeOverrides(uintptr_t block) {
+            uint32_t keys[32];
+            uint64_t guids[32][2];
+            const int n = ReadOverrideEntries(block, keys, guids, 32);
+            if (n < 0) {
+                return n == -1 ? "(none)" : "(UNREADABLE)";
+            }
+            std::string out;
+            for (int i = 0; i < n; ++i) {
+                char one[64];
+                std::snprintf(one, sizeof(one), "%s%u:%016llX%016llX", i ? " " : "", keys[i], static_cast<unsigned long long>(guids[i][0]), static_cast<unsigned long long>(guids[i][1]));
+                out += one;
+            }
+            return out;
+        }
+
         bool VanityKey(uintptr_t type, uint32_t *key) {
             __try {
                 const uintptr_t vanity = *reinterpret_cast<const uintptr_t *>(type + 0x238);
@@ -1013,19 +1044,18 @@ namespace AvatarMP::Game {
     } // namespace
 
     std::string ReadOverrides(uintptr_t agent) {
-        uint32_t keys[32];
-        uint64_t guids[32][2];
-        const int n = ReadOverrideEntries(agent, keys, guids, 32);
-        if (n < 0) {
-            return n == -1 ? "(none)" : "(UNREADABLE)";
-        }
-        std::string out;
-        for (int i = 0; i < n; ++i) {
-            char one[64];
-            std::snprintf(one, sizeof(one), "%s%u:%016llX%016llX", i ? " " : "", keys[i], static_cast<unsigned long long>(guids[i][0]), static_cast<unsigned long long>(guids[i][1]));
-            out += one;
-        }
-        return out.empty() ? "(empty)" : out;
+        return DescribeOverrides(ComponentOverrideBlock(agent));
+    }
+
+    std::string ReadReplicatedOverrides(uintptr_t agent) {
+        return DescribeOverrides(StateBlockOf(agent, kOverrideStateDescRva));
+    }
+
+    std::string DescribeOverrideBlocks(uintptr_t agent) {
+        const uintptr_t component = ComponentOverrideBlock(agent), state = StateBlockOf(agent, kOverrideStateDescRva);
+        char line[128];
+        std::snprintf(line, sizeof(line), "component +0x60 %p, state block %p (%s)", reinterpret_cast<void *>(component), reinterpret_cast<void *>(state), component == state ? "same" : "DIFFERENT");
+        return line;
     }
 
     std::string OverrideKeysOf(const uint8_t *guid) {
