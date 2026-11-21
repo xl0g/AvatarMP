@@ -713,6 +713,10 @@ namespace AvatarMP::Game {
             int32_t stance = 0;
         };
         std::mutex gRemoteMutex;
+        // When each player's character was last sent a gender request (server thread), for the
+        // animation copy (client threads).
+        std::mutex gGenderMutex;
+        std::unordered_map<uint64_t, ULONGLONG> gGenderChangedAt;
         std::unordered_map<uint64_t, std::unique_ptr<RemoteAnimation>> gRemote;
 
         bool ReadQword(uintptr_t address, uint64_t *out) {
@@ -723,6 +727,20 @@ namespace AvatarMP::Game {
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
             }
+        }
+
+        uint8_t ReadByte(uintptr_t address) {
+            __try {
+                return *reinterpret_cast<const uint8_t *>(address);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        uint64_t ReadQwordOr0(uintptr_t address) {
+            uint64_t value = 0;
+            return ReadQword(address, &value) ? value : 0;
         }
 
         bool ReadName(uintptr_t record, char *name, size_t size) {
@@ -1028,6 +1046,33 @@ namespace AvatarMP::Game {
             if (RecentlyHit(playerId)) {
                 return;
             }
+            // Its body being rebuilt for a new gender: its rig is swapped while it animates, and the
+            // values we copy are the other gender's; the copy is held for 3 s after the gender request
+            // and while a model swap is pending (agent+0xCEA), then given whole again
+            // (docs/re/crash_anim_after_gender.md, 2026-11-21).
+            {
+                ULONGLONG genderAt = 0;
+                {
+                    std::lock_guard genderLock(gGenderMutex);
+                    if (const auto found = gGenderChangedAt.find(playerId); found != gGenderChangedAt.end()) {
+                        genderAt = found->second;
+                    }
+                }
+                const uint8_t swapPending = ReadByte(agent + 0xCEA);
+                const bool hold           = (genderAt && now - genderAt < 3000) || swapPending;
+                if (genderAt && now - genderAt < 5000) {
+                    static ULONGLONG lastGenderTrace = 0;
+                    if (now - lastGenderTrace >= 50) {
+                        lastGenderTrace = now;
+                        Core::Trace("native: replica %p %llu ms after its gender request: swap pending %u, +0x9D0 %llx, +0x9D8 %llx, +0x204 %u, copy %s", reinterpret_cast<void *>(agent),
+                            static_cast<unsigned long long>(now - genderAt), swapPending, static_cast<unsigned long long>(ReadQwordOr0(agent + 0x9D0)), static_cast<unsigned long long>(ReadQwordOr0(agent + 0x9D8)),
+                            ReadByte(agent + 0x204), hold ? "held" : "ran");
+                    }
+                }
+                if (hold) {
+                    return;
+                }
+            }
             FirstStep(agent, 2, "animation values");
             CopyBlock(vars, remote.block, remote.known, false);
             FirstStep(agent, 3, "stance");
@@ -1190,6 +1235,10 @@ namespace AvatarMP::Game {
             partial.isMale = wanted.isMale;
             std::memcpy(partial.facial, wanted.facial, sizeof(partial.facial));
             report = RequestGender(agent, wanted.isMale != 0);
+            {
+                std::lock_guard genderLock(gGenderMutex);
+                gGenderChangedAt[playerId] = GetTickCount64();
+            }
             if (report == "gender requested") {
                 report += ", " + RequestFeatures(agent, previous, partial) + " (items next)";
                 given = partial;
