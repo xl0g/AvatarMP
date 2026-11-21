@@ -72,6 +72,7 @@ sleep 10
 
 mkdir -p "$results" "$recordings"
 cp -f "$repo/tests/recordings/ride_direhorse.rec" "$recordings/scenario_ride.rec"
+cp -f "$repo/tests/recordings/ride_ikran.rec" "$recordings/scenario_ikran.rec"
 marks="$results/phases.tsv"
 calltrace_cmd="$game/AvatarMP/calltrace.cmd"
 : > "$marks"
@@ -122,7 +123,10 @@ phase_ride_nocopy() {
     rm -f "$switches"
 }
 
-for phase in spawn gender_female gender_male items outfit_remove respawn ride ride_nocopy; do
+# The ikran: take-off, flight, landing (native flying: banshee mount config, flying block).
+phase_ikran() { send "bot off"; hold 2; send "rec play scenario_ikran.rec $nick here"; hold 34; send "rec stop"; hold 4; }
+
+for phase in spawn gender_female gender_male items outfit_remove respawn ride ride_nocopy ikran; do
     run_phase "$phase"
 done
 send "bot off"

@@ -13,6 +13,8 @@ namespace AvatarMP::Game::NativeMount {
 
     // The NPC config an owned mount of a type is spawned from (a mount config: cfg+0x7A8 = type).
     const char *ConfigFor(int type);
+    // That type's config made no mount: the next candidate from now on.
+    void ConfigRefused(int type);
 
     // --- Game's server thread ---
     bool ReadGuid(uintptr_t agent, uint64_t guid[2]);

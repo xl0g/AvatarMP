@@ -4,7 +4,9 @@
 
 #include "core/trace.h"
 
+#include <atomic>
 #include <cstring>
+#include <iterator>
 
 namespace AvatarMP::Game::NativeMount {
     namespace {
@@ -92,8 +94,23 @@ namespace AvatarMP::Game::NativeMount {
         return gUsable;
     }
 
+    namespace {
+        // Mount configs (their config gives the NPC its own mount type and the ridden context). The
+        // ikran's: "wildlife_banshee_friendly" is a wild one (own mount type -1, refused, 2026-11-21);
+        // the "_mounted" one mirrors the direhorse's, "wildlife_banshee_mount" is the next candidate.
+        const char *const kIkranConfigs[] = {"wildlife_banshee_friendly_mounted", "wildlife_banshee_mount"};
+        std::atomic<size_t> gIkranConfig {0};
+    } // namespace
+
     const char *ConfigFor(int type) {
-        return type == 0 ? "wildlife_banshee_friendly" : "wildlife_direhorse_friendly_mounted";
+        return type == 0 ? kIkranConfigs[gIkranConfig.load() % std::size(kIkranConfigs)] : "wildlife_direhorse_friendly_mounted";
+    }
+
+    void ConfigRefused(int type) {
+        if (type == 0) {
+            const size_t next = (gIkranConfig.fetch_add(1) + 1) % std::size(kIkranConfigs);
+            Core::Trace("ride: ikran config refused, next: %s", kIkranConfigs[next]);
+        }
     }
 
     bool ReadGuid(uintptr_t agent, uint64_t guid[2]) {

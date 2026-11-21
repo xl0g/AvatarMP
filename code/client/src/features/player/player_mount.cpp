@@ -137,6 +137,7 @@ namespace AvatarMP::Features::Player {
             Core::Trace("ride: %llu: mount %p's own mount type is %d, not %d (%s is not a %s mount config): despawned", U(playerId), P(rider.mount), ownType, rider.type, NM::ConfigFor(rider.type), TypeName(rider.type));
             Game::DespawnNpcGroup(rider.group);
             _riders.erase(it);
+            NM::ConfigRefused(rider.type);
             Fail(playerId, "not a mount");
             return true;
         }
