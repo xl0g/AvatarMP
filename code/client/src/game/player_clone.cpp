@@ -1010,7 +1010,6 @@ namespace AvatarMP::Game {
                 return;
             }
             SetRiderReplica(playerId, agent);
-            ObserveRiderReplica(playerId, agent);
             {
                 std::lock_guard lock(gLookMutex);
                 gReplicaOfPlayer[playerId] = agent;
@@ -1177,6 +1176,13 @@ namespace AvatarMP::Game {
             }
             }
             const uintptr_t result = AnimUpdate_original(self, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+            // A rider's replica measured after its update, as our own rider is (ReadLocalRider below):
+            // measured before, it was a frame behind its mount (calibration, 2026-11-21).
+            if (kind == 1 && gAnyPose.load(std::memory_order_relaxed)) {
+                if (const uint64_t playerId = PlayerOfReplica(agent)) {
+                    ObserveRiderReplica(playerId, agent);
+                }
+            }
             if (kind == 2) {
                 Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 ReadLocal(self, agent);
@@ -1581,9 +1587,15 @@ namespace AvatarMP::Game {
                 PlaceEntity(character.agent, placed, pose.heading);
             }
             // The server's copy follows otherwise (5 times a second), so the game knows where it is.
-            else if (now - placedAt >= 200 && !IsDeadHere(character.playerId)) {
-                placedAt = now;
-                Teleport(character.agent, pose.position, pose.heading);
+            // The teleport is answered every tick until done, as the owner's game client would: never
+            // answered, the character stayed where it was made (the world's start point), 24 to 129 m
+            // from its replica (test session 2026-11-21).
+            else if (!IsDeadHere(character.playerId)) {
+                if (now - placedAt >= 200) {
+                    placedAt = now;
+                    Teleport(character.agent, pose.position, pose.heading);
+                }
+                SettleTeleport(character.agent);
             }
         }
         // Mounts of the remote players who ride, the fallback's puppets (with none listed, any left

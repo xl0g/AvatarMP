@@ -56,6 +56,11 @@ namespace AvatarMP::Game {
     // Replication check (any thread, reads only): the character's server block of that kind against
     // the same block on its client replica, field by field, plus the container's dirty and listener
     // state. One line for the trace.
+    // Server thread: after a Teleport of one of our characters (they have no game client to answer
+    // it), the teleport acknowledged as a client's "teleport done" would, then the movement context's
+    // update that applies it. Returns the teleport state seen (-1: none).
+    int SettleTeleport(uintptr_t agent);
+
     // An agent's state block of a type (descRva: the RVA of the type's descriptor global, u16 id at
     // +0xD4), from its replicated state container *(agent+0x7A8); 0 if none. Server agents and client
     // replicas alike.

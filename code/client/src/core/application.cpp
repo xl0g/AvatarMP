@@ -4,6 +4,7 @@
 #include <MinHook.h>
 
 #include "features/player/player.h"
+#include "call_trace.h"
 #include "checks.h"
 #include "trace.h"
 
@@ -749,6 +750,7 @@ namespace AvatarMP::Core {
         }
         SyncPlayers();
         Checks::Flush();
+        CallTrace::Poll();
         GetImGUI()->PushWidget([this]() {
             Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_RIGHT_BOTTOM, fmt::format("AvatarMP {}", AvatarMP::Version::rel));
             if (_showDebugOverlay && !_remotePlayers.empty()) {

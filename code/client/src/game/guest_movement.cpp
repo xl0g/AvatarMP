@@ -314,6 +314,40 @@ namespace AvatarMP::Game {
             }
         }
 
+        // A teleport nobody acknowledges (our characters have no game client): answered as the
+        // client's "teleport done" would. Returns the teleport state, -1 without a teleport controller.
+        int AcknowledgeTeleport(uintptr_t agent) {
+            __try {
+                const uintptr_t tp = *reinterpret_cast<const uintptr_t *>(agent + 0x6A8);
+                if (!tp) {
+                    return -1;
+                }
+                const int state = *reinterpret_cast<const int *>(tp + 0xC8);
+                if (state == 5) {
+                    *reinterpret_cast<uint8_t *>(tp + 0xD4) = 1;
+                }
+                if (state == 6 && *reinterpret_cast<const int *>(tp + 0xD0) == 6) {
+                    *reinterpret_cast<int *>(tp + 0xD0) = 0;
+                }
+                return state;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
+            }
+        }
+
+        bool UpdateContext(uintptr_t agent) {
+            __try {
+                if (const uintptr_t comp = *reinterpret_cast<const uintptr_t *>(agent + 0x388)) {
+                    reinterpret_cast<SelectContext_t>((*reinterpret_cast<void ***>(comp))[0xA8 / sizeof(void *)])(comp);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         // The sender's values into the character's own block, each changed one marked dirty as the
         // game's writers do (so the server relays the block to observers), then the receiver called
         // with that block, as the network layer does; then the movement context's update
@@ -324,18 +358,7 @@ namespace AvatarMP::Game {
                 if (!block) {
                     return false;
                 }
-                // A teleport nobody acknowledges (our characters have no game client): answered as the
-                // client's "teleport done" would.
-                if (const uintptr_t tp = *reinterpret_cast<const uintptr_t *>(agent + 0x6A8)) {
-                    const int state = *reinterpret_cast<const int *>(tp + 0xC8);
-                    *teleportState  = state;
-                    if (state == 5) {
-                        *reinterpret_cast<uint8_t *>(tp + 0xD4) = 1;
-                    }
-                    if (state == 6 && *reinterpret_cast<const int *>(tp + 0xD0) == 6) {
-                        *reinterpret_cast<int *>(tp + 0xD0) = 0;
-                    }
-                }
+                *teleportState = AcknowledgeTeleport(agent);
                 size_t at = 0;
                 for (size_t i = 0; i < info.fieldCount; ++i) {
                     const Field &field = info.fields[i];
@@ -434,6 +457,15 @@ namespace AvatarMP::Game {
             MovementKindName(kind), reinterpret_cast<void *>(server), reinterpret_cast<void *>(client), replica ? "found" : "none", differ, info->fieldCount, riderServer[0], riderServer[1], riderServer[2],
             riderClient[0], riderClient[1], riderClient[2], replicaAt[0], replicaAt[1], replicaAt[2], listening, static_cast<unsigned long long>(listeners), dirty);
         return line;
+    }
+
+    int SettleTeleport(uintptr_t agent) {
+        if (!agent || !Resolve()) {
+            return -1;
+        }
+        const int state = AcknowledgeTeleport(agent);
+        UpdateContext(agent);
+        return state;
     }
 
     uintptr_t StateBlockOf(uintptr_t agent, uintptr_t descRva) {

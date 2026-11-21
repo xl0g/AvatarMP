@@ -33,6 +33,9 @@ rsync -a "$bin/dinput8.dll" "$game/"
 for dll in "${runtime[@]}"; do
     rsync -a "$repo/_external/redist/$dll.dll" "$game/"
 done
+# Call trace sets (core/call_trace.h): AvatarMP/trace_sets/<set>.txt
+mkdir -p "$game/AvatarMP/trace_sets"
+rsync -a "$repo/tools/re/trace_sets/" "$game/AvatarMP/trace_sets/"
 echo "Deployed to $game"
 
 if [[ ${1:-} == --registry ]]; then
