@@ -192,10 +192,19 @@ namespace AvatarMP::Features::Player {
 
     void MountAdapter::Drive(uint64_t playerId, Rider &rider, uint64_t now) {
         if (!NM::IsMounted(rider.agent)) {
-            Core::Trace("ride: %llu's character is no longer mounted (the game dismounted it), context +0x%llx", U(playerId), U(NM::ContextRva(rider.agent)));
+            // Their on-foot block (unreliable, sequenced) can reach us before their dismount (reliable):
+            // the game then gets them off itself, which is their own dismount, not a failure.
+            Game::MovementKind latest = Game::MovementKind::None;
+            uint64_t age              = 0;
+            Game::LatestRemoteMovement(playerId, &latest, &age);
+            const bool onFoot = latest == Game::MovementKind::OnFoot;
+            Core::Trace("ride: %llu's character is no longer mounted (%s), context +0x%llx", U(playerId), onFoot ? "their on-foot block came before their dismount" : "the game dismounted it",
+                U(NM::ContextRva(rider.agent)));
             rider.drives = false;
             Game::SetNativeRider(playerId, rider.type, false);
-            Fail(playerId, "dismounted by the game");
+            if (!onFoot) {
+                Fail(playerId, "dismounted by the game");
+            }
             return;
         }
         Game::RemotePlayerPose pose;

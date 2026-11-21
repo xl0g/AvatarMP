@@ -3,6 +3,7 @@
 #include "player_clone.h"
 
 #include "patterns.h"
+#include "anim_records.h"
 #include "appearance.h"
 #include "weapons.h"
 #include "mounts.h"
@@ -798,6 +799,30 @@ namespace AvatarMP::Game {
                 }
                 gRecords[i] = {value, end > value ? end - value : 0};
             }
+            // Record types holding a pointer into this game's heap never cross (anim_records.h): every
+            // record of a type found with one is left out, whatever its value is now.
+            uint64_t pointerTypes[16];
+            size_t pointerTypeCount = 0;
+            for (size_t i = 0; i < count; ++i) {
+                uint64_t vtable = 0;
+                if (gRecords[i].size && ReadQword(vars + starts[i], &vtable) && pointerTypeCount < 16
+                    && AnimRecords::SpanHoldsPointer(reinterpret_cast<const uint8_t *>(vars), gRecords[i].value, gRecords[i].size)
+                    && std::find(pointerTypes, pointerTypes + pointerTypeCount, vtable) == pointerTypes + pointerTypeCount) {
+                    pointerTypes[pointerTypeCount++] = vtable;
+                }
+            }
+            size_t left = 0;
+            for (size_t i = 0; i < count; ++i) {
+                uint64_t vtable = 0;
+                if (gRecords[i].size && ReadQword(vars + starts[i], &vtable) && std::find(pointerTypes, pointerTypes + pointerTypeCount, vtable) != pointerTypes + pointerTypeCount) {
+                    Core::Trace("%s: record %zu (+0x%x, %u bytes, type +0x%llx) holds a pointer: left out", "native", i, starts[i], gRecords[i].size, static_cast<unsigned long long>(vtable - gBase));
+                    gRecords[i].size = 0;
+                    ++left;
+                }
+            }
+            if (left) {
+                Core::Trace("%s: %zu records of %zu pointer-holding types left out", "native", left, pointerTypeCount);
+            }
             gRecordCount = count;
             Core::Trace("native: %zu animation variable records", count);
         }
@@ -824,7 +849,7 @@ namespace AvatarMP::Game {
                         std::memcpy(block + r.value, reinterpret_cast<const void *>(vars + r.value), r.size);
                     }
                     else {
-                        std::memcpy(reinterpret_cast<void *>(vars + r.value), block + r.value, r.size);
+                        AnimRecords::WriteValue(reinterpret_cast<uint8_t *>(vars), block, r.value, r.size);
                     }
                 }
                 return true;
