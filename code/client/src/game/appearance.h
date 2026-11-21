@@ -88,6 +88,14 @@ namespace AvatarMP::Game {
     // pieces only: items there froze the game). clone: any remote character with data of its own:
     // its items are added with a reason the game does not replicate (loadout) and its gear swapped
     // as the crafting bench does, so its replica only sees equips (docs/re/remote_gear.md).
+    // An outfit piece (vanity override, key 1..5) is drawn only over an assembled gear piece worn in
+    // its visual slot (the observer's override callback 0x143799CB0 skips a key without one; only
+    // item_gear_assembled_* carry visual keys 1..5). A look with outfit pieces for slots without a
+    // gear base gets the first gear base of those slots added. Any thread (the catalog is read).
+    Look BackOverrides(const Look &look);
+    // The visual keys (type+0x134) of what the agent wears, as bits. Server thread.
+    uint32_t WornVisualKeys(uintptr_t agent);
+
     std::string ApplyLook(uintptr_t agent, const Look &look, bool shared, bool clone, bool items = true);
     // A character going for good (native leave): what was made for it forgotten. Server thread.
     void ForgetDressed(uintptr_t agent);

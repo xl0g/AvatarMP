@@ -1283,6 +1283,97 @@ namespace AvatarMP::Game {
         return gBodyUsable && BodyOf(agent, &look);
     }
 
+    namespace {
+        // Gear-base editor slots (CatalogItem::slot) and the visual key of the assembled piece they
+        // become (item_gear_assembled_*: type+0x134).
+        bool ReadU32(uintptr_t address, uint32_t *out) {
+            __try {
+                *out = *reinterpret_cast<const uint32_t *>(address);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        int VisualKeyOfGearSlot(uint32_t slot) {
+            switch (slot) {
+            case 0x201: return 1; // head
+            case 0x203: return 2; // torso
+            case 0x200: return 3; // arms
+            case 0x207: return 4; // waist
+            case 0x202: return 5; // legs
+            default: return 0;
+            }
+        }
+    } // namespace
+
+    Look BackOverrides(const Look &look) {
+        const auto catalog = GetCatalog();
+        if (catalog.empty()) {
+            return look;
+        }
+        bool overridden[6] {}, backed[6] {};
+        for (uint8_t i = 0; i < look.itemCount && i < Look::kMaxItems; ++i) {
+            for (const auto &item : catalog) {
+                if (std::memcmp(item.guid, look.items[i], 16) != 0) {
+                    continue;
+                }
+                if (item.overrideKey >= 1 && item.overrideKey <= 5) {
+                    overridden[item.overrideKey] = true;
+                }
+                if (item.gearBase) {
+                    backed[VisualKeyOfGearSlot(item.slot)] = true;
+                }
+                break;
+            }
+        }
+        Look out = look;
+        for (int key = 1; key <= 5; ++key) {
+            if (!overridden[key] || backed[key] || out.itemCount >= Look::kMaxItems) {
+                continue;
+            }
+            // The first gear base of that slot by name: drawn under the outfit piece, never seen.
+            const CatalogItem *pick = nullptr;
+            for (const auto &item : catalog) {
+                if (item.gearBase && VisualKeyOfGearSlot(item.slot) == key && (!pick || item.name < pick->name)) {
+                    pick = &item;
+                }
+            }
+            if (!pick) {
+                continue;
+            }
+            std::memcpy(out.items[out.itemCount++], pick->guid, 16);
+            static uint32_t traced = 0;
+            if (traced < 20) {
+                ++traced;
+                Core::Trace("look: outfit key %d has no gear worn under it: %s added (an outfit piece is drawn only over worn gear of its slot)", key, pick->name.c_str());
+            }
+        }
+        return out;
+    }
+
+    uint32_t WornVisualKeys(uintptr_t agent) {
+        uint64_t worn[32][2] {};
+        if (!ReadWorn(agent, worn)) {
+            return 0;
+        }
+        uint32_t keys = 0;
+        for (int slot = 0; slot < 32; ++slot) {
+            if (!worn[slot][0] && !worn[slot][1]) {
+                continue;
+            }
+            uint8_t guid[16];
+            std::memcpy(guid, worn[slot], 16);
+            const uintptr_t type = FindItemType(guid);
+            uint32_t visual      = 0;
+            if (type && ReadU32(type + 0x134, &visual) && visual > 0 && visual < 32) {
+                keys |= 1u << visual;
+            }
+        }
+        return keys;
+    }
+
     std::string ApplyLook(uintptr_t agent, const Look &look, bool remote, bool clone, bool items) {
         Resolve();
         std::string report;

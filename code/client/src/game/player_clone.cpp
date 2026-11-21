@@ -22,6 +22,7 @@
 #include <MinHook.h>
 
 #include <algorithm>
+#include <intrin.h>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -1227,6 +1228,11 @@ namespace AvatarMP::Game {
             return MakeResult::Broken;
         }
         bool broken            = false;
+        Shared::Entities::PlayerLook backed;
+        if (look) {
+            backed = BackOverrides(*look);
+            look   = &backed;
+        }
         const uintptr_t agent  = MakeAgent(worldOwner, index, position, heading, look, &broken, out);
         if (agent) {
             return MakeResult::Made;
@@ -1304,7 +1310,8 @@ namespace AvatarMP::Game {
         return report;
     }
 
-    std::string ChangeLook(uint64_t index, uint64_t playerId, uintptr_t agent, bool ownData, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &wanted, Shared::Entities::PlayerLook &given) {
+    std::string ChangeLook(uint64_t index, uint64_t playerId, uintptr_t agent, bool ownData, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &asked, Shared::Entities::PlayerLook &given) {
+        const Shared::Entities::PlayerLook wanted = BackOverrides(asked);
         given = wanted;
         // A new gender first, with the face, alone: given in the same tick as every item, the game
         // crashed in its allocator (2026-11-20, both PCs). The rest on a later job.
@@ -1385,6 +1392,22 @@ namespace AvatarMP::Game {
             replicaOverrides.c_str(), DescribeOverrideBlocks(agent).c_str());
         Core::Checks::Record("look.worn", serverOk && shownOk && differ == 0, static_cast<float>(differ), "player %llu: %d slots differ between our server and the replica%s", static_cast<unsigned long long>(playerId),
             differ, serverOk && shownOk ? "" : " (unreadable)");
+        // Every outfit key asked has gear of its visual slot worn under it, on the replica (else the
+        // observer's game skips it and shows what was there).
+        {
+            uint32_t askedKeys = 0;
+            for (uint8_t i = 0; i < wanted.itemCount && i < Look_t::kMaxItems; ++i) {
+                for (const auto &item : GetCatalog()) {
+                    if (std::memcmp(item.guid, wanted.items[i], 16) == 0 && item.overrideKey >= 1 && item.overrideKey <= 5) {
+                        askedKeys |= 1u << item.overrideKey;
+                    }
+                }
+            }
+            const uint32_t wornKeys = replica ? WornVisualKeys(replica) : 0;
+            const uint32_t missing  = askedKeys & ~wornKeys;
+            Core::Checks::Record("look.backed", replica && missing == 0, static_cast<float>(__popcnt(missing)), "player %llu: outfit keys asked 0x%x, gear visual keys worn on the replica 0x%x, unbacked 0x%x",
+                static_cast<unsigned long long>(playerId), askedKeys, wornKeys, missing);
+        }
         Core::Checks::Record("look.outfit", replica && serverOverrides == replicaOverrides, 1.0f, "player %llu: outfit server [%s], replica [%s]", static_cast<unsigned long long>(playerId), serverOverrides.c_str(),
             replicaOverrides.c_str());
     }
@@ -1564,7 +1587,7 @@ namespace AvatarMP::Game {
                 }
                 if (wear && !(mine == gMyLookWorn)) {
                     gMyLookWorn = mine;
-                    Core::Trace("native: our look: %s", ApplyLook(agent, mine, false, false).c_str());
+                    Core::Trace("native: our look: %s", ApplyLook(agent, BackOverrides(mine), false, false).c_str());
                 }
             }
         }
