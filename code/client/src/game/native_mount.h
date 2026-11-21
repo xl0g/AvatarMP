@@ -58,6 +58,7 @@ namespace AvatarMP::Game::NativeMount {
         int type             = -1;   // MC +0x30
         bool mounted         = false;
         float position[3] {};
+        float matrixAt[3] {};        // rs+0x90's translation row (+0xC0): where the riding context puts the mount
     };
     bool ReadReplica(uintptr_t replica, int type, ReplicaRiding &out);
 } // namespace AvatarMP::Game::NativeMount

@@ -317,6 +317,9 @@ namespace AvatarMP::Game::NativeMount {
             const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(replica + 0x1A8);
             const uintptr_t rs = cs ? *reinterpret_cast<const uintptr_t *>(cs + (type == 0 ? 0x48 : 0x50)) : 0;
             out.flag           = rs ? *reinterpret_cast<const uint8_t *>(rs + 4) : -1;
+            if (rs) {
+                std::memcpy(out.matrixAt, reinterpret_cast<const void *>(rs + 0xC0), sizeof(out.matrixAt));
+            }
             const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(replica + 0x278);
             if (mc) {
                 out.partner[0] = *reinterpret_cast<const uint64_t *>(mc + 0x18);

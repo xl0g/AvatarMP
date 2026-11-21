@@ -696,6 +696,10 @@ namespace AvatarMP::Game {
             ULONGLONG changedAt  = 0;
             ULONGLONG tracedAt   = 0;
             bool afterTraced     = false;
+            // Per-frame measures since the last trace line.
+            uint32_t frames     = 0;
+            float maxFromMatrix = 0.0f, maxAcross = 0.0f, sumAcross = 0.0f, maxJump = 0.0f;
+            float lastMount[3] {};
         };
         std::unordered_map<uint64_t, NativeRider> gNativeRiders; // under gRidingMutex
         std::atomic_bool gAnyLinked {false};                     // gLinkedType holds a link
@@ -821,6 +825,26 @@ namespace AvatarMP::Game {
                 return;
             }
             NativeRider &state = it->second;
+            // Every frame while riding: the mount replica against the riding context's matrix, and
+            // the rider against the mount, worst cases kept for the next trace line.
+            if (state.riding) {
+                const auto found = gMountReplica.find(playerId);
+                NativeMount::ReplicaRiding now;
+                float mountNow[3] {};
+                if (found != gMountReplica.end() && NativeMount::ReadReplica(replica, state.type < 0 ? 1 : state.type, now) && NativeMount::ReadPosition(found->second, mountNow)) {
+                    const float mx = mountNow[0] - now.matrixAt[0], my = mountNow[1] - now.matrixAt[1], mz = mountNow[2] - now.matrixAt[2];
+                    const float fromMatrix = std::sqrt(mx * mx + my * my + mz * mz);
+                    const float rx = now.position[0] - mountNow[0], rz = now.position[2] - mountNow[2];
+                    const float across = std::sqrt(rx * rx + rz * rz);
+                    const float jump   = state.frames ? std::sqrt((mountNow[0] - state.lastMount[0]) * (mountNow[0] - state.lastMount[0]) + (mountNow[2] - state.lastMount[2]) * (mountNow[2] - state.lastMount[2])) : 0.0f;
+                    state.maxFromMatrix = std::max(state.maxFromMatrix, fromMatrix);
+                    state.maxAcross     = std::max(state.maxAcross, across);
+                    state.maxJump       = std::max(state.maxJump, jump);
+                    state.sumAcross += across;
+                    std::memcpy(state.lastMount, mountNow, sizeof(mountNow));
+                    ++state.frames;
+                }
+            }
             if (state.riding) {
                 if (now - state.changedAt < 1000 || (state.tracedAt > state.changedAt && now - state.tracedAt < 2000)) {
                     return;
@@ -838,6 +862,8 @@ namespace AvatarMP::Game {
             }
             state.tracedAt = now;
             rider          = state;
+            state.frames        = 0;
+            state.maxFromMatrix = state.maxAcross = state.sumAcross = state.maxJump = 0.0f;
             if (const auto found = gMountReplica.find(playerId); found != gMountReplica.end()) {
                 mountReplica = found->second;
             }
@@ -856,6 +882,9 @@ namespace AvatarMP::Game {
                 type == 0 ? "flying" : "riding", static_cast<unsigned long long>(expected), seen.flag, seen.mounted ? 1 : 0, seen.type, static_cast<unsigned long long>(seen.partner[0]),
                 static_cast<unsigned long long>(seen.partner[1]), reinterpret_cast<void *>(mountReplica), haveMount ? across : -1.0f, haveMount ? above : 0.0f,
                 haveMount ? (across < 1.0f && above > 0.5f && above < 3.0f ? " (on the saddle)" : " (NOT on the saddle)") : " (mount replica not seen yet)");
+            Core::Trace("ride: replica of %llu over %u frames: mount replica up to %.2f m from the riding matrix (now %.1f %.1f %.1f), rider %.2f m across on average (worst %.2f), mount moved up to %.2f m in a frame",
+                static_cast<unsigned long long>(playerId), rider.frames, rider.maxFromMatrix, seen.matrixAt[0], seen.matrixAt[1], seen.matrixAt[2], rider.frames ? rider.sumAcross / rider.frames : 0.0f, rider.maxAcross,
+                rider.maxJump);
         }
         else {
             Core::Trace("ride: replica %p of %llu after the dismount: context +0x%llx (%s), rs+4 %d, its MC mounted %d type %d; %.2f m from the mount replica %p", reinterpret_cast<void *>(replica),
