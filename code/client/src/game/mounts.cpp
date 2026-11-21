@@ -705,6 +705,10 @@ namespace AvatarMP::Game {
             float lastMount[3] {};
             ULONGLONG lastMountAt = 0;
             uintptr_t replica     = 0;
+            float velocity[2] {}; // the mount's horizontal velocity, smoothed over about 0.5 s
+            // The rider's height above its mount: count, sum and sum of squares since the last trace.
+            uint32_t heights = 0;
+            double heightSum = 0.0, heightSquares = 0.0;
         };
         std::unordered_map<uint64_t, NativeRider> gNativeRiders; // under gRidingMutex
         std::atomic_bool gAnyLinked {false};                     // gLinkedType holds a link
@@ -838,14 +842,30 @@ namespace AvatarMP::Game {
                     state.maxAcross     = std::max(state.maxAcross, across);
                     state.maxJump       = std::max(state.maxJump, jump);
                     state.sumAcross += across;
+                    const double above = now.position[1] - mountNow[1];
+                    ++state.heights;
+                    state.heightSum += above;
+                    state.heightSquares += above * above;
                     // Counted from 1 s after the mount-up (the context takes a few frames to enter).
                     // Bounds from our own rider on our own mount (calib: lines): up to 0.91 m across.
                     // Steps are judged as speeds: the replica's animation updates come at varying rates.
                     const ULONGLONG nowMs = GetTickCount64();
                     if (nowMs - state.changedAt >= 1000) {
                         Core::Checks::Record("ride.matrix", fromMatrix < 0.25f, fromMatrix, "player %llu's mount replica %.2f m from the riding matrix", static_cast<unsigned long long>(playerId), fromMatrix);
-                        Core::Checks::Record("ride.saddle", across < 1.0f, across, "player %llu's rider %.2f m across its mount", static_cast<unsigned long long>(playerId), across);
+                        // (The rider's distance across its mount is no attachment measure: our own
+                        // rider, attached by the game, ranges 0 to 3 m with the animation.)
                         if (state.frames && state.lastMountAt && nowMs > state.lastMountAt) {
+                            const float dt     = static_cast<float>(nowMs - state.lastMountAt) / 1000.0f;
+                            const float stepX  = mountNow[0] - state.lastMount[0], stepZ = mountNow[2] - state.lastMount[2];
+                            const float vSpeed = std::sqrt(state.velocity[0] * state.velocity[0] + state.velocity[1] * state.velocity[1]);
+                            // Back-and-forth: a step against the way the mount has been going.
+                            if (vSpeed > 1.5f) {
+                                const float along = (stepX * state.velocity[0] + stepZ * state.velocity[1]) / vSpeed;
+                                Core::Checks::Record("ride.backtrack", along > -0.02f, -along, "player %llu's mount stepped %.2f m back while going %.1f m/s", static_cast<unsigned long long>(playerId), -along, vSpeed);
+                            }
+                            const float k = std::min(1.0f, dt / 0.5f);
+                            state.velocity[0] += (stepX / dt - state.velocity[0]) * k;
+                            state.velocity[1] += (stepZ / dt - state.velocity[1]) * k;
                             const float speed = jump * 1000.0f / static_cast<float>(nowMs - state.lastMountAt);
                             Core::Checks::Record("ride.jump", speed < 25.0f, speed, "player %llu's mount moved %.2f m in %llu ms (%.1f m/s)", static_cast<unsigned long long>(playerId), jump,
                                 static_cast<unsigned long long>(nowMs - state.lastMountAt), speed);
@@ -859,9 +879,10 @@ namespace AvatarMP::Game {
         }
         // Our own rider on our own mount, measured the same way: the reference for ride.saddle.
         const uintptr_t rider = gLocalRiderAgent.load(), mount = gLocalMountAgent.load();
-        static ULONGLONG since = 0;
-        static uint32_t frames = 0;
-        static float sumAcross = 0.0f, maxAcross = 0.0f;
+        static ULONGLONG since = 0, lastAt = 0;
+        static uint32_t frames = 0, backtracks = 0, moving = 0;
+        static float sumAcross = 0.0f, maxAcross = 0.0f, last[3] {}, velocity[2] {};
+        static double heightSum = 0.0, heightSquares = 0.0;
         float riderAt[3] {}, mountAt[3] {};
         if (rider && mount && NativeMount::ReadPosition(rider, riderAt) && NativeMount::ReadPosition(mount, mountAt)) {
             const float dx = riderAt[0] - mountAt[0], dz = riderAt[2] - mountAt[2];
@@ -869,14 +890,35 @@ namespace AvatarMP::Game {
             sumAcross += across;
             maxAcross = std::max(maxAcross, across);
             ++frames;
+            const double above = riderAt[1] - mountAt[1];
+            heightSum += above;
+            heightSquares += above * above;
             const ULONGLONG nowMs = GetTickCount64();
+            if (lastAt && nowMs > lastAt && nowMs - lastAt < 200) {
+                const float dt    = static_cast<float>(nowMs - lastAt) / 1000.0f;
+                const float stepX = mountAt[0] - last[0], stepZ = mountAt[2] - last[2];
+                const float speed = std::sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+                if (speed > 1.5f) {
+                    ++moving;
+                    backtracks += (stepX * velocity[0] + stepZ * velocity[1]) / speed <= -0.02f ? 1 : 0;
+                }
+                const float k = std::min(1.0f, dt / 0.5f);
+                velocity[0] += (stepX / dt - velocity[0]) * k;
+                velocity[1] += (stepZ / dt - velocity[1]) * k;
+            }
+            lastAt = nowMs;
+            std::memcpy(last, mountAt, sizeof(last));
             if (!since) {
                 since = nowMs;
             }
             if (nowMs - since >= 2000) {
-                Core::Trace("calib: our own rider over %u frames: %.2f m across our mount on average, worst %.2f", frames, sumAcross / frames, maxAcross);
+                const double mean = heightSum / frames, sd = std::sqrt(std::max(0.0, heightSquares / frames - mean * mean));
+                Core::Trace("calib: our own rider over %u frames: %.2f m across our mount on average, worst %.2f; %.2f m above (sd %.3f); our mount stepped back in %u of %u moving frames", frames,
+                    sumAcross / frames, maxAcross, mean, sd, backtracks, moving);
+                heightSum = heightSquares = 0.0;
                 since     = nowMs;
                 frames    = 0;
+                backtracks = moving = 0;
                 sumAcross = maxAcross = 0.0f;
             }
         }
@@ -918,6 +960,8 @@ namespace AvatarMP::Game {
             rider          = state;
             state.frames        = 0;
             state.maxFromMatrix = state.maxAcross = state.sumAcross = state.maxJump = 0.0f;
+            state.heights       = 0;
+            state.heightSum = state.heightSquares = 0.0;
             if (const auto found = gMountReplica.find(playerId); found != gMountReplica.end()) {
                 mountReplica = found->second;
             }
@@ -938,9 +982,17 @@ namespace AvatarMP::Game {
                 type == 0 ? "flying" : "riding", static_cast<unsigned long long>(expected), seen.flag, seen.mounted ? 1 : 0, seen.type, static_cast<unsigned long long>(seen.partner[0]),
                 static_cast<unsigned long long>(seen.partner[1]), reinterpret_cast<void *>(mountReplica), haveMount ? across : -1.0f, haveMount ? above : 0.0f,
                 haveMount ? (across < 1.0f && above > 0.5f && above < 3.0f ? " (on the saddle)" : " (NOT on the saddle)") : " (mount replica not seen yet)");
-            Core::Trace("ride: replica of %llu over %u frames: mount replica up to %.2f m from the riding matrix (now %.1f %.1f %.1f), rider %.2f m across on average (worst %.2f), mount moved up to %.2f m in a frame",
-                static_cast<unsigned long long>(playerId), rider.frames, rider.maxFromMatrix, seen.matrixAt[0], seen.matrixAt[1], seen.matrixAt[2], rider.frames ? rider.sumAcross / rider.frames : 0.0f, rider.maxAcross,
-                rider.maxJump);
+            {
+                const double mean = rider.heights ? rider.heightSum / rider.heights : 0.0;
+                const double sd   = rider.heights ? std::sqrt(std::max(0.0, rider.heightSquares / rider.heights - mean * mean)) : 0.0;
+                Core::Trace("ride: replica of %llu over %u frames: mount replica up to %.2f m from the riding matrix (now %.1f %.1f %.1f), rider %.2f m across on average (worst %.2f), %.2f m above (sd %.3f), mount moved up to %.2f m in a frame",
+                    static_cast<unsigned long long>(playerId), rider.frames, rider.maxFromMatrix, seen.matrixAt[0], seen.matrixAt[1], seen.matrixAt[2], rider.frames ? rider.sumAcross / rider.frames : 0.0f, rider.maxAcross,
+                    mean, sd, rider.maxJump);
+                // The rider's bob on its mount, against our own rider's (calib: lines).
+                if (rider.heights > 20) {
+                    Core::Checks::Record("ride.bob", sd < 0.15, static_cast<float>(sd), "player %llu's rider: height above its mount varies by %.3f m (sd) around %.2f m", static_cast<unsigned long long>(playerId), sd, mean);
+                }
+            }
         }
         else {
             Core::Checks::Record("ride.dismount", seen.contextRva != expected && !seen.mounted, 1.0f, "player %llu's replica 1.5 s after the dismount: context +0x%llx, its MC mounted %d",
