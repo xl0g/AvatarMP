@@ -150,6 +150,9 @@ namespace AvatarMP::Core {
         // (core/call_trace.h) hooking the same functions made them look foreign (2026-11-21).
         Game::NativeMount::Resolve();
         Game::InitSessionGuard();
+        // From the start, not from the connection: the game stored to the save before it (the
+        // baseline save was rewritten at 22:10 on 2026-11-22, before any session).
+        Game::BlockSaving();
         Game::InitSessionStart();
         Game::InitShots(0);
         Game::InitMounts();

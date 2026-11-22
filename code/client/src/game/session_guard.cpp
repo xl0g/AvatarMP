@@ -171,7 +171,7 @@ namespace AvatarMP::Game {
 
     void BlockSaving() {
         if (!gBlocking.exchange(true)) {
-            Core::Trace("session: saving blocked until the game exits");
+            Core::Trace("session: saving blocked for the whole run (the baseline save is never written)");
         }
     }
 } // namespace AvatarMP::Game
