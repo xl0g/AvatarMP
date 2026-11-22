@@ -1,0 +1,6 @@
+# What dismounts a server rider (docs/re/native/replication.md 3.3-3.4). Log the callers (stack).
+140AD50B0 MC_DismountBody
+140AD4F00 MC_Unlink
+1428322F0 RidingStateMachine_Request   # (sm, &id): id 1..6 = dismount types, 4 = water
+140F561D0 RidingState_DismountUpdate    # states 1..6: fires the dismount events, then Dismount(riderMC)
+140B3E530 MC_DismountRequest
