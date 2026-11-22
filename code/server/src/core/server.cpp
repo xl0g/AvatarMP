@@ -207,7 +207,7 @@ namespace AvatarMP {
                 }
                 Shared::RPC::AnimationState relayed;
                 relayed.playerId = senderId;
-                relayed.part     = payload.part > 2 ? 0 : payload.part; // 2: movement block
+                relayed.part     = payload.part > 3 ? 0 : payload.part; // 2: movement block, 3: extra state blocks
                 relayed.data     = payload.data;
                 net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, sender.Connection(), Framework::Networking::Channel::Presentation);
                 _recordingService->NotifyAnimationState(senderId, relayed.part, relayed.data);

@@ -7,6 +7,7 @@ namespace AvatarMP::Core::TestSwitches {
     // AvatarMP/switches.txt ("<name> 0|1" per line) without restarting the game. Absent: on.
     inline std::atomic_bool gMountAnimCopy {true}; // the sender's mount animation variables onto a native rider's mount replica
     inline std::atomic_bool gRiderAnimCopy {true}; // the sender's animation variables onto a rider's replica while it rides
+    inline std::atomic_bool gExtraBlocks {true};   // the owner's extra state blocks (14, 82) into remote characters' blocks
 
     // Main thread, every frame.
     void Poll();

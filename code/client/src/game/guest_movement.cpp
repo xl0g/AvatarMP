@@ -489,6 +489,206 @@ namespace AvatarMP::Game {
         return agent && Resolve() ? BlockOf(agent, descRva) : 0;
     }
 
+    // --- Extra state blocks (docs/re/native/state_blocks.md): written by the owner's game for its
+    // own agent, never by us before. 14: where the player looks or aims (a world point); 82: its
+    // movement input intensity (0 still, ~1.1 running, ~1.3 galloping). Sent as they are, field by
+    // field, and written into the character's own blocks once per new message, dirty-marked. ---
+    namespace {
+        struct ExtraBlock {
+            uint8_t tag;
+            uintptr_t descRva;
+        };
+        constexpr ExtraBlock kExtraBlocks[] = {{14, 0x99A12B8}, {82, 0x99A1768}};
+        constexpr size_t kMaxExtraBytes = 0x400;
+
+        bool LooksLikeAddress(uint64_t value) {
+            return value > 0x10000 && value < 0x7FFFFFFFFFFFull;
+        }
+
+        // The block's field slots ([block+0x18+offset, +slot size): node, dirty byte, value), from
+        // its type descriptor (count +0xA0, metas *(+0x98), 0xC0 each, word +0xB0).
+        int SlotsOf(uintptr_t descRva, uint32_t *offsets, uint32_t *sizes, int max) {
+            __try {
+                const uintptr_t desc  = *reinterpret_cast<const uintptr_t *>(gBase + descRva);
+                const int count       = desc ? *reinterpret_cast<const int *>(desc + 0xA0) : 0;
+                const uintptr_t metas = desc ? *reinterpret_cast<const uintptr_t *>(desc + 0x98) : 0;
+                int n                 = 0;
+                for (int f = 0; f < count && n < max && metas; ++f) {
+                    const uint32_t word = *reinterpret_cast<const uint32_t *>(metas + f * 0xC0 + 0xB0);
+                    offsets[n]          = word & 0xFFFF;
+                    sizes[n]            = word >> 16;
+                    ++n;
+                }
+                return n;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        // The block's slots, copied out with addresses zeroed (they are this game's).
+        size_t ReadSlots(uintptr_t block, const uint32_t *offsets, const uint32_t *sizes, int n, uint8_t *out) {
+            __try {
+                size_t at = 0;
+                for (int f = 0; f < n; ++f) {
+                    if (at + sizes[f] > kMaxExtraBytes) {
+                        return 0;
+                    }
+                    std::memcpy(out + at, reinterpret_cast<const void *>(block + 0x18 + offsets[f]), sizes[f]);
+                    for (uint32_t q = 0; q + 8 <= sizes[f]; q += 8) {
+                        uint64_t value;
+                        std::memcpy(&value, out + at + q, 8);
+                        if (LooksLikeAddress(value)) {
+                            std::memset(out + at + q, 0, 8);
+                        }
+                    }
+                    at += sizes[f];
+                }
+                return at;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        // Into the character's block: every qword but the block's own addresses (its node pointers),
+        // then the dirty byte after each node set and the node marked, as the game's writers do.
+        bool WriteSlots(uintptr_t block, const uint32_t *offsets, const uint32_t *sizes, int n, const uint8_t *in, size_t length) {
+            __try {
+                size_t at = 0;
+                for (int f = 0; f < n; ++f) {
+                    if (at + sizes[f] > length) {
+                        return false;
+                    }
+                    const uintptr_t slot = block + 0x18 + offsets[f];
+                    for (uint32_t q = 0; q + 8 <= sizes[f]; q += 8) {
+                        const uint64_t mine = *reinterpret_cast<const uint64_t *>(slot + q);
+                        if (LooksLikeAddress(mine)) {
+                            *reinterpret_cast<uint8_t *>(slot + q + 8) = 1; // the dirty byte after the node
+                            gMarkDirty(mine);
+                            continue;
+                        }
+                        if (q == 8 && LooksLikeAddress(*reinterpret_cast<const uint64_t *>(slot))) {
+                            continue; // the dirty byte's qword: set above
+                        }
+                        std::memcpy(reinterpret_cast<void *>(slot + q), in + at + q, 8);
+                    }
+                    at += sizes[f];
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        std::mutex gExtraMutex;
+        std::string gLocalExtra[std::size(kExtraBlocks)];
+        bool gLocalExtraNew = false;
+        struct RemoteExtra {
+            std::string data;
+            uint32_t seq = 0, fedSeq = 0;
+        };
+        std::unordered_map<uint64_t, RemoteExtra> gRemoteExtra;
+    } // namespace
+
+    void CaptureLocalExtraBlocks(uintptr_t localAgent) {
+        if (!localAgent || !Resolve()) {
+            return;
+        }
+        for (size_t i = 0; i < std::size(kExtraBlocks); ++i) {
+            uint32_t offsets[64], sizes[64];
+            const int n = SlotsOf(kExtraBlocks[i].descRva, offsets, sizes, 64);
+            const uintptr_t block = n ? BlockOf(localAgent, kExtraBlocks[i].descRva) : 0;
+            uint8_t bytes[kMaxExtraBytes];
+            const size_t length = block ? ReadSlots(block, offsets, sizes, n, bytes) : 0;
+            if (!length) {
+                continue;
+            }
+            std::string value(reinterpret_cast<const char *>(bytes), length);
+            std::lock_guard lock(gExtraMutex);
+            if (value != gLocalExtra[i]) {
+                gLocalExtra[i]  = std::move(value);
+                gLocalExtraNew  = true;
+            }
+        }
+    }
+
+    std::string TakeLocalExtraBlocks() {
+        std::lock_guard lock(gExtraMutex);
+        if (!gLocalExtraNew) {
+            return {};
+        }
+        gLocalExtraNew = false;
+        // u8 version 1, then per block: u8 tag, u16 length, bytes.
+        std::string out(1, '\x01');
+        for (size_t i = 0; i < std::size(kExtraBlocks); ++i) {
+            if (gLocalExtra[i].empty()) {
+                continue;
+            }
+            const uint16_t length = static_cast<uint16_t>(gLocalExtra[i].size());
+            out.push_back(static_cast<char>(kExtraBlocks[i].tag));
+            out.append(reinterpret_cast<const char *>(&length), 2);
+            out.append(gLocalExtra[i]);
+        }
+        return out;
+    }
+
+    void ApplyRemoteExtraBlocks(uint64_t playerId, const std::string &data) {
+        if (data.size() < 1 || data[0] != 1) {
+            return;
+        }
+        std::lock_guard lock(gExtraMutex);
+        auto &remote = gRemoteExtra[playerId];
+        remote.data  = data;
+        ++remote.seq;
+    }
+
+    bool DriveExtraBlocks(uintptr_t agent, uint64_t playerId) {
+        if (!agent || !Resolve()) {
+            return false;
+        }
+        std::string data;
+        {
+            std::lock_guard lock(gExtraMutex);
+            const auto it = gRemoteExtra.find(playerId);
+            if (it == gRemoteExtra.end() || it->second.seq == it->second.fedSeq) {
+                return false;
+            }
+            it->second.fedSeq = it->second.seq;
+            data              = it->second.data;
+        }
+        size_t at = 1;
+        bool wrote = false;
+        while (at + 3 <= data.size()) {
+            const uint8_t tag = static_cast<uint8_t>(data[at]);
+            uint16_t length   = 0;
+            std::memcpy(&length, data.data() + at + 1, 2);
+            at += 3;
+            if (at + length > data.size()) {
+                break;
+            }
+            for (const auto &extra : kExtraBlocks) {
+                if (extra.tag != tag) {
+                    continue;
+                }
+                uint32_t offsets[64], sizes[64];
+                const int n           = SlotsOf(extra.descRva, offsets, sizes, 64);
+                const uintptr_t block = n ? BlockOf(agent, extra.descRva) : 0;
+                if (block && WriteSlots(block, offsets, sizes, n, reinterpret_cast<const uint8_t *>(data.data() + at), length)) {
+                    wrote = true;
+                }
+            }
+            at += length;
+        }
+        return wrote;
+    }
+
+    void ForgetRemoteExtraBlocks(uint64_t playerId) {
+        std::lock_guard lock(gExtraMutex);
+        gRemoteExtra.erase(playerId);
+    }
+
     const char *MovementKindName(MovementKind kind) {
         switch (kind) {
         case MovementKind::OnFoot: return "on foot";

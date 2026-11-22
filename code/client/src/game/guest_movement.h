@@ -73,4 +73,12 @@ namespace AvatarMP::Game {
 
     // Their character was moved the native way lately (its replica is then left to the game).
     bool IsNativelyMoved(uint64_t playerId);
+    // Extra state blocks the owner's game writes for its own agent (14 look/aim point, 82 movement
+    // input; docs/re/native/state_blocks.md). Capture on the animation thread (our agent), take for
+    // AnimationState part 3; apply on receipt; drive on the server thread, once per new message.
+    void CaptureLocalExtraBlocks(uintptr_t localAgent);
+    std::string TakeLocalExtraBlocks();
+    void ApplyRemoteExtraBlocks(uint64_t playerId, const std::string &data);
+    bool DriveExtraBlocks(uintptr_t agent, uint64_t playerId);
+    void ForgetRemoteExtraBlocks(uint64_t playerId);
 } // namespace AvatarMP::Game

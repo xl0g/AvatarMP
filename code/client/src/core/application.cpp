@@ -210,6 +210,9 @@ namespace AvatarMP::Core {
                     else if (payload.part == 2) {
                         Game::ApplyRemoteMovement(payload.playerId, payload.data);
                     }
+                    else if (payload.part == 3) {
+                        Game::ApplyRemoteExtraBlocks(payload.playerId, payload.data);
+                    }
                     else {
                         Game::ApplyRemoteAnimation(payload.playerId, payload.data);
                     }
@@ -532,10 +535,14 @@ namespace AvatarMP::Core {
         // Our character's animation variables, then our mount's while we ride. A client's only peer
         // is the server.
         // Part 2: our movement block, for the co-op way (game/guest_movement.h).
-        for (uint8_t part = 0; part < 3; ++part) {
+        // Part 3: our extra state blocks (look/aim point, movement input; game/guest_movement.h).
+        for (uint8_t part = 0; part < 4; ++part) {
             Shared::RPC::AnimationState message;
             message.part = part;
-            message.data = part == 0 ? Game::CaptureLocalAnimation(all) : (part == 1 ? Game::CaptureMountAnimation(all) : Game::TakeLocalMovement());
+            message.data = part == 0 ? Game::CaptureLocalAnimation(all)
+                         : part == 1 ? Game::CaptureMountAnimation(all)
+                         : part == 2 ? Game::TakeLocalMovement()
+                                     : Game::TakeLocalExtraBlocks();
             if (!message.data.empty()) {
                 net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
             }

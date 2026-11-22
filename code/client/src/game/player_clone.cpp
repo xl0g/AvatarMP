@@ -1191,6 +1191,7 @@ namespace AvatarMP::Game {
                 Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 ReadLocal(self, agent);
                 CaptureLocalMovement(agent);
+                CaptureLocalExtraBlocks(agent);
                 ReadLocalRider(agent);
                 SetLocalCharacter(agent);
                 SetClientPlayer(agent);
@@ -1301,6 +1302,7 @@ namespace AvatarMP::Game {
         ForgetReplicaOf(playerId);
         ForgetWeaponsOf(playerId);
         ForgetRemoteMovement(playerId);
+        ForgetRemoteExtraBlocks(playerId);
         ForgetPvpCharacter(playerId, agent, replica);
         const std::string mount = ReleaseMountOf(playerId, agent, native);
         ForgetDressed(agent);
@@ -1610,6 +1612,11 @@ namespace AvatarMP::Game {
                 continue;
             }
             auto &placedAt = gPlacedAt[character.playerId];
+            // The owner's look/aim point and movement input, into the character's own blocks (on foot
+            // and riding alike; core/test_switches.h extra_blocks for A/B).
+            if (Core::TestSwitches::gExtraBlocks.load()) {
+                DriveExtraBlocks(character.agent, character.playerId);
+            }
             // Mounted natively: the mount adapter feeds its riding block every tick; never placed nor
             // teleported here (a teleport leaves the riding context).
             if (character.mountDriven) {
