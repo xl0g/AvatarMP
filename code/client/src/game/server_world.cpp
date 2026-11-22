@@ -104,9 +104,19 @@ namespace AvatarMP::Game {
 
         // How fit a mount config's name is to give a remote player's mount (lower is better): the plain
         // friendly one, not a quest, expansion, NG+, debug or rider-included variant.
+        // Configs made to be ridden end in "_mounted"/"_mount" (wildlife_direhorse_friendly_mounted,
+        // wildlife_banshee_mount); the plain "wildlife_direhorse" is a wild one: picked by name length
+        // alone, remote riders' direhorses leaned forward more and more (2026-11-21).
         int MountConfigRank(const std::string &name) {
             int rank = static_cast<int>(name.size());
-            for (const char *bad : {"_ng", "dlc", "mq", "debug", "with_rider", "test", "gym", "onrails", "bonding", "donothing", "target"}) {
+            const auto endsWith = [&name](const char *suffix) {
+                const size_t n = std::strlen(suffix);
+                return name.size() >= n && name.compare(name.size() - n, n, suffix) == 0;
+            };
+            if (!endsWith("_mounted") && !endsWith("_mount")) {
+                rank += 500;
+            }
+            for (const char *bad : {"_ng", "dlc", "mq", "debug", "with_rider", "test", "gym", "onrails", "bonding", "donothing", "target", "prototype"}) {
                 if (name.find(bad) != std::string::npos) {
                     rank += 1000;
                 }

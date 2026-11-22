@@ -6,6 +6,7 @@
 #include "features/player/player.h"
 #include "call_trace.h"
 #include "checks.h"
+#include "watchdog.h"
 #include "test_switches.h"
 #include "trace.h"
 
@@ -757,6 +758,8 @@ namespace AvatarMP::Core {
         }
         SyncPlayers();
         Checks::Flush();
+        Watchdog::Start();
+        Watchdog::Beat();
         CallTrace::Poll();
         TestSwitches::Poll();
         Game::MeasureNativeRiders();

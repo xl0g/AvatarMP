@@ -11,6 +11,9 @@ namespace AvatarMP::Core {
     // Exceptions raised in the process since the client loaded (all, not only the traced ones).
     uint64_t ExceptionsRaised();
 
+    // The return addresses from a thread context (a CONTEXT), unwound; up to max.
+    int WalkStackFrom(const void *context, uintptr_t *frames, int max);
+
     // "module+offset" for a code address.
     void DescribeAddress(const void *address, char *out, size_t size);
 

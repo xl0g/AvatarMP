@@ -173,6 +173,10 @@ namespace AvatarMP::Core {
         return gExceptionsRaised.load(std::memory_order_relaxed);
     }
 
+    int WalkStackFrom(const void *context, uintptr_t *frames, int max) {
+        return WalkStack(static_cast<const CONTEXT *>(context), frames, max);
+    }
+
     void DescribeAddress(const void *address, char *out, size_t size) {
         HMODULE module = nullptr;
         char name[MAX_PATH] {"?"};
