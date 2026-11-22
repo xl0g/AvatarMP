@@ -1,0 +1,608 @@
+{
+ "samples": 274,
+ "agents": {
+  "ours": "0x1638f8200",
+  "replay": "0x167300d00"
+ },
+ "rows": [
+  {
+   "block": 7,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 8,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 9,
+   "fields": 16,
+   "ours": "1 fields changed, 30 changes",
+   "ours_detail": {
+    "15": 30
+   },
+   "replay": "absent"
+  },
+  {
+   "block": 11,
+   "fields": 24,
+   "ours": "23 fields changed, 1022 changes",
+   "ours_detail": {
+    "0": 28,
+    "1": 96,
+    "2": 163,
+    "3": 163,
+    "4": 32,
+    "5": 36,
+    "6": 36,
+    "7": 28,
+    "8": 28,
+    "9": 28,
+    "10": 28,
+    "11": 28,
+    "12": 28,
+    "13": 28,
+    "14": 28,
+    "15": 37,
+    "16": 39,
+    "17": 28,
+    "18": 28,
+    "19": 28,
+    "20": 28,
+    "21": 28,
+    "22": 28
+   },
+   "replay": "18 fields changed, 1862 changes",
+   "replay_detail": {
+    "1": 112,
+    "2": 228,
+    "3": 232,
+    "4": 177,
+    "5": 157,
+    "6": 157,
+    "7": 1,
+    "8": 6,
+    "10": 48,
+    "11": 6,
+    "12": 194,
+    "13": 194,
+    "15": 157,
+    "16": 146,
+    "17": 2,
+    "18": 2,
+    "19": 2,
+    "23": 41
+   }
+  },
+  {
+   "block": 13,
+   "fields": 4,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 14,
+   "fields": 2,
+   "ours": "2 fields changed, 339 changes",
+   "ours_detail": {
+    "0": 66,
+    "1": 273
+   },
+   "replay": "1 fields changed, 8 changes",
+   "replay_detail": {
+    "1": 8
+   }
+  },
+  {
+   "block": 15,
+   "fields": 5,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 16,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 17,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 18,
+   "fields": 3,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 23,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 11 changes",
+   "replay_detail": {
+    "0": 11
+   }
+  },
+  {
+   "block": 35,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 36,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 39,
+   "fields": 16,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "2 fields changed, 6 changes",
+   "replay_detail": {
+    "2": 3,
+    "3": 3
+   }
+  },
+  {
+   "block": 40,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 41,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 42,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 43,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 44,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 46,
+   "fields": 4,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 47 changes",
+   "replay_detail": {
+    "3": 47
+   }
+  },
+  {
+   "block": 53,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 57,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 58,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 59,
+   "fields": 3,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 60,
+   "fields": 21,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "2 fields changed, 4 changes",
+   "replay_detail": {
+    "14": 2,
+    "18": 2
+   }
+  },
+  {
+   "block": 61,
+   "fields": 2,
+   "ours": "1 fields changed, 72 changes",
+   "ours_detail": {
+    "0": 72
+   },
+   "replay": "1 fields changed, 95 changes",
+   "replay_detail": {
+    "0": 95
+   }
+  },
+  {
+   "block": 63,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 65,
+   "fields": 3,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 66,
+   "fields": 3,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 67,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 68,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 69,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 70,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 1 changes",
+   "replay_detail": {
+    "0": 1
+   }
+  },
+  {
+   "block": 71,
+   "fields": 3,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 72,
+   "fields": 10,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 40 changes",
+   "replay_detail": {
+    "9": 40
+   }
+  },
+  {
+   "block": 73,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 74,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 75,
+   "fields": 4,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 2 changes",
+   "replay_detail": {
+    "3": 2
+   }
+  },
+  {
+   "block": 76,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 77,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 78,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 80,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 82,
+   "fields": 2,
+   "ours": "1 fields changed, 7 changes",
+   "ours_detail": {
+    "0": 7
+   },
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 83,
+   "fields": 33,
+   "ours": "1 fields changed, 1 changes",
+   "ours_detail": {
+    "7": 1
+   },
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 84,
+   "fields": 10,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 85,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 86,
+   "fields": 8,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 1 changes",
+   "replay_detail": {
+    "7": 1
+   }
+  },
+  {
+   "block": 87,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 88,
+   "fields": 4,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 89,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 90,
+   "fields": 3,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 91,
+   "fields": 12,
+   "ours": "2 fields changed, 17 changes",
+   "ours_detail": {
+    "0": 2,
+    "11": 15
+   },
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 92,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 93,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 94,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 98,
+   "fields": 3,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 1 changes",
+   "replay_detail": {
+    "2": 1
+   }
+  },
+  {
+   "block": 99,
+   "fields": 4,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 5 changes",
+   "replay_detail": {
+    "3": 5
+   }
+  },
+  {
+   "block": 101,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 6 changes",
+   "replay_detail": {
+    "0": 6
+   }
+  },
+  {
+   "block": 103,
+   "fields": 2,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 22 changes",
+   "replay_detail": {
+    "1": 22
+   }
+  },
+  {
+   "block": 105,
+   "fields": 4,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "1 fields changed, 5 changes",
+   "replay_detail": {
+    "3": 5
+   }
+  },
+  {
+   "block": 107,
+   "fields": 1,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "absent"
+  },
+  {
+   "block": 108,
+   "fields": 5,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 111,
+   "fields": 7,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  },
+  {
+   "block": 112,
+   "fields": 1,
+   "ours": "1 fields changed, 118 changes",
+   "ours_detail": {
+    "0": 118
+   },
+   "replay": "absent"
+  },
+  {
+   "block": 114,
+   "fields": 5,
+   "ours": "0 fields changed, 0 changes",
+   "ours_detail": {},
+   "replay": "0 fields changed, 0 changes",
+   "replay_detail": {}
+  }
+ ]
+}
