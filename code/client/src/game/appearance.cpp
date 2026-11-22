@@ -1326,7 +1326,8 @@ namespace AvatarMP::Game {
             __try {
                 const uintptr_t component = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
                 const uintptr_t state     = component ? *reinterpret_cast<const uintptr_t *>(component + 0x80) : 0;
-                if (state) {
+                // -1 when no outfit is set (read 2026-11-22): only a user-space address is followed.
+                if (state > 0x10000 && state < 0x7FFFFFFFFFFFull) {
                     outfit[0] = *reinterpret_cast<const uint64_t *>(state + 0x30);
                     outfit[1] = *reinterpret_cast<const uint64_t *>(state + 0x38);
                 }
