@@ -20,6 +20,7 @@
 #include <vector>
 #include <map>
 #include <mutex>
+#include <set>
 #include <utility>
 #include <algorithm>
 #include <cmath>
@@ -307,8 +308,24 @@ namespace AvatarMP::Game {
         SpawnAgentForRecord_t SpawnAgentForRecord_original = nullptr;
         std::atomic<uint32_t> gRefusedAgents {0};
 
+        // A refused record's group, despawned on the next tick (DespawnRecordGroups): left alone, the
+        // record state machine asked again every tick (~300 calls a second in a Resistance base).
+        // By group id, which the manager looks up: safe once the record is gone. Not from inside the
+        // hook: the state machine is walking its records then.
+        std::mutex gRefusedGroupsMutex;
+        std::set<std::pair<uint64_t, uint64_t>> gRefusedGroups;
+
+        void QueueRecordDespawn(uintptr_t record) {
+            uint64_t group[2] {};
+            if (ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&group[0])) && ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&group[1])) && (group[0] || group[1])) {
+                std::lock_guard lock(gRefusedGroupsMutex);
+                gRefusedGroups.emplace(group[0], group[1]);
+            }
+        }
+
         uintptr_t __fastcall SpawnAgentForRecordHook(uintptr_t manager, uintptr_t record, const int *mode) {
             if (!gOurSpawns && !Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed)) {
+                QueueRecordDespawn(record);
                 const uint32_t n = gRefusedAgents.fetch_add(1);
                 if (n < 20 || n % 200 == 0) {
                     uintptr_t config = 0;
@@ -1315,8 +1332,38 @@ namespace AvatarMP::Game {
         }
 
         // On the server thread, after the game's own tick.
+        // The refused records' groups despawned (SpawnAgentForRecordHook), and how many refusals the
+        // last 5 s saw (it should fall to the records that stream in).
+        void DespawnRecordGroups() {
+            std::set<std::pair<uint64_t, uint64_t>> groups;
+            {
+                std::lock_guard lock(gRefusedGroupsMutex);
+                groups.swap(gRefusedGroups);
+            }
+            for (const auto &[a, b] : groups) {
+                const uint64_t group[2] {a, b};
+                DespawnNpcGroup(group);
+            }
+            static ULONGLONG reportedAt = 0;
+            static uint32_t refusedThen = 0;
+            const ULONGLONG now         = GetTickCount64();
+            if (!reportedAt) {
+                reportedAt  = now;
+                refusedThen = gRefusedAgents.load();
+            }
+            if (now - reportedAt >= 5000) {
+                const uint32_t refused = gRefusedAgents.load();
+                if (refused != refusedThen) {
+                    Core::Trace("world: %u record agents refused in the last %llu ms (%u in all)", refused - refusedThen, now - reportedAt, refused);
+                }
+                reportedAt  = now;
+                refusedThen = refused;
+            }
+        }
+
         void OnServerTick(uintptr_t worldOwner) {
             ApplyWorldRules();
+            DespawnRecordGroups();
             ProcessTestRequests();
             UpdatePuppets();
             static ULONGLONG lastReport = 0;
