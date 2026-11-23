@@ -246,7 +246,8 @@ namespace AvatarMP::Game {
         }
 
         struct Sample {
-            double at = 0; // PreciseMs
+            double at      = 0; // when the sender's game took it, estimated (PreciseMs): see ApplyRemoteMovement
+            double arrival = 0; // PreciseMs at its arrival
             uint8_t packed[kMaxPacked] {};
         };
         constexpr size_t kHistory          = 16;
@@ -364,7 +365,7 @@ namespace AvatarMP::Game {
             Remote &remote     = it->second;
             const auto &history = remote.history[IndexOf(info.kind)];
             const double preciseNow = PreciseMs();
-            if (history.empty() || preciseNow - history.back().at > kFreshMs) {
+            if (history.empty() || preciseNow - history.back().arrival > kFreshMs) {
                 return false;
             }
             const double renderAt = preciseNow - kRenderDelayMs;
@@ -433,7 +434,14 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
-                *clock = gServerClockMs.load(std::memory_order_relaxed);
+                // The container's clock, as the server stamps what it sends (replication.md 6.1:
+                // (*(C+0x50))(*(C+0x58), *(C+0x10)), 0x140FA5080 here; measured live: +500 per
+                // 500 ms, while C+0x320, used before, is the last receipt and stood still).
+                const uintptr_t container = *reinterpret_cast<const uintptr_t *>(agent + 0x7A8);
+                using Clock_t             = int64_t(__fastcall *)(uintptr_t, uintptr_t);
+                const auto clockFn        = container ? *reinterpret_cast<const Clock_t *>(container + 0x50) : nullptr;
+                *clock = clockFn ? clockFn(*reinterpret_cast<const uintptr_t *>(container + 0x58), *reinterpret_cast<const uintptr_t *>(container + 0x10))
+                                 : gServerClockMs.load(std::memory_order_relaxed);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -936,18 +944,41 @@ namespace AvatarMP::Game {
         auto &latest  = remote.latest[IndexOf(kind)];
         std::memcpy(latest.packed, data.data() + 2, info->packed);
         latest.at       = now;
-        auto &history    = remote.history[IndexOf(kind)];
-        const double at  = PreciseMs();
-        if (!history.empty() && at - history.back().at > kFreshMs) {
+        auto &history        = remote.history[IndexOf(kind)];
+        const double arrival = PreciseMs();
+        if (!history.empty() && arrival - history.back().arrival > kFreshMs) {
             history.clear(); // a new stretch of this kind: nothing to interpolate from before it
         }
-        if (history.empty() || history.back().at < at) {
+        double at = arrival;
+        // Riding: when the sender's game took the block, from the distance since the last one over
+        // its own speed (+0x1B8, m/s): arrivals are quantized by the server's tick (10 ms steps on
+        // 50-70 ms gaps), and timed by them a steady 12.7 m/s gallop read 10.8-15.3 m/s, which the
+        // block carried on to observers (measured with the live console). Pulled 10% towards the
+        // arrival so it does not drift; arrival times when slow (the distance says little).
+        if (!history.empty() && kind == MovementKind::Riding) {
+            const Sample &last = history.back();
+            const size_t speedAt = PackedAt(kRiding, 0x1B8);
+            float s0 = 0, s1 = 0, p0[3], p1[3];
+            std::memcpy(&s0, last.packed + speedAt, 4);
+            std::memcpy(&s1, data.data() + 2 + speedAt, 4);
+            std::memcpy(p0, last.packed + info->riderAt, sizeof(p0));
+            std::memcpy(p1, data.data() + 2 + info->riderAt, sizeof(p1));
+            const float speed = 0.5f * (std::fabs(s0) + std::fabs(s1));
+            if (speed > 2.0f) {
+                const double taken = std::clamp(static_cast<double>(Distance(p0, p1) / speed) * 1000.0, 15.0, 250.0);
+                const double estimate = last.at + taken;
+                at = estimate + 0.1 * (arrival - estimate);
+            }
+            at = std::max(at, last.at + 1.0);
+        }
+        if (history.empty() || history.back().arrival < arrival) {
             history.emplace_back();
             if (history.size() > kHistory) {
                 history.pop_front();
             }
         }
-        history.back().at = at;
+        history.back().at      = at;
+        history.back().arrival = arrival;
         std::memcpy(history.back().packed, data.data() + 2, info->packed);
         ++latest.seq;
         remote.lastKind = kind;
