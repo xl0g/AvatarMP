@@ -1461,6 +1461,61 @@ namespace AvatarMP::Game {
         std::vector<NativeCharacter> gLastCharacters;
     } // namespace
 
+    uintptr_t NearestAnimated(const std::string &config, const float *around) {
+        std::vector<uintptr_t> agents;
+        {
+            const ULONGLONG now = GetTickCount64();
+            std::lock_guard lock(gAnimatedMutex);
+            for (const auto &[agent, at] : gAnimated) {
+                if (now - at < 2000) {
+                    agents.push_back(agent);
+                }
+            }
+        }
+        uintptr_t best = 0;
+        float bestD    = 1e30f;
+        for (const uintptr_t agent : agents) {
+            char name[128] {};
+            float at[3] {};
+            if (!ReadAgentConfigName(agent, name, sizeof(name)) || config != name || !ReadFloats(agent + 0x94, at, 3)) {
+                continue;
+            }
+            const float dx = at[0] - around[0], dz = at[2] - around[2];
+            if (dx * dx + dz * dz < bestD) {
+                bestD = dx * dx + dz * dz;
+                best  = agent;
+            }
+        }
+        return best;
+    }
+
+    // The client graph put in a named state, as RClient_AgentPlayAnimStateNode (0x143758B40) does:
+    // RequestAnimState(*(*(agent+0x1A8)+0x508), name) (0x143D85E20) under its lock 0x149AFAD28
+    // (docs/re/actions.md 2.2).
+    namespace {
+        bool CallRequestAnimState(uintptr_t agent, const char *name) {
+            __try {
+                const uintptr_t character = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
+                const uintptr_t vars      = character ? *reinterpret_cast<const uintptr_t *>(character + 0x508) : 0;
+                if (!vars) {
+                    return false;
+                }
+                auto *lock = reinterpret_cast<CRITICAL_SECTION *>(gBase + 0x9AFAD28);
+                EnterCriticalSection(lock);
+                reinterpret_cast<void(__fastcall *)(uintptr_t, const char *)>(gBase + 0x3D85E20)(vars, name);
+                LeaveCriticalSection(lock);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
+    bool RequestClientAnimState(uintptr_t agent, const std::string &name) {
+        return agent && CallRequestAnimState(agent, name.c_str());
+    }
+
     void NoteAnimatedAgent(uintptr_t agent) {
         NoteAnimated(agent);
     }

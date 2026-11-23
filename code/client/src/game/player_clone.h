@@ -73,6 +73,10 @@ namespace AvatarMP::Game {
     std::string AnimatedCensus(const float *around, float radius);
     // An agent some update ran for (the census's other sources: ClientNPCController::Update).
     void NoteAnimatedAgent(uintptr_t agent);
+    // Main thread: the nearest client agent of an NPC config animated lately, or 0.
+    uintptr_t NearestAnimated(const std::string &config, const float *around);
+    // Main thread: a client agent's animation graph asked into a named state (docs/re/actions.md 2.2).
+    bool RequestClientAnimState(uintptr_t agent, const std::string &name);
     // Any thread: the characters of the last ProcessNativePlayers (core/live_console.h).
     std::vector<NativeCharacter> LastNativeCharacters();
 

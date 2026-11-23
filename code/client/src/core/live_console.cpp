@@ -470,6 +470,7 @@ namespace AvatarMP::Core::LiveConsole {
   cfg <agent>                 its NPC config name
   chars                       remote characters: cN server agent, rN replica, pN player id
   census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
+  pick <config> | canim <state>  the nearest client agent of a config; its graph asked into a state
   s anim [state]              the test NPC plays an animation state in a loop (none: stop)
   s npc <config>              an NPC 4 m in front of us: npca (agent), npcr (spawn record)
   s prop <name> | s unprop     a prop 3 m in front of us (the game's prop system), the last one away
@@ -779,6 +780,30 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     c.vars["npcr"] = record;
                 }
                 Out("  npca = 0x%llx (agent), npcr = 0x%llx (record)", static_cast<unsigned long long>(agent), static_cast<unsigned long long>(record));
+            }
+            else if (cmd == "pick") {
+                // pick <config>: the nearest client agent of that config animated lately: let ca.
+                float at[3] {};
+                const uintptr_t local = LocalAgent();
+                if (words.size() < 2 || !local || !ReadRaw(local + 0x94, at, sizeof(at))) {
+                    error = "pick <config>";
+                    return fail();
+                }
+                const uintptr_t agent = Game::NearestAnimated(words[1], at);
+                {
+                    std::lock_guard lock(c.varsMutex);
+                    c.vars["ca"] = agent;
+                }
+                Out("  ca = 0x%llx", static_cast<unsigned long long>(agent));
+            }
+            else if (cmd == "canim") {
+                // canim <state>: the picked client agent's graph asked into a named state.
+                uint64_t agent = 0;
+                {
+                    std::lock_guard lock(c.varsMutex);
+                    agent = c.vars.count("ca") ? c.vars["ca"] : 0;
+                }
+                Out("  %s: %s", words.size() > 1 ? words[1].c_str() : "?", words.size() > 1 && Game::RequestClientAnimState(agent, words[1]) ? "requested" : "FAILED");
             }
             else if (cmd == "anim") {
                 // s anim [state]: the test NPC (npcr) plays an animation state in a loop; no state: stops.
