@@ -1,0 +1,55 @@
+# World sync
+
+Status: plan, 2026-11-23.
+
+## Inventory
+
+### What is shared
+
+- Players: their characters, looks, weapons and mounts. Each player's character is an agent we spawn on every other client's in-process game server. It is driven by its owner's own state blocks (`game/guest_movement.h`).
+- Time of day and weather, through the server's GameRules.
+- On or off for the ambient villagers (rule `ambient_npcs`, `amb+0x1D6`).
+
+### What is not
+
+Every client's own in-process game server spawns its world by itself. The live census (console `census`, the agents the animation update ran for) gave this around a Na'vi village, 2026-11-23: 44 agents animated, 22 of them within 300 m.
+
+| Kind | Configs seen |
+|---|---|
+| Villagers | `navi_rainforest_gatherer_*`, `hunter_*`, `healer_*`, `musician_*`, `spinner_*` |
+| Wildlife | `wildlife_hexapede_young`, `wildlife_crawler_scavenger_young` |
+| NPC riders in the air | `wildlife_banshee_friendly_with_rider_*` |
+
+Two players at the same spot see different agents, at different places, doing different things. The same goes for:
+
+- RDA enemies and outposts;
+- harvested plants and opened crates (entity states);
+- animals killed.
+
+## Levers already known (docs/re)
+
+| Lever | Where | State |
+|---|---|---|
+| Global AI spawning gate (`-noaispawning`) | byte `0x148DCE1D9` (1 = on), read each server world update | read live; switching it not tried yet |
+| AI gate (`-noai`) | byte `0x148DCE1D8` | read live |
+| Ambient villagers | `*(*(world+0x178)+0xA0)+0x1D6` | used by the `ambient_npcs` rule |
+| Spawn an NPC of a config at a place | `SpawnNpcAt` (`game/server_world.h`) | used for players' characters and mounts |
+| Drive an agent from owner-sent blocks | `DriveOnFoot` / `DriveMounted` (`game/guest_movement.h`) | used for players |
+| Entity identity and states | u32 UID per world; `EntityStates::SetBit(esm, out, uid, bit, on)` `0x14295B880` (replicated, persisted) | static only (`world.md` §4) |
+| Spawn manager records | `smgr+0xA8`: a map of ~7,500 GUID → record | live: the records are spawn sources (encounters), not agents |
+
+## Model: the server decides, one client simulates (FiveM's entity ownership)
+
+1. **The server owns the list of world entities**: id, NPC config, position, state (alive, dead, harvested) and owner. Clients no longer spawn the world themselves. Their game's AI spawning and ambient spawning are off, and whatever they had spawned is removed.
+2. **Every client spawns the same entities** on its game server, with the config and position the server gives. This is the path players' characters already use.
+3. **One client simulates each entity**: the owner, by default the nearest player. Its game runs the AI, and it sends the entity's state blocks: on foot, riding or flying, health, as players' are. The others drive their copy from those blocks, like a remote player. Ownership moves when the owner leaves, as in FiveM.
+4. **World objects** (plants, crates) are entity states. The server keeps the bits that differ from the defaults and replays them on every client with `SetBit`.
+5. **Events** (outposts, combats, quests) come later, on top of 1–4.
+
+## Steps, each measured with the census before and after
+
+1. Switch the AI spawning gate off live and watch the census: does spawning stop? Do existing agents stay or go? Then find how to remove the ones that exist (despawn by record or group).
+2. Server-side world entity list, with server-chosen spawns: every client sees the same NPCs at the same places, standing still.
+3. Ownership and state streaming: NPCs move the same way on every client.
+4. Entity-state bits: logged while harvesting or opening, then replayed.
+5. Persistence of the server's world, then the world editor on top of it.
