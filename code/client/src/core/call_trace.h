@@ -14,4 +14,8 @@ namespace AvatarMP::Core::CallTrace {
 
     // Main thread, every frame: reads the command file once a second.
     void Poll();
+
+    // Main thread: a function the trace hooked, unhooked for good so that the game module can hook
+    // it (MinHook hooks a function once): its traced calls stop. False when the trace never had it.
+    bool Release(uintptr_t target);
 } // namespace AvatarMP::Core::CallTrace

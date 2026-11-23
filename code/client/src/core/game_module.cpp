@@ -3,6 +3,7 @@
 #include "game_module.h"
 
 #include "application.h"
+#include "call_trace.h"
 #include "checks.h"
 #include "profile.h"
 #include "trace.h"
@@ -53,7 +54,11 @@ namespace AvatarMP::Core::GameModule {
             ProfileAdd(static_cast<ProfileSlot>(slot), ticks);
         }
         int CreateHook(void *target, void *detour, void **original) {
-            const MH_STATUS status = MH_CreateHook(target, detour, original);
+            MH_STATUS status = MH_CreateHook(target, detour, original);
+            // Hooked by a call trace earlier in the session: the trace gives it up.
+            if (status == MH_ERROR_ALREADY_CREATED && CallTrace::Release(reinterpret_cast<uintptr_t>(target))) {
+                status = MH_CreateHook(target, detour, original);
+            }
             if (status == MH_OK) {
                 std::lock_guard lock(gHooksMutex);
                 gHooks.push_back(target);

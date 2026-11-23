@@ -249,6 +249,24 @@ namespace AvatarMP::Core::CallTrace {
         }
     } // namespace
 
+    bool Release(uintptr_t target) {
+        const size_t count = gFunctionCount.load();
+        for (size_t i = 0; i < count; ++i) {
+            Function *function = gFunctions[i];
+            if (function->target != target) {
+                continue;
+            }
+            // Its stub stays allocated (a thread may still be in it); the target is free again.
+            MH_DisableHook(reinterpret_cast<void *>(target));
+            const MH_STATUS status = MH_RemoveHook(reinterpret_cast<void *>(target));
+            function->enabled      = false;
+            function->target       = 0;
+            Trace("calltrace: %s at %p given up for the game module (MinHook %d)", function->name.c_str(), reinterpret_cast<void *>(target), static_cast<int>(status));
+            return status == MH_OK;
+        }
+        return false;
+    }
+
     void Poll() {
         const ULONGLONG now = GetTickCount64();
         if (now - gPolledAt < 1000) {

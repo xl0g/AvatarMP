@@ -64,7 +64,7 @@ v1 (2026-11-23): pick an NPC config (search over the game's 1,809), put it 3 m i
 Still to come:
 - NPCs playing an animation or activity in a loop (reverse: how the game starts an activity by name);
 - props, from the static analysis of the prop system (`world_control.md` §2);
-- removing what the level itself places. The coffee drinkers of a Resistance base, for instance, are level decor: they are there in solo too, are no agents, and stream with the level.
+- removing what the level itself places, one by one. The coffee drinkers of a Resistance base are ghost CAPs: animation scenes the server activates, drawn without an agent (`docs/re/level_entities.md`). In `"server"` population they are refused at `CAPInst::ActivateGhost`, so the world is bare. `DeactivateGhost` takes them away live: 44 in a base, checked in game. The editor still has to pick one, keep a removal list on the server, and refuse those at activation.
 
 Later, per category (wildlife, villagers, enemies, base staff): off, native-and-shared (the game picks around a player, the server spreads it), or server-defined zones and spawn points (then the world editor).
 

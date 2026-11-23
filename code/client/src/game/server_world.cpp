@@ -350,6 +350,26 @@ namespace AvatarMP::Game {
             return SpawnAgentForRecord_original(manager, record, mode);
         }
 
+        // The level's decor people (a base's coffee drinkers) are ghost CAPs: animation scenes the
+        // server activates by itself, drawn by the client without an agent (docs/re/level_entities.md
+        // §1). Every activation goes through CAPInst::ActivateGhost (0x141437870; 44 when a
+        // Resistance base loads, and DeactivateGhost took them away, checked live): refused while the
+        // game's own population is off.
+        using ActivateGhost_t                = uintptr_t(__fastcall *)(uintptr_t);
+        ActivateGhost_t ActivateGhost_original = nullptr;
+        std::atomic<uint32_t> gRefusedGhosts {0};
+
+        uintptr_t __fastcall ActivateGhostHook(uintptr_t instance) {
+            if (!WorldSpawningOn()) {
+                const uint32_t n = gRefusedGhosts.fetch_add(1);
+                if (n < 5 || n % 100 == 0) {
+                    Core::Trace("world: the level's ghost CAP %p refused (world_spawning off, %u so far)", reinterpret_cast<void *>(instance), n + 1);
+                }
+                return 0;
+            }
+            return ActivateGhost_original(instance);
+        }
+
         using SpawnPlayerMount_t                   = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, float, const float *, int, int, int *, void *);
         SpawnPlayerMount_t SpawnPlayerMount_original = nullptr;
         uintptr_t __fastcall SpawnPlayerMountHook(uintptr_t mc, uintptr_t config, float heading, const float *position, int a5, int a6, int *a7, void *a8) {
@@ -1473,6 +1493,11 @@ namespace AvatarMP::Game {
                                   && MH_CreateHook(reinterpret_cast<void *>(agentForRecord), reinterpret_cast<LPVOID>(&SpawnAgentForRecordHook), reinterpret_cast<void **>(&SpawnAgentForRecord_original)) == MH_OK
                                   && MH_EnableHook(reinterpret_cast<void *>(agentForRecord)) == MH_OK;
             Core::Trace("world: SpawnAgentForRecord %s", agentsOk ? "hooked (records' agents follow world_spawning)" : "NOT hooked");
+            const uintptr_t activateGhost = gBase + 0x1437870;
+            const bool ghostsOk           = std::memcmp(reinterpret_cast<const void *>(activateGhost), "\x40\x55\x53\x56\x41\x55\x41\x56", 8) == 0
+                                  && MH_CreateHook(reinterpret_cast<void *>(activateGhost), reinterpret_cast<LPVOID>(&ActivateGhostHook), reinterpret_cast<void **>(&ActivateGhost_original)) == MH_OK
+                                  && MH_EnableHook(reinterpret_cast<void *>(activateGhost)) == MH_OK;
+            Core::Trace("world: ActivateGhost %s", ghostsOk ? "hooked (the level's decor people follow world_spawning)" : "NOT hooked");
         }
 
         // Patterns are checked against where docs/re/locomotion.md found each function in this build:
