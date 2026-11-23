@@ -90,6 +90,12 @@ namespace AvatarMP::Game {
     // The NPC config the game makes a mount of that type from (0 ikran, 1 direhorse: cfg+0x7A8), found
     // in the config database once it is read; empty before.
     std::string MountConfigOf(int type);
+    // Props (docs/re/world_control.md 2): the game's spawnable ones by name, sorted; one spawned on
+    // the game's server where the player is (server thread; its uid out, a line for the trace back),
+    // and despawned by its uid.
+    std::vector<std::string> PropNames();
+    std::string SpawnProp(const std::string &name, const float position[3], float heading, uint64_t uid[2]);
+    bool DespawnProp(const uint64_t uid[2]);
     // Every NPC config name in the game's database, sorted (empty until it is read, in the world).
     std::vector<std::string> NpcConfigNames();
 } // namespace AvatarMP::Game

@@ -10,6 +10,7 @@ namespace AvatarMP::Game::Keep {
     enum class Slot : uint32_t {
         SpawnManager,      // server_world.cpp: the last spawn manager built
         SpawnManagerWorld, // and its world
+        PropOwner,         // server_world.cpp: the owner our props are spawned under (process heap)
         Count
     };
     uint64_t Get(Slot slot);

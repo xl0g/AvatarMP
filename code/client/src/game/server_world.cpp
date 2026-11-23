@@ -1572,6 +1572,197 @@ namespace AvatarMP::Game {
         CallDespawn(manager, group);
     }
 
+    // --- Props (docs/re/world_control.md 2): PropSys::SpawnDynamic / Despawn on the server world's
+    // prop system, under an owner of ours. ---
+    namespace {
+        constexpr uintptr_t kRealmProps       = 0x58;     // R+0x58: the prop spawn info database
+        constexpr uintptr_t kWorldPropSystem  = 0x4A0;
+        constexpr uintptr_t kPropSpawnRva     = 0x15550E0;
+        constexpr uintptr_t kPropDespawnRva   = 0x14C43C0;
+        constexpr uintptr_t kInvalidEntityRva = 0x8DFB388; // u32: a new entity id is made
+        constexpr uintptr_t kIdentityRowsRva  = 0x57C4230; // 3 rows of 16 B (+0x00, +0x10, +0x30)
+
+        // The owner a prop must belong to (it keys the owner's prop list by +0x18, reads the world at
+        // +0x28), zeroed: on the process heap, kept across module reloads (game/keep_store.h).
+        uintptr_t PropOwner(uintptr_t world) {
+            uintptr_t owner = static_cast<uintptr_t>(Keep::Get(Keep::Slot::PropOwner));
+            if (!owner) {
+                owner = reinterpret_cast<uintptr_t>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 0x40));
+                if (!owner) {
+                    return 0;
+                }
+                *reinterpret_cast<uint64_t *>(owner + 0x18) = 0x415641544152504DULL; // our tag
+                *reinterpret_cast<uint64_t *>(owner + 0x20) = 0x50524F5053ULL;       // "PROPS"
+                Keep::Set(Keep::Slot::PropOwner, owner);
+            }
+            *reinterpret_cast<uintptr_t *>(owner + 0x28) = world;
+            return owner;
+        }
+
+        // A spawn info by its name (the asset path, or its end), or 0.
+        uintptr_t FindPropInfo(const std::string &name) {
+            uintptr_t realm = 0, db = 0, arr = 0;
+            uint32_t count  = 0;
+            if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
+                return 0;
+            }
+            uintptr_t partial = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                uintptr_t info = 0;
+                char text[260] {};
+                if (!ReadPointer(arr + i * 8ull, &info) || !info || !ReadEngineString(info + 0x28, text, sizeof(text))) {
+                    continue;
+                }
+                const std::string path = text;
+                const size_t slash     = path.find_last_of('/');
+                std::string stem       = slash == std::string::npos ? path : path.substr(slash + 1);
+                if (const size_t dot = stem.rfind('.'); dot != std::string::npos) {
+                    stem.erase(dot);
+                }
+                if (path == name || stem == name) {
+                    return info;
+                }
+                if (!partial && path.find(name) != std::string::npos) {
+                    partial = info;
+                }
+            }
+            return partial;
+        }
+
+        uintptr_t CallPropSpawn(uintptr_t system, const uint8_t *request) {
+            __try {
+                return reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t, const uint8_t *)>(gBase + kPropSpawnRva)(system, request);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        // The world's layer handle a prop is made in (request +0x88): what the spawn script node does,
+        // (*(world+0x208))->vfunc+0x18(layers, &out, options, &0) (0x140E90A96; implementation
+        // 0x1414B1460), options being a list {0x20-byte entries, count} the script entity carries
+        // (+0x830): here an empty one. Without the handle the prop has no world, and its registration
+        // reads world+0x178 from null.
+        uintptr_t CallLayerHandle(uintptr_t world) {
+            __try {
+                const uintptr_t layers = *reinterpret_cast<const uintptr_t *>(world + 0x208);
+                if (!layers) {
+                    return 0;
+                }
+                uintptr_t out           = 0;
+                int zero                = 0;
+                const uint64_t none[2]  = {0, 0};
+                using Get_t             = void(__fastcall *)(uintptr_t, uintptr_t *, const uint64_t *, int *);
+                reinterpret_cast<Get_t>((*reinterpret_cast<void ***>(layers))[0x18 / 8])(layers, &out, none, &zero);
+                return out;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        void CallRelease(uintptr_t refcounted) {
+            __try {
+                reinterpret_cast<void(__fastcall *)(uintptr_t)>(gBase + 0x3261190)(refcounted);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
+        bool CallPropDespawn(uintptr_t system, const uint8_t *request) {
+            __try {
+                reinterpret_cast<void(__fastcall *)(uintptr_t, const uint8_t *)>(gBase + kPropDespawnRva)(system, request);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
+    std::vector<std::string> PropNames() {
+        std::vector<std::string> names;
+        uintptr_t realm = 0, db = 0, arr = 0;
+        uint32_t count  = 0;
+        if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
+            return names;
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            uintptr_t info = 0;
+            char text[260] {};
+            if (ReadPointer(arr + i * 8ull, &info) && info && ReadEngineString(info + 0x28, text, sizeof(text))) {
+                std::string stem = text;
+                if (const size_t slash = stem.find_last_of('/'); slash != std::string::npos) {
+                    stem.erase(0, slash + 1);
+                }
+                if (const size_t dot = stem.rfind('.'); dot != std::string::npos) {
+                    stem.erase(dot);
+                }
+                names.push_back(stem);
+            }
+        }
+        std::sort(names.begin(), names.end());
+        names.erase(std::unique(names.begin(), names.end()), names.end());
+        return names;
+    }
+
+    std::string SpawnProp(const std::string &name, const float position[3], float heading, uint64_t uid[2]) {
+        uid[0] = uid[1]      = 0;
+        const uintptr_t world = PlayingWorld();
+        uintptr_t system      = 0;
+        if (!world || !ReadPointer(world + kWorldPropSystem, &system) || !system) {
+            return "no server world or prop system";
+        }
+        const uintptr_t info = FindPropInfo(name);
+        if (!info) {
+            return "no prop named " + name;
+        }
+        const uintptr_t owner = PropOwner(world);
+        if (!owner) {
+            return "no owner";
+        }
+        alignas(16) uint8_t request[0x90] {};
+        std::memcpy(request + 0x10, reinterpret_cast<const void *>(gBase + kInvalidEntityRva), 4);
+        // Rotation rows about the vertical axis by heading (the identity's layout: rows at +0x20,
+        // +0x30, +0x40).
+        const float c = std::cos(heading), s = std::sin(heading);
+        const float rows[3][4] {{c, 0.0f, -s, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {s, 0.0f, c, 0.0f}};
+        std::memcpy(request + 0x20, rows, sizeof(rows));
+        const float at[4] {position[0], position[1], position[2], 1.0f};
+        std::memcpy(request + 0x50, at, sizeof(at));
+        std::memcpy(request + 0x70, &info, 8);
+        std::memcpy(request + 0x78, &owner, 8);
+        request[0x80]         = 1;
+        const uintptr_t layer = CallLayerHandle(world);
+        std::memcpy(request + 0x88, &layer, 8);
+        const uintptr_t prop  = CallPropSpawn(system, request);
+        if (layer) {
+            CallRelease(layer);
+        }
+        uintptr_t handle      = 0;
+        if (!prop || !ReadPointer(prop + 0x28, &handle) || !handle) {
+            return std::string(prop ? "spawned, no handle" : "the game refused it (or crashed, caught)") + (layer ? "" : "; no layer handle");
+        }
+        ReadPointer(handle + 0x18, reinterpret_cast<uintptr_t *>(&uid[0]));
+        ReadPointer(handle + 0x20, reinterpret_cast<uintptr_t *>(&uid[1]));
+        char out[160];
+        std::snprintf(out, sizeof(out), "prop %p, uid %016llX%016llX", reinterpret_cast<void *>(prop), static_cast<unsigned long long>(uid[0]), static_cast<unsigned long long>(uid[1]));
+        return out;
+    }
+
+    bool DespawnProp(const uint64_t uid[2]) {
+        const uintptr_t world = PlayingWorld();
+        uintptr_t system      = 0;
+        if (!world || !ReadPointer(world + kWorldPropSystem, &system) || !system) {
+            return false;
+        }
+        alignas(16) uint8_t request[0x20] {};
+        std::memcpy(request, uid, 16);
+        const uintptr_t owner = PropOwner(world);
+        std::memcpy(request + 0x10, &owner, 8);
+        return CallPropDespawn(system, request);
+    }
+
     std::vector<std::string> NpcConfigNames() {
         std::lock_guard lock(gMountConfigMutex);
         std::vector<std::string> names = gConfigNames;

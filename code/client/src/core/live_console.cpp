@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -469,6 +470,7 @@ namespace AvatarMP::Core::LiveConsole {
   cfg <agent>                 its NPC config name
   chars                       remote characters: cN server agent, rN replica, pN player id
   census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
+  s prop <name> | s unprop     a prop 3 m in front of us (the game's prop system), the last one away
   summon [0|1] | dismount     our own character on a mount of ours (ikran 0, direhorse 1), or off it
   keep [<n> <expr>]           values kept across game module reloads (game/keep_store.h)
   trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
@@ -756,6 +758,23 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 for (std::string l; std::getline(lines, l);) {
                     Out("  %s", l.c_str());
                 }
+            }
+            else if (cmd == "prop" || cmd == "unprop") {
+                // s prop <name>: a prop 3 m in front of us (game/server_world.h SpawnProp); s unprop: the last one away.
+                static uint64_t last[2] {};
+                if (cmd == "unprop") {
+                    Out("  despawn %016llX%016llX: %s", static_cast<unsigned long long>(last[0]), static_cast<unsigned long long>(last[1]), Game::DespawnProp(last) ? "called" : "FAILED");
+                    return;
+                }
+                float at[3] {}, heading = 0.0f;
+                const uintptr_t me = ServerAgentOfLocal();
+                if (words.size() < 2 || !me || !ReadRaw(me + 0x94, at, sizeof(at)) || !ReadRaw(me + 0xA0, &heading, 4)) {
+                    error = "s prop <name> (in the world)";
+                    return fail();
+                }
+                at[0] += 3.0f * std::sin(heading);
+                at[2] += 3.0f * std::cos(heading);
+                Out("  %s", Game::SpawnProp(words[1], at, heading, last).c_str());
             }
             else if (cmd == "summon" || cmd == "dismount") {
                 // summon <0 ikran|1 direhorse>: our own character mounted on a mount of ours (the F-key
