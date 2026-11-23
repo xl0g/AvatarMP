@@ -120,6 +120,8 @@ namespace AvatarMP::Game {
         using Recv_t          = void(__fastcall *)(uintptr_t, const void *, const void *);
         using ContextType_t   = uint8_t(__fastcall *)(uintptr_t); // returns in al; the rest of eax is garbage
         GetBlock_t gGetBlock   = nullptr;
+        // Fields whose node is not the block's own: left unmarked (traced, the first few).
+        std::atomic<uint32_t> gForeignNodes {0};
         MarkDirty_t gMarkDirty = nullptr;
         bool gResolved         = false;
 
@@ -401,8 +403,13 @@ namespace AvatarMP::Game {
                     }
                     std::memcpy(target, source, field.size);
                     *reinterpret_cast<uint8_t *>(block + field.offset - 8) = 1;
-                    if (const uintptr_t node = *reinterpret_cast<const uintptr_t *>(block + field.offset - 0x10); IsOwnNode(node)) {
+                    // Only the block's own node (block+8, see WriteSlots): never a pointer of another kind.
+                    if (const uintptr_t node = *reinterpret_cast<const uintptr_t *>(block + field.offset - 0x10); node == block + 8 && IsOwnNode(node)) {
                         gMarkDirty(node);
+                    }
+                    else if (gForeignNodes.fetch_add(1) < 5) {
+                        Core::Trace("move: movement block %p field +%x: node %p is not the block's own, not marked", reinterpret_cast<void *>(block), static_cast<unsigned>(field.offset),
+                            reinterpret_cast<void *>(*reinterpret_cast<const uintptr_t *>(block + field.offset - 0x10)));
                     }
                 }
                 if (info.kind == MovementKind::OnFoot) {
@@ -575,31 +582,53 @@ namespace AvatarMP::Game {
             }
         }
 
-        // Into the character's block: every qword but the block's own addresses (its node pointers),
-        // then the dirty byte after each node set and the node marked, as the game's writers do.
-        bool WriteSlots(uintptr_t block, const uint32_t *offsets, const uint32_t *sizes, int n, const uint8_t *in, size_t length) {
+        // Into the character's block, field by field, as the game's writers do: the value, then the
+        // dirty byte after the field's node, then the node marked. A field's node is the block's own
+        // (block+8: every field of the riding block, measured live); any other pointer in a field is
+        // a value of ours (an entity, a string), kept and never marked: marking one wrote into it
+        // and walked garbage (heap corruption, then a freeze or a crash). A field without the
+        // block's node (unknown layout) is left alone and counted in *foreign.
+        bool WriteSlots(uintptr_t block, const uint32_t *offsets, const uint32_t *sizes, int n, const uint8_t *in, size_t length, int *foreign) {
             __try {
-                size_t at = 0;
+                const uintptr_t own = block + 8;
+                bool changed        = false;
+                size_t at           = 0;
                 for (int f = 0; f < n; ++f) {
                     if (at + sizes[f] > length) {
                         return false;
                     }
                     const uintptr_t slot = block + 0x18 + offsets[f];
-                    for (uint32_t q = 0; q + 8 <= sizes[f]; q += 8) {
-                        const uint64_t mine = *reinterpret_cast<const uint64_t *>(slot + q);
-                        if (LooksLikeAddress(mine)) {
-                            if (IsOwnNode(mine)) {
-                                *reinterpret_cast<uint8_t *>(slot + q + 8) = 1; // the dirty byte after the node
-                                gMarkDirty(mine);
-                            }
-                            continue;
+                    int nodeAt           = -1;
+                    for (uint32_t q = 0; q + 8 <= sizes[f] && nodeAt < 0; q += 8) {
+                        if (*reinterpret_cast<const uint64_t *>(slot + q) == own) {
+                            nodeAt = static_cast<int>(q);
                         }
-                        if (q == 8 && LooksLikeAddress(*reinterpret_cast<const uint64_t *>(slot))) {
-                            continue; // the dirty byte's qword: set above
+                    }
+                    if (nodeAt < 0) {
+                        ++*foreign;
+                        at += sizes[f];
+                        continue;
+                    }
+                    bool fieldChanged = false;
+                    for (uint32_t q = 0; q + 8 <= sizes[f]; q += 8) {
+                        if (static_cast<int>(q) == nodeAt || static_cast<int>(q) == nodeAt + 8) {
+                            continue; // the node and its dirty byte
+                        }
+                        const uint64_t mine = *reinterpret_cast<const uint64_t *>(slot + q);
+                        if (LooksLikeAddress(mine) || std::memcmp(&mine, in + at + q, 8) == 0) {
+                            continue; // a pointer of ours (the sender's were zeroed), or unchanged
                         }
                         std::memcpy(reinterpret_cast<void *>(slot + q), in + at + q, 8);
+                        fieldChanged = true;
+                    }
+                    if (fieldChanged) {
+                        *reinterpret_cast<uint8_t *>(slot + nodeAt + 8) = 1;
+                        changed                                         = true;
                     }
                     at += sizes[f];
+                }
+                if (changed && IsOwnNode(own)) {
+                    gMarkDirty(own);
                 }
                 return true;
             }
@@ -701,8 +730,12 @@ namespace AvatarMP::Game {
                 uint32_t offsets[64], sizes[64];
                 const int n           = SlotsOf(extra.descRva, offsets, sizes, 64);
                 const uintptr_t block = n ? BlockOf(agent, extra.descRva) : 0;
-                if (block && WriteSlots(block, offsets, sizes, n, reinterpret_cast<const uint8_t *>(data.data() + at), length)) {
+                int foreign = 0;
+                if (block && WriteSlots(block, offsets, sizes, n, reinterpret_cast<const uint8_t *>(data.data() + at), length, &foreign)) {
                     wrote = true;
+                }
+                if (foreign && gForeignNodes.fetch_add(1) < 5) {
+                    Core::Trace("move: block %u of %p: %d fields without the block's own node, left alone", tag, reinterpret_cast<void *>(agent), foreign);
                 }
             }
             at += length;
