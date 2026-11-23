@@ -6,6 +6,7 @@ file(GLOB_RECURSE AVATARMP_CLIENT_FEATURES CONFIGURE_DEPENDS "src/features/*/*.c
 # of its singletons would split them); it reaches the core through game/bridge/core_services.h.
 set(AVATARMP_GAME_FILES
     src/game/bridge/services_shim.cpp
+    src/game/keep_store.cpp
     src/core/live_console.cpp
     src/core/test_switches.cpp
     src/game/camera.cpp

@@ -232,8 +232,21 @@ namespace AvatarMP::Game {
         };
         // The blocks received lately, by arrival time: a mounted character's block is built from them
         // every server tick, kRenderDelayMs in the past (SampleValues).
+        // Milliseconds of the performance counter: GetTickCount64 steps by ~16 ms, half a server
+        // tick, which moved the interpolated time (and the block) unevenly (measured live).
+        double PreciseMs() {
+            static const double perMs = [] {
+                LARGE_INTEGER f;
+                QueryPerformanceFrequency(&f);
+                return static_cast<double>(f.QuadPart) / 1000.0;
+            }();
+            LARGE_INTEGER c;
+            QueryPerformanceCounter(&c);
+            return static_cast<double>(c.QuadPart) / perMs;
+        }
+
         struct Sample {
-            ULONGLONG at = 0;
+            double at = 0; // PreciseMs
             uint8_t packed[kMaxPacked] {};
         };
         constexpr size_t kHistory          = 16;
@@ -350,10 +363,11 @@ namespace AvatarMP::Game {
             }
             Remote &remote     = it->second;
             const auto &history = remote.history[IndexOf(info.kind)];
-            if (history.empty() || now - history.back().at > kFreshMs) {
+            const double preciseNow = PreciseMs();
+            if (history.empty() || preciseNow - history.back().at > kFreshMs) {
                 return false;
             }
-            const ULONGLONG renderAt = now - kRenderDelayMs;
+            const double renderAt = preciseNow - kRenderDelayMs;
             size_t later             = 0;
             while (later < history.size() && history[later].at <= renderAt) {
                 ++later;
@@ -922,17 +936,18 @@ namespace AvatarMP::Game {
         auto &latest  = remote.latest[IndexOf(kind)];
         std::memcpy(latest.packed, data.data() + 2, info->packed);
         latest.at       = now;
-        auto &history   = remote.history[IndexOf(kind)];
-        if (!history.empty() && now - history.back().at > kFreshMs) {
+        auto &history    = remote.history[IndexOf(kind)];
+        const double at  = PreciseMs();
+        if (!history.empty() && at - history.back().at > kFreshMs) {
             history.clear(); // a new stretch of this kind: nothing to interpolate from before it
         }
-        if (history.empty() || history.back().at < now) {
+        if (history.empty() || history.back().at < at) {
             history.emplace_back();
             if (history.size() > kHistory) {
                 history.pop_front();
             }
         }
-        history.back().at = now; // two in one ms: the later wins
+        history.back().at = at;
         std::memcpy(history.back().packed, data.data() + 2, info->packed);
         ++latest.seq;
         remote.lastKind = kind;

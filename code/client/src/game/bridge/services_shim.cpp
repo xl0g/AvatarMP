@@ -94,7 +94,12 @@ namespace AvatarMP::Game {
         }
         Core::gProjectPath = services->projectPath;
         gServices.store(services, std::memory_order_release);
-        Core::Trace("game module attached (built %s %s)", __DATE__, __TIME__);
+        // The module's own link time (its PE header), to tell builds apart in the trace.
+        HMODULE self = nullptr;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(&Attach), &self);
+        const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(self);
+        const auto *nt  = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(reinterpret_cast<const uint8_t *>(self) + dos->e_lfanew);
+        Core::Trace("game module attached (linked at %08lx)", static_cast<unsigned long>(nt->FileHeader.TimeDateStamp));
     }
 
     std::atomic_bool &Toggle(ToggleId id) {

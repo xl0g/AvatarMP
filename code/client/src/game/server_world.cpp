@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 #include "player_clone.h"
+#include "keep_store.h"
 
 #include "core/live_console.h"
 #include "core/project_path.h"
@@ -56,6 +57,9 @@ namespace AvatarMP::Game {
             const uintptr_t result = SpawnManagerCtor_original(self, world);
             gLastSpawnManager      = self;
             gLastSpawnManagerWorld = world;
+            // Built once per world: kept for the next game module (game/keep_store.h).
+            Keep::Set(Keep::Slot::SpawnManager, self);
+            Keep::Set(Keep::Slot::SpawnManagerWorld, world);
             Core::Trace("server: spawn manager %p built for world %p on thread %lu", reinterpret_cast<void *>(self), reinterpret_cast<void *>(world), GetCurrentThreadId());
             return result;
         }
@@ -1269,6 +1273,13 @@ namespace AvatarMP::Game {
         }
         else {
             Core::Trace("server: spawn manager constructor pattern not found");
+        }
+        // After a reload of the game module the world is long built: its spawn manager as the
+        // module before learned it (checked against its world where it is used).
+        if (!gLastSpawnManager.load() && Keep::Get(Keep::Slot::SpawnManager)) {
+            gLastSpawnManager      = static_cast<uintptr_t>(Keep::Get(Keep::Slot::SpawnManager));
+            gLastSpawnManagerWorld = static_cast<uintptr_t>(Keep::Get(Keep::Slot::SpawnManagerWorld));
+            Core::Trace("server: spawn manager %p (world %p) kept from before the reload", reinterpret_cast<void *>(gLastSpawnManager.load()), reinterpret_cast<void *>(gLastSpawnManagerWorld.load()));
         }
         return status == MH_OK;
     }

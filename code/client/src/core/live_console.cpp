@@ -5,6 +5,7 @@
 #include "project_path.h"
 #include "trace.h"
 
+#include "game/keep_store.h"
 #include "game/player_clone.h"
 #include "game/server_world.h"
 
@@ -466,6 +467,7 @@ namespace AvatarMP::Core::LiveConsole {
   blockw <agent> <id> <field#> <byte offset in slot> <hex>   write a field, dirty-mark its node
   cfg <agent>                 its NPC config name
   chars                       remote characters: cN server agent, rN replica, pN player id
+  keep [<n> <expr>]           values kept across game module reloads (game/keep_store.h)
   trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
   wait <ms>   loop <n> <ms> <command>   run <name> (AvatarMP/console/<name>.txt)   echo <text>
 expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at x, (x).
@@ -733,6 +735,20 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     const auto replica = Game::ReplicaOfPlayer(characters[i].playerId, &age);
                     Out("  c%zu 0x%llx  r%zu 0x%llx (%llu ms ago)  p%zu %llu%s", i, static_cast<unsigned long long>(characters[i].agent), i, static_cast<unsigned long long>(replica), static_cast<unsigned long long>(age), i,
                         static_cast<unsigned long long>(characters[i].playerId), characters[i].mountDriven ? "  mounted" : "");
+                }
+            }
+            else if (cmd == "keep") {
+                // keep: the values kept across game module reloads (game/keep_store.h); keep <n> <expr>: one set.
+                if (words.size() >= 3) {
+                    uint64_t slot = 0, value = 0;
+                    if (!eval(1, &slot) || !eval(2, &value) || slot >= static_cast<uint64_t>(Game::Keep::Slot::Count)) {
+                        error = error.empty() ? "keep <slot> <expr>" : error;
+                        return fail();
+                    }
+                    Game::Keep::Set(static_cast<Game::Keep::Slot>(slot), value);
+                }
+                for (uint32_t n = 0; n < static_cast<uint32_t>(Game::Keep::Slot::Count); ++n) {
+                    Out("  keep %u = 0x%llx", n, static_cast<unsigned long long>(Game::Keep::Get(static_cast<Game::Keep::Slot>(n))));
                 }
             }
             else if (cmd == "trace" || cmd == "untrace") {
