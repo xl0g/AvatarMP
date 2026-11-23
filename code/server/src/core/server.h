@@ -5,6 +5,7 @@
 
 #include "shared/features/player/player_entity.h"
 #include "features/bot/bot_module.h"
+#include "features/combat/combat_module.h"
 #include "features/player/player_module.h"
 #include "features/recording/recording_service.h"
 #include "features/rules/rules_module.h"
@@ -60,6 +61,7 @@ namespace AvatarMP {
         std::unique_ptr<Features::Bot::BotModule> _bot;
         std::unique_ptr<Features::Rules::RulesModule> _rules;
         std::unique_ptr<Features::Player::PlayerModule> _player;
+        std::unique_ptr<Features::Combat::CombatModule> _combat;
 
         // Every real player's session on disk, and replays of them (rec ...).
         std::unique_ptr<Features::Recording::RecordingService> _recordingService;
