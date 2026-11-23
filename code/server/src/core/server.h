@@ -6,6 +6,7 @@
 #include "shared/features/player/player_entity.h"
 #include "features/bot/bot_module.h"
 #include "features/recording/recording_service.h"
+#include "features/rules/rules_module.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -60,6 +61,7 @@ namespace AvatarMP {
         std::map<std::string, Shared::Entities::PlayerLook> _looks;
 
         std::unique_ptr<Features::Bot::BotModule> _bot;
+        std::unique_ptr<Features::Rules::RulesModule> _rules;
 
         // Every real player's session on disk, and replays of them (rec ...).
         std::unique_ptr<Features::Recording::RecordingService> _recordingService;
@@ -70,11 +72,5 @@ namespace AvatarMP {
         void UpdateInfo();
         std::mutex _infoMutex;
         std::vector<std::string> _infoPlayers;
-        // The session's rules, sent once to each player in the world (Shared::RPC::GameRules).
-        void SendRules();
-        std::vector<uint64_t> _rulesSent;
-        float _timeHour = -1.0f; // /time: overrides server.json's time_hour
-        bool _spawnSet  = false; // /setspawn: overrides server.json's spawn
-        float _spawn[4] {};
     };
 } // namespace AvatarMP
