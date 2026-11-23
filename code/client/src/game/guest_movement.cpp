@@ -104,7 +104,9 @@ namespace AvatarMP::Game {
         constexpr uint8_t kVersion   = 3;
         constexpr uint8_t kVersionV2 = 2;
 
-        constexpr uintptr_t kServerClockRva = 0x99A1590;
+        // The server's time (ms), set every tick (SetServerClock). 0x99A1590, used before, held a
+        // pointer that never changed: every block went over with the same time.
+        std::atomic<int64_t> gServerClockMs {0};
         constexpr uintptr_t kGetBlockRva    = 0x94D4E0;
         constexpr uintptr_t kMarkDirtyRva   = 0x90A9B0;
         // A rider's blocks this far (m) from its shown pose: from a replay moved elsewhere (the server
@@ -328,8 +330,7 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
-                const auto *clockPtr = *reinterpret_cast<const int64_t *const *>(gBase + kServerClockRva);
-                *clock               = clockPtr ? *clockPtr : 0;
+                *clock = gServerClockMs.load(std::memory_order_relaxed);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -392,6 +393,10 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 *teleportState = AcknowledgeTeleport(agent);
+                uintptr_t extent = 0;
+                for (size_t i = 0; i < info.fieldCount; ++i) {
+                    extent = std::max<uintptr_t>(extent, info.fields[i].offset + info.fields[i].size);
+                }
                 size_t at = 0;
                 for (size_t i = 0; i < info.fieldCount; ++i) {
                     const Field &field = info.fields[i];
@@ -403,8 +408,8 @@ namespace AvatarMP::Game {
                     }
                     std::memcpy(target, source, field.size);
                     *reinterpret_cast<uint8_t *>(block + field.offset - 8) = 1;
-                    // Only the block's own node (block+8, see WriteSlots): never a pointer of another kind.
-                    if (const uintptr_t node = *reinterpret_cast<const uintptr_t *>(block + field.offset - 0x10); node == block + 8 && IsOwnNode(node)) {
+                    // Only a node of the block (a pointer into it, see WriteSlots): never one of another kind.
+                    if (const uintptr_t node = *reinterpret_cast<const uintptr_t *>(block + field.offset - 0x10); node >= block && node < block + extent && IsOwnNode(node)) {
                         gMarkDirty(node);
                     }
                     else if (gForeignNodes.fetch_add(1) < 5) {
@@ -514,6 +519,10 @@ namespace AvatarMP::Game {
         __except (EXCEPTION_EXECUTE_HANDLER) {
             return -1;
         }
+    }
+
+    void SetServerClock(int64_t ms) {
+        gServerClockMs.store(ms, std::memory_order_relaxed);
     }
 
     uintptr_t StateBlockOf(uintptr_t agent, uintptr_t descRva) {

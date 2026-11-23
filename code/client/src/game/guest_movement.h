@@ -61,6 +61,10 @@ namespace AvatarMP::Game {
     // it), the teleport acknowledged as a client's "teleport done" would, then the movement context's
     // update that applies it. Returns the teleport state seen (-1: none).
     int SettleTeleport(uintptr_t agent);
+    // Server thread, every tick: the server's time in ms, read where its network layer stamps what
+    // our own client sends (our agent's state container +0x320, measured live: +1000 per second).
+    // The time a block is handed to the game's receiver with (header +0x20/+0x28).
+    void SetServerClock(int64_t ms);
     // Read only: the agent's teleport controller state (tp+0xC8), -1 without one.
     int TeleportState(uintptr_t agent);
 
