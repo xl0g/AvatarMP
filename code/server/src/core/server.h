@@ -3,33 +3,48 @@
 #include <integrations/server/instance.h>
 #include <networking/replication/world.h>
 
-#include "shared/features/player/player_entity.h"
-#include "features/api/api_module.h"
-#include "features/bot/bot_module.h"
-#include "features/combat/combat_module.h"
-#include "features/player/player_module.h"
-#include "features/recording/recording_service.h"
-#include "features/rules/rules_module.h"
-
-#include <glm/glm.hpp>
-#include <glm/gtc/quaternion.hpp>
-
-#include <atomic>
 #include <cstdint>
-#include <deque>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
-#include <array>
 #include <string>
 #include <vector>
+
+namespace AvatarMP::Features {
+    namespace Api {
+        class ApiModule;
+    }
+    namespace Bot {
+        class BotModule;
+    }
+    namespace Combat {
+        class CombatModule;
+    }
+    namespace Commands {
+        class CommandsModule;
+    }
+    namespace Player {
+        class PlayerModule;
+    }
+    namespace Recording {
+        class RecordingService;
+    }
+    namespace Rules {
+        class RulesModule;
+    }
+} // namespace AvatarMP::Features
 
 namespace AvatarMP {
     using EntityWorld = Framework::Networking::Replication::World;
 
+    // Composition only: the server owns the feature modules, builds them in PostInit, runs their
+    // tick in PostUpdate and forwards the Framework's callbacks to the module that owns them
+    // (docs/design/server_architecture.md).
     class Server final: public Framework::Integrations::Server::Instance {
       public:
+        Server();
+        ~Server() override;
+
         void PostInit() override;
         void PreShutdown() override;
         void PostUpdate() override;
@@ -49,19 +64,16 @@ namespace AvatarMP {
         void RunTickTasks();
         std::mutex _tickTasksMutex;
         std::vector<std::function<void()>> _tickTasks;
-        // A chat command (or a test "bot" line), on the tick thread.
-        void HandleCommand(uint64_t senderNetworkId, const std::string &command, const std::vector<std::string> &args);
 
-        void RunTestCommands();
-        void Say(const std::string &text);
         std::unique_ptr<Features::Bot::BotModule> _bot;
         std::unique_ptr<Features::Rules::RulesModule> _rules;
         std::unique_ptr<Features::Player::PlayerModule> _player;
         std::unique_ptr<Features::Combat::CombatModule> _combat;
         std::unique_ptr<Features::Api::ApiModule> _api;
-
-        // Every real player's session on disk, and replays of them (rec ...).
+        std::unique_ptr<Features::Commands::CommandsModule> _commands;
+        // Every real player's session on disk, and replays of them (rec ...). Declared last so it is
+        // destroyed first, while _commands, which its Say callback reaches, is still there. The
+        // modules holding a reference to it do not use it on the way out.
         std::unique_ptr<Features::Recording::RecordingService> _recordingService;
-
     };
 } // namespace AvatarMP
