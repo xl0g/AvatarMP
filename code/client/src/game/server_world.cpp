@@ -298,6 +298,31 @@ namespace AvatarMP::Game {
             return SpawnNPC_original(manager, config, position, heading, reason, spawner, mode, faction, recordId, groupId, a11, ownerId, a13);
         }
 
+        // Every agent made from a spawn record goes through SpawnMgr::SpawnAgentForRecord
+        // (0x140F1E960, a call trace: 36 of 36, then 9 of 9 agents): the records SpawnNPC makes, and
+        // those placed in levels or kept by the story (a Resistance base's staff, a village's
+        // villagers), which SpawnNPC never sees. While world_spawning is off it makes no agent but
+        // ours; its caller, the record state machine (0x140F59E31), ignores its result.
+        using SpawnAgentForRecord_t                      = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, const int *);
+        SpawnAgentForRecord_t SpawnAgentForRecord_original = nullptr;
+        std::atomic<uint32_t> gRefusedAgents {0};
+
+        uintptr_t __fastcall SpawnAgentForRecordHook(uintptr_t manager, uintptr_t record, const int *mode) {
+            if (!gOurSpawns && !Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed)) {
+                const uint32_t n = gRefusedAgents.fetch_add(1);
+                if (n < 20 || n % 200 == 0) {
+                    uintptr_t config = 0;
+                    char name[128] {};
+                    if (ReadPointer(record + 0xB8, &config) && config) {
+                        ReadEngineString(config + kConfigName, name, sizeof(name));
+                    }
+                    Core::Trace("world: the game's agent for a %s record refused (world_spawning off, %u so far)", name, n + 1);
+                }
+                return 0;
+            }
+            return SpawnAgentForRecord_original(manager, record, mode);
+        }
+
         using SpawnPlayerMount_t                   = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, float, const float *, int, int, int *, void *);
         SpawnPlayerMount_t SpawnPlayerMount_original = nullptr;
         uintptr_t __fastcall SpawnPlayerMountHook(uintptr_t mc, uintptr_t config, float heading, const float *position, int a5, int a6, int *a7, void *a8) {
@@ -1369,6 +1394,11 @@ namespace AvatarMP::Game {
                                  && MH_CreateHook(reinterpret_cast<void *>(mountSpawn), reinterpret_cast<LPVOID>(&SpawnPlayerMountHook), reinterpret_cast<void **>(&SpawnPlayerMount_original)) == MH_OK
                                  && MH_EnableHook(reinterpret_cast<void *>(mountSpawn)) == MH_OK;
             Core::Trace("world: SpawnNPC hooked (the game's population follows world_spawning); the player's mount spawn %s", mountOk ? "let through" : "NOT hooked: refused with the rest");
+            const uintptr_t agentForRecord = gBase + 0xF1E960;
+            const bool agentsOk            = std::memcmp(reinterpret_cast<const void *>(agentForRecord), "\x48\x8B\xC4\x48\x89\x58\x18", 7) == 0
+                                  && MH_CreateHook(reinterpret_cast<void *>(agentForRecord), reinterpret_cast<LPVOID>(&SpawnAgentForRecordHook), reinterpret_cast<void **>(&SpawnAgentForRecord_original)) == MH_OK
+                                  && MH_EnableHook(reinterpret_cast<void *>(agentForRecord)) == MH_OK;
+            Core::Trace("world: SpawnAgentForRecord %s", agentsOk ? "hooked (records' agents follow world_spawning)" : "NOT hooked");
         }
 
         // Patterns are checked against where docs/re/locomotion.md found each function in this build:
