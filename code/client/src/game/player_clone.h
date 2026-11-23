@@ -68,6 +68,9 @@ namespace AvatarMP::Game {
         bool mountDriven = false;
     };
     void ProcessNativePlayers(uintptr_t worldOwner, const std::vector<NativeCharacter> &characters);
+    // Main thread: the agents the animation update ran for in the last 2 s (the client's animated
+    // world) within radius of a point, by NPC config (core/live_console.h census).
+    std::string AnimatedCensus(const float *around, float radius);
     // Any thread: the characters of the last ProcessNativePlayers (core/live_console.h).
     std::vector<NativeCharacter> LastNativeCharacters();
 

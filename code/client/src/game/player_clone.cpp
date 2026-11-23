@@ -29,6 +29,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -1164,6 +1165,35 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Every agent the animation update ran for lately (the client's animated world: NPCs,
+        // wildlife, players), for the census (AnimatedCensus).
+        std::mutex gAnimatedMutex;
+        std::unordered_map<uintptr_t, ULONGLONG> gAnimated;
+
+        bool ReadFloats(uintptr_t address, float *out, int n) {
+            __try {
+                std::memcpy(out, reinterpret_cast<const void *>(address), n * sizeof(float));
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void NoteAnimated(uintptr_t agent) {
+            if (!agent) {
+                return;
+            }
+            const ULONGLONG now = GetTickCount64();
+            std::lock_guard lock(gAnimatedMutex);
+            gAnimated[agent] = now;
+            if (gAnimated.size() > 4096) {
+                for (auto it = gAnimated.begin(); it != gAnimated.end();) {
+                    it = now - it->second > 5000 ? gAnimated.erase(it) : std::next(it);
+                }
+            }
+        }
+
         uintptr_t __fastcall AnimUpdate(uintptr_t self, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9, uintptr_t a10, uintptr_t a11, uintptr_t a12) {
             uintptr_t agent = 0;
             int kind        = 0;
@@ -1171,6 +1201,7 @@ namespace AvatarMP::Game {
                 Core::ProfileScope scope(Core::ProfileSlot::AnimHook);
                 kind = PlayerKind(self, &agent);
                 CountReplicas(agent, kind);
+                NoteAnimated(agent);
             if (kind == 1 && gAnyPose.load(std::memory_order_relaxed)) {
                 ShowReplica(self, agent);
             }
@@ -1429,6 +1460,47 @@ namespace AvatarMP::Game {
         std::mutex gLastCharactersMutex;
         std::vector<NativeCharacter> gLastCharacters;
     } // namespace
+
+    std::string AnimatedCensus(const float *around, float radius) {
+        std::vector<uintptr_t> agents;
+        {
+            const ULONGLONG now = GetTickCount64();
+            std::lock_guard lock(gAnimatedMutex);
+            for (const auto &[agent, at] : gAnimated) {
+                if (now - at < 2000) {
+                    agents.push_back(agent);
+                }
+            }
+        }
+        std::map<std::string, std::pair<int, float>> byConfig; // count within radius, nearest
+        int within = 0;
+        for (const uintptr_t agent : agents) {
+            float at[3] {};
+            if (!ReadFloats(agent + 0x94, at, 3)) {
+                continue;
+            }
+            const float dx = at[0] - around[0], dy = at[1] - around[1], dz = at[2] - around[2];
+            const float d  = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(d <= radius)) {
+                continue;
+            }
+            ++within;
+            char name[128] {};
+            if (!ReadAgentConfigName(agent, name, sizeof(name))) {
+                std::snprintf(name, sizeof(name), "(no config: a player?)");
+            }
+            auto &entry  = byConfig[name];
+            entry.second = entry.first ? std::min(entry.second, d) : d;
+            ++entry.first;
+        }
+        std::string out = std::to_string(agents.size()) + " agents animated in the last 2 s, " + std::to_string(within) + " within " + std::to_string(static_cast<int>(radius)) + " m:";
+        for (const auto &[name, entry] : byConfig) {
+            char line[200];
+            std::snprintf(line, sizeof(line), "\n%4d  %-60s nearest %4.0f m", entry.first, name.c_str(), entry.second);
+            out += line;
+        }
+        return out;
+    }
 
     std::vector<NativeCharacter> LastNativeCharacters() {
         std::lock_guard lock(gLastCharactersMutex);

@@ -468,6 +468,7 @@ namespace AvatarMP::Core::LiveConsole {
   blockw <agent> <id> <field#> <byte offset in slot> <hex>   write a field, dirty-mark its node
   cfg <agent>                 its NPC config name
   chars                       remote characters: cN server agent, rN replica, pN player id
+  census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
   summon [0|1] | dismount     our own character on a mount of ours (ikran 0, direhorse 1), or off it
   keep [<n> <expr>]           values kept across game module reloads (game/keep_store.h)
   trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
@@ -737,6 +738,23 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     const auto replica = Game::ReplicaOfPlayer(characters[i].playerId, &age);
                     Out("  c%zu 0x%llx  r%zu 0x%llx (%llu ms ago)  p%zu %llu%s", i, static_cast<unsigned long long>(characters[i].agent), i, static_cast<unsigned long long>(replica), static_cast<unsigned long long>(age), i,
                         static_cast<unsigned long long>(characters[i].playerId), characters[i].mountDriven ? "  mounted" : "");
+                }
+            }
+            else if (cmd == "census") {
+                // census [radius m]: the client's animated agents around us (NPCs, wildlife, players).
+                uint64_t radius = 150;
+                if (words.size() > 1 && !eval(1, &radius)) {
+                    return fail();
+                }
+                float at[3] {};
+                const uintptr_t local = LocalAgent();
+                if (!local || !ReadRaw(local + 0x94, at, sizeof(at))) {
+                    error = "no local agent";
+                    return fail();
+                }
+                std::istringstream lines(Game::AnimatedCensus(at, static_cast<float>(radius)));
+                for (std::string l; std::getline(lines, l);) {
+                    Out("  %s", l.c_str());
                 }
             }
             else if (cmd == "summon" || cmd == "dismount") {
