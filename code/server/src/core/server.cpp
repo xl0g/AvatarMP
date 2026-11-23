@@ -51,25 +51,17 @@ namespace AvatarMP {
         _rules = std::make_unique<Features::Rules::RulesModule>(*this, *_bot, [this](const std::string &text) {
             Say(text);
         });
-        // Players stream within PlayerEntity::kStreamRange of each other (set on every avatar and bot
-        // below), with a margin before they stream out again.
-        if (auto *replication = Replication(*this)) {
-            replication->SetInterestStreamOutMargin(Shared::Entities::PlayerEntity::kStreamOutMargin);
-            Framework::Logging::GetLogger("AvatarMP")->info("Players stream within {:.0f} m (out past {:.0f} m)", Shared::Entities::PlayerEntity::kStreamRange,
-                Shared::Entities::PlayerEntity::kStreamRange + Shared::Entities::PlayerEntity::kStreamOutMargin);
-        }
-        else {
-            Framework::Logging::GetLogger("AvatarMP")->warn("No replication manager at PostInit: the stream-out margin is not set");
-        }
+        _player = std::make_unique<Features::Player::PlayerModule>(*this, *_bot, *_recordingService);
+        _player->ConfigureStreaming();
         // The launcher's server list asks each server who is on (GET /avatarmp).
         if (auto *web = GetWebserver()) {
             const int maxPlayers = GetOptions().maxPlayers;
             web->RegisterRequest("/avatarmp", [this, maxPlayers](const httplib::Request &, httplib::Response &res) {
                 nlohmann::json root;
                 {
-                    std::lock_guard lock(_infoMutex);
-                    root["players"] = _infoPlayers.size();
-                    root["names"]   = _infoPlayers;
+                    const auto players = _player->PlayersOnline();
+                    root["players"]    = players.size();
+                    root["names"]      = players;
                 }
                 root["max_players"] = maxPlayers;
                 res.set_header("Access-Control-Allow-Origin", "*");
@@ -152,27 +144,11 @@ namespace AvatarMP {
                 res.status = 200;
             });
         }
-        // Each player's animation variables go to everyone else, as they are (lossy and in order:
-        // a newer one replaces a lost one, and all of them come twice a second).
-        // The handlers run on the packet thread: they relay at once, and hand what the bot needs to
-        // the tick thread (PostToTick).
+        _player->RegisterRpcs();
+        // Shots, arrows and damage: relayed on the packet thread, what the bot needs handed to the
+        // tick thread (PostToTick).
         using Framework::Networking::Sender;
         if (auto *net = GetNetworkingEngine()->GetNetworkServer()) {
-            net->RegisterRPC<Shared::RPC::AnimationState>([this, net](const Shared::RPC::AnimationState &payload, Sender sender, EntityWorld &) {
-                const uint64_t senderId = sender.Avatar();
-                if (!senderId || payload.data.empty()) {
-                    return;
-                }
-                Shared::RPC::AnimationState relayed;
-                relayed.playerId = senderId;
-                relayed.part     = payload.part > 3 ? 0 : payload.part; // 2: movement block, 3: extra state blocks
-                relayed.data     = payload.data;
-                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, sender.Connection(), Framework::Networking::Channel::Presentation);
-                _recordingService->NotifyAnimationState(senderId, relayed.part, relayed.data);
-                PostToTick([this, senderId, part = relayed.part, data = payload.data]() {
-                    _bot->OnAnimationState(senderId, part, data);
-                });
-            });
             // A player's gun shots go to everyone else; the bot keeps the ones it replays.
             net->RegisterRPC<Shared::RPC::Shots>([this, net](const Shared::RPC::Shots &payload, Sender sender, EntityWorld &) {
                 const uint64_t senderId = sender.Avatar();
@@ -246,21 +222,6 @@ namespace AvatarMP {
                     _bot->OnArrows(senderId, at, entries);
                 });
             });
-            // A player's look from the appearance editor: kept, and sent to everyone.
-            net->RegisterRPC<Shared::RPC::SetLook>([this](const Shared::RPC::SetLook &payload, Sender sender, EntityWorld &world) {
-                auto player = world.Write<Shared::Entities::PlayerEntity>(sender.Avatar());
-                if (!player) {
-                    return;
-                }
-                player->look       = payload.look;
-                player->look.known = 1;
-                {
-                    std::lock_guard lock(_looksMutex);
-                    _looks[player->nickname] = player->look;
-                }
-                player->ForceState();
-                Framework::Logging::GetLogger("AvatarMP")->info("{} changed their look ({}, {} items)", player->nickname, player->look.isMale ? "male" : "female", player->look.itemCount);
-            });
         }
 
         Framework::Logging::GetLogger("AvatarMP")->info("Server ready");
@@ -294,8 +255,8 @@ namespace AvatarMP {
         RunTestCommands();
         _bot->Update();
         _recordingService->Update();
-        LogPlayerPositions();
-        UpdateInfo();
+        _player->LogPositions();
+        _player->UpdateInfo();
         _rules->Update();
     }
 
@@ -454,66 +415,6 @@ namespace AvatarMP {
         _bot->HandleCommand(args);
     }
 
-    void Server::UpdateInfo() {
-        static double last = 0.0;
-        const double now   = Seconds();
-        auto *replication  = Replication(*this);
-        if (!replication || now - last < 2.0) {
-            return;
-        }
-        last = now;
-        std::vector<std::string> names;
-        replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
-            if (player->ownerGUID != MafiaNet::UNASSIGNED_PEER_GUID) { // not the bots, not replays
-                names.push_back(player->nickname);
-            }
-        });
-        std::lock_guard lock(_infoMutex);
-        _infoPlayers = std::move(names);
-    }
-
-    void Server::LogPlayerPositions() {
-        static double last = 0.0;
-        const double now   = Seconds();
-        auto *replication  = Replication(*this);
-        if (!replication || now - last < 5.0) {
-            return;
-        }
-        last = now;
-        replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
-            if (player.Id() != _bot->Id()) {
-                Framework::Logging::GetLogger("AvatarMP")->debug("{} at {:.2f} {:.2f} {:.2f}", player->nickname, player->position.x, player->position.y, player->position.z);
-            }
-        });
-    }
-
-    void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info, EntityWorld &world) {
-        // The connection's avatar: the Framework finishes the connection once it has a viewer.
-        auto *replication = Replication(*this);
-        if (!replication) {
-            return;
-        }
-        auto player = world.Create<Shared::Entities::PlayerEntity>();
-        if (!player) {
-            Framework::Logging::GetLogger("AvatarMP")->error("Could not create the avatar of {}", info.nickname);
-            return;
-        }
-        player->ownerGUID   = info.guid;
-        player->nickname    = info.nickname;
-        player->playerIndex = info.playerIndex;
-        // Its reach as the connection's viewer and its own range as an entity others see.
-        player->streaming.range = Shared::Entities::PlayerEntity::kStreamRange;
-        // Their look from last time.
-        {
-            std::lock_guard lock(_looksMutex);
-            if (const auto it = _looks.find(info.nickname); it != _looks.end()) {
-                player->look = it->second;
-            }
-        }
-        replication->SetViewer(info.guid, player);
-        Framework::Logging::GetLogger("AvatarMP")->info("{} joined", info.nickname);
-    }
-
     void Server::OnChatMessage(uint64_t senderNetworkId, const std::string &text, EntityWorld &world) {
         // Every line goes to everyone, under its author's nickname.
         auto *net = GetNetworkingEngine()->GetNetworkServer();
@@ -529,7 +430,11 @@ namespace AvatarMP {
         Framework::Logging::GetLogger("Chat")->info("{}: {}", message.author, text);
     }
 
-    void Server::OnPlayerDisconnect(MafiaNet::PeerGuid, EntityWorld &) {
-        Framework::Logging::GetLogger("AvatarMP")->info("Player disconnected");
+    void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info, EntityWorld &world) {
+        _player->OnPlayerConnect(info, world);
+    }
+
+    void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid, EntityWorld &world) {
+        _player->OnPlayerDisconnect(guid, world);
     }
 } // namespace AvatarMP

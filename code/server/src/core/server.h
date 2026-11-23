@@ -5,6 +5,7 @@
 
 #include "shared/features/player/player_entity.h"
 #include "features/bot/bot_module.h"
+#include "features/player/player_module.h"
 #include "features/recording/recording_service.h"
 #include "features/rules/rules_module.h"
 
@@ -56,21 +57,12 @@ namespace AvatarMP {
         std::vector<std::string> _testCommands;
         void RunTestCommands();
         void Say(const std::string &text);
-        // Players' looks, by nickname, kept while the server runs (packet thread: SetLook, connects).
-        std::mutex _looksMutex;
-        std::map<std::string, Shared::Entities::PlayerLook> _looks;
-
         std::unique_ptr<Features::Bot::BotModule> _bot;
         std::unique_ptr<Features::Rules::RulesModule> _rules;
+        std::unique_ptr<Features::Player::PlayerModule> _player;
 
         // Every real player's session on disk, and replays of them (rec ...).
         std::unique_ptr<Features::Recording::RecordingService> _recordingService;
 
-        void LogPlayerPositions();
-        // For the launcher's server list (GET /avatarmp on the HTTP API port): who is playing,
-        // refreshed on the server's thread.
-        void UpdateInfo();
-        std::mutex _infoMutex;
-        std::vector<std::string> _infoPlayers;
     };
 } // namespace AvatarMP
