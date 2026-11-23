@@ -583,52 +583,64 @@ namespace AvatarMP::Game {
         }
 
         // Into the character's block, field by field, as the game's writers do: the value, then the
-        // dirty byte after the field's node, then the node marked. A field's node is the block's own
-        // (block+8: every field of the riding block, measured live); any other pointer in a field is
-        // a value of ours (an entity, a string), kept and never marked: marking one wrote into it
-        // and walked garbage (heap corruption, then a freeze or a crash). A field without the
-        // block's node (unknown layout) is left alone and counted in *foreign.
+        // dirty byte after each of the field's nodes, then the nodes marked. A node is a pointer into
+        // the block itself: block+8 for a plain field, deeper for a nested one (block 14's aim
+        // target: block+0x40), both measured live (core/live_console.h). Any other pointer is a
+        // value of ours (an entity, a string), kept and never marked: marking one wrote into it and
+        // walked garbage (heap corruption, then a freeze or a crash). A field without a node is not
+        // the block's (block 82's second field reads another object's "New Pin"): left alone and
+        // counted in *foreign.
         bool WriteSlots(uintptr_t block, const uint32_t *offsets, const uint32_t *sizes, int n, const uint8_t *in, size_t length, int *foreign) {
             __try {
-                const uintptr_t own = block + 8;
-                bool changed        = false;
-                size_t at           = 0;
+                uintptr_t extent = 0;
+                for (int f = 0; f < n; ++f) {
+                    extent = std::max<uintptr_t>(extent, 0x18 + offsets[f] + sizes[f]);
+                }
+                const auto isNode = [block, extent](uint64_t v) {
+                    return v >= block && v < block + extent;
+                };
+                size_t at = 0;
                 for (int f = 0; f < n; ++f) {
                     if (at + sizes[f] > length) {
                         return false;
                     }
                     const uintptr_t slot = block + 0x18 + offsets[f];
-                    int nodeAt           = -1;
-                    for (uint32_t q = 0; q + 8 <= sizes[f] && nodeAt < 0; q += 8) {
-                        if (*reinterpret_cast<const uint64_t *>(slot + q) == own) {
-                            nodeAt = static_cast<int>(q);
+                    uintptr_t nodes[8] {};
+                    uint32_t nodeAt[8] {};
+                    int nodeCount = 0;
+                    for (uint32_t q = 0; q + 8 <= sizes[f] && nodeCount < 8; q += 8) {
+                        const uint64_t v = *reinterpret_cast<const uint64_t *>(slot + q);
+                        if (isNode(v)) {
+                            nodes[nodeCount]    = v;
+                            nodeAt[nodeCount++] = q;
+                            q += 8; // its dirty byte's qword
                         }
                     }
-                    if (nodeAt < 0) {
+                    if (!nodeCount) {
                         ++*foreign;
                         at += sizes[f];
                         continue;
                     }
-                    bool fieldChanged = false;
+                    bool changed = false;
                     for (uint32_t q = 0; q + 8 <= sizes[f]; q += 8) {
-                        if (static_cast<int>(q) == nodeAt || static_cast<int>(q) == nodeAt + 8) {
-                            continue; // the node and its dirty byte
+                        bool skip = false;
+                        for (int k = 0; k < nodeCount && !skip; ++k) {
+                            skip = q == nodeAt[k] || q == nodeAt[k] + 8; // a node and its dirty byte
                         }
                         const uint64_t mine = *reinterpret_cast<const uint64_t *>(slot + q);
-                        if (LooksLikeAddress(mine) || std::memcmp(&mine, in + at + q, 8) == 0) {
+                        if (skip || LooksLikeAddress(mine) || std::memcmp(&mine, in + at + q, 8) == 0) {
                             continue; // a pointer of ours (the sender's were zeroed), or unchanged
                         }
                         std::memcpy(reinterpret_cast<void *>(slot + q), in + at + q, 8);
-                        fieldChanged = true;
+                        changed = true;
                     }
-                    if (fieldChanged) {
-                        *reinterpret_cast<uint8_t *>(slot + nodeAt + 8) = 1;
-                        changed                                         = true;
+                    if (changed) {
+                        for (int k = 0; k < nodeCount; ++k) {
+                            *reinterpret_cast<uint8_t *>(slot + nodeAt[k] + 8) = 1;
+                            gMarkDirty(nodes[k]);
+                        }
                     }
                     at += sizes[f];
-                }
-                if (changed && IsOwnNode(own)) {
-                    gMarkDirty(own);
                 }
                 return true;
             }
