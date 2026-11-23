@@ -7,6 +7,7 @@
 #include "keep_store.h"
 
 #include "core/live_console.h"
+#include "core/test_switches.h"
 #include "core/project_path.h"
 #include "core/profile.h"
 #include "core/trace.h"
@@ -1091,6 +1092,22 @@ namespace AvatarMP::Game {
 
         // Ambient NPCs: *(*(world+0x178)+0xA0); Disable(amb, 0, 0) also removes those out (0x140AD4660),
         // Enable(amb) 0x140AD67C0; quests switch them back on (+0x1D6), so it is checked again.
+        // The game's own AI spawning (-noaispawning, docs/re/world.md 5): a byte the server world
+        // update reads before spawning anything (1 = on). Off while world_spawning is off
+        // (core/test_switches.h): the server is to decide what the world holds
+        // (docs/design/world_sync.md).
+        constexpr uintptr_t kAiSpawningRva = 0x8DCE1D9;
+
+        void ApplyAiSpawning() {
+            const bool on   = Core::TestSwitches::gWorldSpawning.load();
+            auto *gate      = reinterpret_cast<volatile uint8_t *>(gBase + kAiSpawningRva);
+            const uint8_t v = on ? 1 : 0;
+            if (*gate != v) {
+                *gate = v;
+                Core::Trace("world: the game's AI spawning %s", on ? "on" : "off");
+            }
+        }
+
         bool SetAmbient(uintptr_t world, bool on, bool *changed) {
             __try {
                 const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(world + 0x178);
@@ -1194,15 +1211,17 @@ namespace AvatarMP::Game {
                 }
                 gAmbientCheckAt = 0;
             }
+            ApplyAiSpawning();
             const ULONGLONG now = GetTickCount64();
             if (now - gAmbientCheckAt >= 5000) {
                 gAmbientCheckAt = now;
                 bool changed    = false;
-                const bool ok   = SetAmbient(world, gRuleAmbient.load(), &changed);
+                const bool wanted = gRuleAmbient.load() && Core::TestSwitches::gWorldSpawning.load();
+                const bool ok     = SetAmbient(world, wanted, &changed);
                 if (changed || !ok) {
                     static int traces = 0;
                     if (traces++ < 10) {
-                        Core::Trace("world: ambient NPCs %s: %s", gRuleAmbient.load() ? "on" : "off", ok ? "switched" : "FAILED");
+                        Core::Trace("world: ambient NPCs %s: %s", wanted ? "on" : "off", ok ? "switched" : "FAILED");
                     }
                 }
             }
@@ -1334,6 +1353,9 @@ namespace AvatarMP::Game {
         else {
             Core::Trace("server: spawn manager constructor pattern not found");
         }
+        // Before the world is built: its first update already spawns.
+        Core::TestSwitches::Poll();
+        ApplyAiSpawning();
         // After a reload of the game module the world is long built: its spawn manager as the
         // module before learned it (checked against its world where it is used).
         if (!gLastSpawnManager.load() && Keep::Get(Keep::Slot::SpawnManager)) {
