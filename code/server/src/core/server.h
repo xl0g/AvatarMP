@@ -4,6 +4,7 @@
 #include <networking/replication/world.h>
 
 #include "shared/features/player/player_entity.h"
+#include "features/api/api_module.h"
 #include "features/bot/bot_module.h"
 #include "features/combat/combat_module.h"
 #include "features/player/player_module.h"
@@ -51,17 +52,13 @@ namespace AvatarMP {
         // A chat command (or a test "bot" line), on the tick thread.
         void HandleCommand(uint64_t senderNetworkId, const std::string &command, const std::vector<std::string> &args);
 
-        // Test control from this machine only (POST /avatarmp/test): commands run on the next update.
-        //   "bot <args>" as /bot; "items <32 hex> ..." the bot wears these items (its look, else the
-        //   player's); "items" alone back to the player's.
-        std::mutex _testMutex;
-        std::vector<std::string> _testCommands;
         void RunTestCommands();
         void Say(const std::string &text);
         std::unique_ptr<Features::Bot::BotModule> _bot;
         std::unique_ptr<Features::Rules::RulesModule> _rules;
         std::unique_ptr<Features::Player::PlayerModule> _player;
         std::unique_ptr<Features::Combat::CombatModule> _combat;
+        std::unique_ptr<Features::Api::ApiModule> _api;
 
         // Every real player's session on disk, and replays of them (rec ...).
         std::unique_ptr<Features::Recording::RecordingService> _recordingService;
