@@ -114,6 +114,13 @@ namespace AvatarMP::Core::LiveConsole {
         bool LooksLikeAddress(uint64_t value) {
             return value > 0x10000 && value < 0x7FFFFFFFFFFFull;
         }
+        // In afop.exe's image: a static default object, never an agent's own block or node.
+        bool InGameImage(uint64_t address) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            const auto *dos      = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
+            const auto *nt       = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(base + dos->e_lfanew);
+            return address >= base && address < base + nt->OptionalHeader.SizeOfImage;
+        }
 
         // --- Output ---
         void Out(const char *format, ...) {
@@ -340,7 +347,7 @@ namespace AvatarMP::Core::LiveConsole {
                 *error = "block id past the type count " + std::to_string(count);
                 return 0;
             }
-            if (!ReadQ(agent + 0x7A8, &container) || !ReadQ(container + 0x80, &blocks) || !ReadQ(blocks + id * 8ull, &block) || !LooksLikeAddress(block)) {
+            if (!ReadQ(agent + 0x7A8, &container) || !ReadQ(container + 0x80, &blocks) || !ReadQ(blocks + id * 8ull, &block) || !LooksLikeAddress(block) || InGameImage(block)) {
                 *error = "no block " + std::to_string(id) + " on that agent";
                 return 0;
             }
@@ -697,7 +704,7 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // As the game's writers: the dirty byte after the field's node, and the node marked.
                 uint64_t node = 0;
                 double args[8] {};
-                if (ReadQ(slot, &node) && LooksLikeAddress(node)) {
+                if (ReadQ(slot, &node) && LooksLikeAddress(node) && !InGameImage(node)) {
                     const uint8_t one = 1;
                     WriteRaw(slot + 8, &one, 1);
                     std::memcpy(&args[0], &node, 8);

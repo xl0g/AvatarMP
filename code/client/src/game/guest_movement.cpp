@@ -147,11 +147,35 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The game's image (afop.exe): a block or a node in it is a static default object, never one
+        // of an agent's own (GetBlock answers one for a block the agent does not have, e.g. on foot
+        // while swimming): writing or dirty-marking it corrupts what every agent shares.
+        bool InGameImage(uintptr_t address) {
+            static const uintptr_t size = [] {
+                const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(gBase);
+                const auto *nt  = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(gBase + dos->e_lfanew);
+                return static_cast<uintptr_t>(nt->OptionalHeader.SizeOfImage);
+            }();
+            return address >= gBase && address < gBase + size;
+        }
+
+        // A node the dirty mark may walk: an agent's own (on the heap).
+        bool IsOwnNode(uintptr_t node) {
+            return node > 0x10000 && node < 0x7FFFFFFFFFFFull && !InGameImage(node);
+        }
+
         uintptr_t BlockOf(uintptr_t agent, uintptr_t descRva) {
             __try {
                 const uintptr_t container = *reinterpret_cast<const uintptr_t *>(agent + 0x7A8);
                 const uint16_t id         = BlockId(descRva);
-                return container && id ? gGetBlock(container, id) : 0;
+                const uintptr_t block     = container && id ? gGetBlock(container, id) : 0;
+                // The agent's own block of that type: on the heap, and its descriptor (+0x18) the
+                // type's (docs/re/native/state_blocks.md).
+                const uintptr_t desc = *reinterpret_cast<const uintptr_t *>(gBase + descRva);
+                if (!block || InGameImage(block) || *reinterpret_cast<const uintptr_t *>(block + 0x18) != desc) {
+                    return 0;
+                }
+                return block;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return 0;
@@ -377,7 +401,7 @@ namespace AvatarMP::Game {
                     }
                     std::memcpy(target, source, field.size);
                     *reinterpret_cast<uint8_t *>(block + field.offset - 8) = 1;
-                    if (const uintptr_t node = *reinterpret_cast<const uintptr_t *>(block + field.offset - 0x10)) {
+                    if (const uintptr_t node = *reinterpret_cast<const uintptr_t *>(block + field.offset - 0x10); IsOwnNode(node)) {
                         gMarkDirty(node);
                     }
                 }
@@ -564,8 +588,10 @@ namespace AvatarMP::Game {
                     for (uint32_t q = 0; q + 8 <= sizes[f]; q += 8) {
                         const uint64_t mine = *reinterpret_cast<const uint64_t *>(slot + q);
                         if (LooksLikeAddress(mine)) {
-                            *reinterpret_cast<uint8_t *>(slot + q + 8) = 1; // the dirty byte after the node
-                            gMarkDirty(mine);
+                            if (IsOwnNode(mine)) {
+                                *reinterpret_cast<uint8_t *>(slot + q + 8) = 1; // the dirty byte after the node
+                                gMarkDirty(mine);
+                            }
                             continue;
                         }
                         if (q == 8 && LooksLikeAddress(*reinterpret_cast<const uint64_t *>(slot))) {
