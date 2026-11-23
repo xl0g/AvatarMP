@@ -8,6 +8,8 @@
 #include "shared/features/world/world_npc_entity.h"
 
 #include <core_modules.h>
+
+#include <algorithm>
 #include <networking/replication/client_entities.h>
 
 namespace AvatarMP::Features::World {
@@ -32,6 +34,20 @@ namespace AvatarMP::Features::World {
         _wanted.swap(wanted);
     }
 
+    std::vector<WorldService::Seen> WorldService::Streamed() {
+        std::lock_guard lock(_mutex);
+        std::vector<Seen> out;
+        for (const auto &[id, w] : _wanted) {
+            Seen seen;
+            seen.id      = id;
+            seen.config  = w.config;
+            seen.heading = w.heading;
+            std::copy(std::begin(w.position), std::end(w.position), std::begin(seen.position));
+            out.push_back(std::move(seen));
+        }
+        return out;
+    }
+
     void WorldService::Update(uintptr_t) {
         std::map<uint64_t, Wanted> wanted;
         {
@@ -39,8 +55,19 @@ namespace AvatarMP::Features::World {
             wanted = _wanted;
         }
         for (auto it = _spawned.begin(); it != _spawned.end();) {
-            if (wanted.count(it->first)) {
-                ++it;
+            const auto w = wanted.find(it->first);
+            if (w != wanted.end()) {
+                const float dx = w->second.position[0] - it->second.position[0], dy = w->second.position[1] - it->second.position[1], dz = w->second.position[2] - it->second.position[2];
+                if (dx * dx + dy * dy + dz * dz < 0.25f) {
+                    ++it;
+                    continue;
+                }
+                // Moved by the server's world editor: made again where it is now.
+                if (!it->second.failed) {
+                    Game::DespawnNpcGroup(it->second.group);
+                }
+                Core::Trace("world: server NPC %llu moved: made again", static_cast<unsigned long long>(it->first));
+                it = _spawned.erase(it);
                 continue;
             }
             if (!it->second.failed) {
@@ -58,6 +85,7 @@ namespace AvatarMP::Features::World {
             uintptr_t record      = 0;
             const uintptr_t agent = Game::SpawnNpcAt(w.config.c_str(), w.position, w.heading, &record);
             Spawned &s            = _spawned[id];
+            std::copy(std::begin(w.position), std::end(w.position), std::begin(s.position));
             s.failed              = !record || !Game::ReadNpcGroup(record, s.group);
             s.failedAt            = now;
             Core::Trace("world: server NPC %llu (%s) at %.1f %.1f %.1f: %s", static_cast<unsigned long long>(id), w.config.c_str(), w.position[0], w.position[1], w.position[2],

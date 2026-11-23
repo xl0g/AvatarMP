@@ -4,6 +4,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace AvatarMP::Features::World {
     // The server's NPCs (Shared::Entities::WorldNpcEntity, docs/design/world_sync.md) spawned on our
@@ -16,6 +17,15 @@ namespace AvatarMP::Features::World {
         // The game's server thread, every tick: at most one spawn and the despawns due.
         void Update(uintptr_t worldOwner);
 
+        // Any thread: the server's NPCs streamed to us now (the world editor's list).
+        struct Seen {
+            uint64_t id = 0;
+            std::string config;
+            float position[3] {};
+            float heading = 0.0f;
+        };
+        std::vector<Seen> Streamed();
+
       private:
         struct Wanted {
             std::string config;
@@ -24,6 +34,7 @@ namespace AvatarMP::Features::World {
         };
         struct Spawned {
             uint64_t group[2] {};
+            float position[3] {}; // where it was spawned: moved by the server, it is spawned again
             bool failed       = false;
             uint64_t failedAt = 0; // tried again 5 s after a failure
         };

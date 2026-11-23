@@ -17,6 +17,7 @@
 #include "game/session_start.h"
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/set_look.h"
+#include "shared/rpc/world_edit.h"
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
@@ -226,7 +227,7 @@ namespace AvatarMP::Core {
     }
 
     bool Application::OverlayHasInput() const {
-        return _connectWindowVisible || _lookEditorVisible || GetChatBox().IsInputActive();
+        return _connectWindowVisible || _lookEditorVisible || _worldEditorVisible || GetChatBox().IsInputActive();
     }
 
     void Application::QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -421,6 +422,10 @@ namespace AvatarMP::Core {
                 }
             }
             _testNpcOut = !_testNpcOut;
+            return;
+        }
+        if (down && vk == VK_F7) {
+            _worldEditorVisible = !_worldEditorVisible;
             return;
         }
         if (down && vk == VK_F8) {
@@ -792,6 +797,9 @@ namespace AvatarMP::Core {
             }
             DrawNametags();
             GetChatBox().Render();
+            if (_worldEditorVisible) {
+                DrawWorldEditor();
+            }
             if (_lookEditorVisible) {
                 DrawLookEditor();
             }
@@ -1215,6 +1223,100 @@ namespace AvatarMP::Core {
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
+        }
+        ImGui::End();
+    }
+
+    void Application::SendWorldEdit(uint8_t action, uint64_t id, const std::string &config, bool atPlayer) {
+        auto *net = GetNetworkingEngine()->GetNetworkClient();
+        if (!net || net->GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
+            return;
+        }
+        Shared::RPC::WorldEdit edit;
+        edit.action = action;
+        edit.id     = id;
+        edit.config = config;
+        if (atPlayer) {
+            // 3 m in front of us, facing us.
+            Game::LocalPlayerState local;
+            if (!Game::ReadLocalPlayer(local)) {
+                return;
+            }
+            edit.position[0] = local.position[0] + 3.0f * std::sin(local.heading);
+            edit.position[1] = local.position[1];
+            edit.position[2] = local.position[2] + 3.0f * std::cos(local.heading);
+            edit.heading     = local.heading + 3.14159265f;
+        }
+        net->BroadcastRPC(edit);
+        Trace("world editor: action %u, NPC %llu, config %s", action, static_cast<unsigned long long>(id), config.c_str());
+    }
+
+    void Application::DrawWorldEditor() {
+        ImGui::SetNextWindowSize(ImVec2(520.0f, 640.0f), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("World editor", &_worldEditorVisible)) {
+            ImGui::End();
+            return;
+        }
+        ImGui::TextWrapped("What you put here is the server's: every player sees it, and the server keeps it (world.json). Allowed to the players in server.json \"editors\" (everyone while it is empty).");
+        ImGui::SeparatorText("Put an NPC");
+        ImGui::InputTextWithHint("##filter", "search a config (navi_, human_, wildlife_...)", _worldEditorFilter, sizeof(_worldEditorFilter));
+        const auto names = Game::NpcConfigNames();
+        if (names.empty()) {
+            ImGui::TextDisabled("The NPC configs are read once you are in the world.");
+        }
+        else if (ImGui::BeginListBox("##configs", ImVec2(-1.0f, 240.0f))) {
+            const std::string filter = _worldEditorFilter;
+            int shown                = 0;
+            for (const auto &name : names) {
+                if (!filter.empty() && name.find(filter) == std::string::npos) {
+                    continue;
+                }
+                if (++shown > 400) {
+                    ImGui::TextDisabled("... narrow the search");
+                    break;
+                }
+                if (ImGui::Selectable(name.c_str(), name == _worldEditorConfig)) {
+                    _worldEditorConfig = name;
+                }
+            }
+            ImGui::EndListBox();
+        }
+        ImGui::BeginDisabled(_worldEditorConfig.empty());
+        if (ImGui::Button("Put it 3 m in front of me")) {
+            SendWorldEdit(Shared::RPC::WorldEdit::AddNpc, 0, _worldEditorConfig, true);
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", _worldEditorConfig.empty() ? "pick a config" : _worldEditorConfig.c_str());
+
+        ImGui::SeparatorText("The server's NPCs around you");
+        Game::LocalPlayerState local;
+        const bool hasLocal = Game::ReadLocalPlayer(local);
+        auto npcs           = _worldService.Streamed();
+        const auto distance = [&](const Features::World::WorldService::Seen &n) {
+            const float dx = n.position[0] - local.position[0], dy = n.position[1] - local.position[1], dz = n.position[2] - local.position[2];
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        };
+        if (hasLocal) {
+            std::sort(npcs.begin(), npcs.end(), [&](const auto &a, const auto &b) {
+                return distance(a) < distance(b);
+            });
+        }
+        if (npcs.empty()) {
+            ImGui::TextDisabled("None within 300 m.");
+        }
+        for (const auto &npc : npcs) {
+            ImGui::PushID(static_cast<int>(npc.id));
+            ImGui::Text("%-44s %5.0f m", npc.config.c_str(), hasLocal ? distance(npc) : 0.0f);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Move here")) {
+                SendWorldEdit(Shared::RPC::WorldEdit::MoveNpc, npc.id, npc.config, true);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Remove")) {
+                SendWorldEdit(Shared::RPC::WorldEdit::RemoveNpc, npc.id, npc.config, false);
+            }
+            ImGui::PopID();
         }
         ImGui::End();
     }

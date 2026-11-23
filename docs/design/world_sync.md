@@ -55,6 +55,17 @@ Two players at the same spot see different agents, at different places, doing di
 
 The client keeps the last `world_population` it was told in `AvatarMP/world_population.txt`, and applies it from its start. The rules come with the connection, in the same second the world starts to load. So on the very first start on a `"server"` server, the world may be peopled once.
 
+| `editors` | Nicknames allowed to use the in-game world editor (F7); empty: everyone |
+
+### The world editor (F7)
+
+v1 (2026-11-23): pick an NPC config (search over the game's 1,809), put it 3 m in front of you, and move or remove the server's NPCs around you. Edits go to the server (`Shared::RPC::WorldEdit`). It checks `editors`, applies them to the WorldNpc entities and keeps them in `world.json` beside it, read again at its start. Clients respawn an NPC the server moved.
+
+Still to come:
+- NPCs playing an animation or activity in a loop (reverse: how the game starts an activity by name);
+- props, from the static analysis of the prop system (`world_control.md` §2);
+- removing what the level itself places. The coffee drinkers of a Resistance base, for instance, are level decor: they are there in solo too, are no agents, and stream with the level.
+
 Later, per category (wildlife, villagers, enemies, base staff): off, native-and-shared (the game picks around a player, the server spreads it), or server-defined zones and spawn points (then the world editor).
 
 ## Steps, each measured with the census before and after

@@ -111,6 +111,9 @@ namespace AvatarMP::Game {
         std::mutex gMountConfigMutex;
         std::string gMountConfig[2];
 
+        // Every NPC config name in the database (the world editor's list), once it is read.
+        std::vector<std::string> gConfigNames;
+
         // How fit a mount config's name is to give a remote player's mount (lower is better): the plain
         // friendly one, not a quest, expansion, NG+, debug or rider-included variant.
         // Configs made to be ridden end in "_mounted"/"_mount" (wildlife_direhorse_friendly_mounted,
@@ -205,6 +208,10 @@ namespace AvatarMP::Game {
                     fprintf(file, "%016llX%016llX  %p  mount %2d  %s\n", static_cast<unsigned long long>(uuid0), static_cast<unsigned long long>(uuid1), reinterpret_cast<void *>(config),
                         static_cast<int>(mountType), name);
                     ++named;
+                    {
+                        std::lock_guard lock(gMountConfigMutex);
+                        gConfigNames.emplace_back(name);
+                    }
                     if (mountType <= 1) {
                         std::lock_guard lock(gMountConfigMutex);
                         std::string &best = gMountConfig[mountType];
@@ -1563,6 +1570,13 @@ namespace AvatarMP::Game {
             return;
         }
         CallDespawn(manager, group);
+    }
+
+    std::vector<std::string> NpcConfigNames() {
+        std::lock_guard lock(gMountConfigMutex);
+        std::vector<std::string> names = gConfigNames;
+        std::sort(names.begin(), names.end());
+        return names;
     }
 
     std::string MountConfigOf(int type) {

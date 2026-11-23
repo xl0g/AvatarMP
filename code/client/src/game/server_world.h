@@ -90,4 +90,6 @@ namespace AvatarMP::Game {
     // The NPC config the game makes a mount of that type from (0 ikran, 1 direhorse: cfg+0x7A8), found
     // in the config database once it is read; empty before.
     std::string MountConfigOf(int type);
+    // Every NPC config name in the game's database, sorted (empty until it is read, in the world).
+    std::vector<std::string> NpcConfigNames();
 } // namespace AvatarMP::Game

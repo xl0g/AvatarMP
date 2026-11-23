@@ -36,6 +36,8 @@ int main(int argc, char **argv) {
         ConfigField {"time_frozen", ConfigFieldType::Bool, false, false, false, {}, "Time stopped at time_hour"},
         ConfigField {"ambient_npcs", ConfigFieldType::Bool, true, false, false, {}, "The game's ambient NPCs"},
         ConfigField {"world_population", ConfigFieldType::String, std::string("native"), false, false, {}, "Who peoples the world: native (each player's game: wildlife, villagers, enemies, base staff, not shared) or server (only world_npcs)"},
+        ConfigField {"editors", ConfigFieldType::Json, nlohmann::json::array(), false, false, {},
+            "Nicknames allowed to edit the world in game (NPCs put, moved, removed; kept in world.json); empty: everyone"},
         ConfigField {"world_npcs", ConfigFieldType::Json, nlohmann::json::array(), false, false, {},
             "NPCs the server puts in the world, every player sees the same: [{\"config\": name, \"position\": [x, y, z], \"heading\": radians}]"},
         ConfigField {"spawn", ConfigFieldType::Json, nlohmann::json::array(), false, false, {}, "[x, y, z, heading]: where players are put on entering the world; empty: where their game puts them"},

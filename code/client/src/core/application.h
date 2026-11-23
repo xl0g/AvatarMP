@@ -125,6 +125,12 @@ namespace AvatarMP::Core {
         // The appearance editor.
         void DrawLookEditor();
         bool _lookEditorVisible = false;
+        // F7: the world editor (docs/design/world_sync.md): the server's NPCs put, moved, removed.
+        void DrawWorldEditor();
+        void SendWorldEdit(uint8_t action, uint64_t id, const std::string &config, bool atPlayer);
+        bool _worldEditorVisible = false;
+        char _worldEditorFilter[64] {};
+        std::string _worldEditorConfig;
         bool _lookEditorFilled  = false;
         Shared::Entities::PlayerLook _editLook;
         Shared::Entities::PlayerLook _wornLook; // the look our character was last given
