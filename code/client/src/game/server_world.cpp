@@ -1850,6 +1850,27 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    std::string WalkNpcTo(uintptr_t agent, const float position[3], float speed) {
+        NavPos navPos {};
+        if (!ProjectNav(agent, position, &navPos)) {
+            return "off the nav-mesh";
+        }
+        uintptr_t action = 0, target = 0;
+        if (!CallPushMoveTo(agent, &navPos, speed, &action, &target)) {
+            return "the move order was refused";
+        }
+        // Our references on the action and its target: released at once, the game keeps its own.
+        if (target) {
+            gRelease(target);
+        }
+        if (action) {
+            gRelease(action);
+        }
+        char out[96];
+        std::snprintf(out, sizeof(out), "walking to %.1f %.1f %.1f at %.1f m/s", navPos.x, navPos.y, navPos.z, speed);
+        return out;
+    }
+
     bool SetNpcActivity(uintptr_t record, const std::string &state) {
         if (state.empty()) {
             gActivityLoops.erase(record);

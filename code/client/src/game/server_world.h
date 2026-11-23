@@ -99,6 +99,9 @@ namespace AvatarMP::Game {
     // Game's server thread: the NPC of a spawn record plays an animation state of its graph in a loop
     // (given again whenever it ends; empty: back to its own behaviour), docs/re/npc_activities.md.
     bool SetNpcActivity(uintptr_t record, const std::string &state);
+    // Game's server thread: the agent walks there by itself, as the game's own NPCs do (a locked
+    // MoveTo order on the nav-mesh, speed in m/s); nothing placed, no animation written.
+    std::string WalkNpcTo(uintptr_t agent, const float position[3], float speed);
     // Every NPC config name in the game's database, sorted (empty until it is read, in the world).
     std::vector<std::string> NpcConfigNames();
 } // namespace AvatarMP::Game

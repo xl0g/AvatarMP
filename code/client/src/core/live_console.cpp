@@ -470,6 +470,7 @@ namespace AvatarMP::Core::LiveConsole {
   cfg <agent>                 its NPC config name
   chars                       remote characters: cN server agent, rN replica, pN player id
   census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
+  s walk <metres> <m/s>       the test NPC walks ahead by itself (native move order)
   pick <config> | canim <state>  the nearest client agent of a config; its graph asked into a state
   s anim [state]              the test NPC plays an animation state in a loop (none: stop)
   s npc <config>              an NPC 4 m in front of us: npca (agent), npcr (spawn record)
@@ -780,6 +781,23 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     c.vars["npcr"] = record;
                 }
                 Out("  npca = 0x%llx (agent), npcr = 0x%llx (record)", static_cast<unsigned long long>(agent), static_cast<unsigned long long>(record));
+            }
+            else if (cmd == "walk") {
+                // s walk <metres> <m/s>: the test NPC (npca) walks that far ahead of where it faces.
+                uint64_t agent = 0;
+                {
+                    std::lock_guard lock(c.varsMutex);
+                    agent = c.vars.count("npca") ? c.vars["npca"] : 0;
+                }
+                float at[3] {}, heading = 0.0f;
+                if (words.size() < 3 || !agent || !ReadRaw(agent + 0x94, at, sizeof(at)) || !ReadRaw(agent + 0xA0, &heading, 4)) {
+                    error = "s walk <metres> <m/s> (after s npc)";
+                    return fail();
+                }
+                const float metres = std::strtof(words[1].c_str(), nullptr), speed = std::strtof(words[2].c_str(), nullptr);
+                at[0] += metres * std::sin(heading);
+                at[2] += metres * std::cos(heading);
+                Out("  %s", Game::WalkNpcTo(agent, at, speed).c_str());
             }
             else if (cmd == "pick") {
                 // pick <config>: the nearest client agent of that config animated lately: let ca.
