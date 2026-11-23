@@ -2,6 +2,7 @@
 
 #include "guest_movement.h"
 
+#include "core/test_switches.h"
 #include "core/trace.h"
 #include "toggles.h"
 
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <iterator>
 #include <mutex>
 #include <unordered_map>
@@ -228,8 +230,17 @@ namespace AvatarMP::Game {
             ULONGLONG at = 0;
             uint32_t seq = 0; // one more per block received
         };
+        // The blocks received lately, by arrival time: a mounted character's block is built from them
+        // every server tick, kRenderDelayMs in the past (SampleValues).
+        struct Sample {
+            ULONGLONG at = 0;
+            uint8_t packed[kMaxPacked] {};
+        };
+        constexpr size_t kHistory          = 16;
+        constexpr ULONGLONG kRenderDelayMs = 100;
         struct Remote {
             Latest latest[kKindCount];
+            std::deque<Sample> history[kKindCount];
             uint32_t fedSeq[kKindCount] {}; // the last block of each kind handed to the receiver
             MovementKind lastKind = MovementKind::None;
             ULONGLONG lastAt      = 0;
@@ -303,6 +314,84 @@ namespace AvatarMP::Game {
                 remote.fedSeq[IndexOf(info.kind)] = latest.seq;
             }
             std::memcpy(values, latest.packed, info.packed);
+            float rider[3];
+            std::memcpy(rider, values + info.riderAt, sizeof(rider));
+            if (!Rebase(playerId, remote, rider, shown, now)) {
+                *rebasing = true;
+                return false;
+            }
+            for (const size_t at : {info.riderAt, info.mountAt}) {
+                if (at == kNoField) {
+                    continue;
+                }
+                float position[3];
+                std::memcpy(position, values + at, sizeof(position));
+                for (int i = 0; i < 3; ++i) {
+                    position[i] += remote.offset[i];
+                }
+                std::memcpy(values + at, position, sizeof(position));
+            }
+            return true;
+        }
+
+        // A block for this server tick: the received ones, played kRenderDelayMs behind their
+        // arrival, the positions (rider, mount) and the mount's angles interpolated between the two
+        // around that time, every other value the earlier one's. The block then moves evenly every
+        // tick: handed over as it arrived (every 50-66 ms, on 33 ms ticks), it moved 0 then 1-2 m
+        // in a tick, and the server's 100 ms relay gave observers a speed changing in steps of
+        // +-30% (measured live, 2026-11-23), which the mount's gait and the rider on its saddle
+        // showed as bouncing. False when there is none fresh or while rebasing.
+        bool SampleValues(uint64_t playerId, const KindInfo &info, const float *shown, ULONGLONG now, uint8_t *values, bool *rebasing) {
+            *rebasing = false;
+            std::lock_guard lock(gRemoteMutex);
+            const auto it = gRemote.find(playerId);
+            if (it == gRemote.end()) {
+                return false;
+            }
+            Remote &remote     = it->second;
+            const auto &history = remote.history[IndexOf(info.kind)];
+            if (history.empty() || now - history.back().at > kFreshMs) {
+                return false;
+            }
+            const ULONGLONG renderAt = now - kRenderDelayMs;
+            size_t later             = 0;
+            while (later < history.size() && history[later].at <= renderAt) {
+                ++later;
+            }
+            if (later == 0 || later == history.size()) {
+                // Before the first (a stretch starting) or past the last (late blocks): that one.
+                std::memcpy(values, history[later == 0 ? 0 : history.size() - 1].packed, info.packed);
+            }
+            else {
+                const Sample &a = history[later - 1];
+                const Sample &b = history[later];
+                const float t   = static_cast<float>(renderAt - a.at) / static_cast<float>(b.at - a.at);
+                std::memcpy(values, a.packed, info.packed);
+                for (const size_t at : {info.riderAt, info.mountAt}) {
+                    if (at == kNoField) {
+                        continue;
+                    }
+                    float pa[3], pb[3];
+                    std::memcpy(pa, a.packed + at, sizeof(pa));
+                    std::memcpy(pb, b.packed + at, sizeof(pb));
+                    for (int i = 0; i < 3; ++i) {
+                        pa[i] += (pb[i] - pa[i]) * t;
+                    }
+                    std::memcpy(values + at, pa, sizeof(pa));
+                }
+                // The mount's angles (+0xE0, radians), the shorter way round.
+                if (const size_t at = info.kind == MovementKind::Riding ? PackedAt(kRiding, 0xE0) : PackedAt(kFlying, 0xE0); at != kNoField) {
+                    float ea[3], eb[3];
+                    std::memcpy(ea, a.packed + at, sizeof(ea));
+                    std::memcpy(eb, b.packed + at, sizeof(eb));
+                    for (int i = 0; i < 3; ++i) {
+                        float d = eb[i] - ea[i];
+                        d -= 6.2831853f * std::floor((d + 3.14159265f) / 6.2831853f);
+                        ea[i] += d * t;
+                    }
+                    std::memcpy(values + at, ea, sizeof(ea));
+                }
+            }
             float rider[3];
             std::memcpy(rider, values + info.riderAt, sizeof(rider));
             if (!Rebase(playerId, remote, rider, shown, now)) {
@@ -833,6 +922,18 @@ namespace AvatarMP::Game {
         auto &latest  = remote.latest[IndexOf(kind)];
         std::memcpy(latest.packed, data.data() + 2, info->packed);
         latest.at       = now;
+        auto &history   = remote.history[IndexOf(kind)];
+        if (!history.empty() && now - history.back().at > kFreshMs) {
+            history.clear(); // a new stretch of this kind: nothing to interpolate from before it
+        }
+        if (history.empty() || history.back().at < now) {
+            history.emplace_back();
+            if (history.size() > kHistory) {
+                history.pop_front();
+            }
+        }
+        history.back().at = now; // two in one ms: the later wins
+        std::memcpy(history.back().packed, data.data() + 2, info->packed);
         ++latest.seq;
         remote.lastKind = kind;
         remote.lastAt   = now;
@@ -910,7 +1011,10 @@ namespace AvatarMP::Game {
         const ULONGLONG now = GetTickCount64();
         uint8_t values[kMaxPacked];
         bool rebasing = false, already = false;
-        if (!TakeValues(playerId, *info, shown, now, values, &rebasing, &already)) {
+        // Resampled: a new block every tick (SampleValues). Else (switch off, for A/B) the latest
+        // as it arrived, once.
+        const bool resample = Core::TestSwitches::gRideResample.load();
+        if (!(resample ? SampleValues(playerId, *info, shown, now, values, &rebasing) : TakeValues(playerId, *info, shown, now, values, &rebasing, &already))) {
             return rebasing ? DriveResult::Rebasing : DriveResult::Stale;
         }
         // A block is handed to the receiver once, when it arrives, as the guest's own game sends it:

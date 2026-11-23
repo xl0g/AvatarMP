@@ -8,6 +8,7 @@ namespace AvatarMP::Core::TestSwitches {
     inline std::atomic_bool gMountAnimCopy {true}; // the sender's mount animation variables onto a native rider's mount replica
     inline std::atomic_bool gRiderAnimCopy {true}; // the sender's animation variables onto a rider's replica while it rides
     inline std::atomic_bool gExtraBlocks {true};   // the owner's extra state blocks (14, 82) into remote characters' blocks
+    inline std::atomic_bool gRideResample {true};  // riding/flying blocks resampled every server tick (else the latest, once)
 
     // Main thread, every frame.
     void Poll();

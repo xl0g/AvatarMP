@@ -36,7 +36,7 @@ namespace AvatarMP::Core::TestSwitches {
             return;
         }
         gLast = text.str();
-        bool mountCopy = true, riderCopy = true, extraBlocks = true;
+        bool mountCopy = true, riderCopy = true, extraBlocks = true, rideResample = true;
         std::istringstream lines(gLast);
         std::string name;
         int value = 1;
@@ -50,9 +50,13 @@ namespace AvatarMP::Core::TestSwitches {
             else if (name == "extra_blocks") {
                 extraBlocks = value != 0;
             }
+            else if (name == "ride_resample") {
+                rideResample = value != 0;
+            }
         }
         Set(gMountAnimCopy, "mount_anim_copy", mountCopy);
         Set(gRiderAnimCopy, "rider_anim_copy", riderCopy);
         Set(gExtraBlocks, "extra_blocks", extraBlocks);
+        Set(gRideResample, "ride_resample", rideResample);
     }
 } // namespace AvatarMP::Core::TestSwitches
