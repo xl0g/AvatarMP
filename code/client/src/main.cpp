@@ -1,6 +1,7 @@
 #include <utils/safe_win32.h>
 
 #include "core/application.h"
+#include "core/game_module.h"
 #include "core/trace.h"
 #include "game/session_start.h"
 
@@ -25,6 +26,8 @@ extern "C" void __declspec(dllexport) InitClient(const wchar_t *projectPath) {
     MH_Initialize();
     hook::set_base();
     Trace("MinHook ready");
+    // The game module (AvatarMPGame.dll) before anything calls it: the session start below does.
+    AvatarMP::Core::GameModule::Load();
     // At once, before the game shows its boot screens: they are skipped from its frame update.
     AvatarMP::Game::InitSessionStart();
 

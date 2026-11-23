@@ -2,7 +2,7 @@
 
 #include "live_console.h"
 
-#include "application.h"
+#include "project_path.h"
 #include "trace.h"
 
 #include "game/player_clone.h"

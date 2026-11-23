@@ -56,7 +56,7 @@ namespace AvatarMP::Features::Player {
     }
 
     bool MountAdapter::Wants(const Mount &wanted) {
-        return wanted.mounted && wanted.type <= 1 && !Game::gFallbackPuppetMounts.load() && NM::Resolve();
+        return wanted.mounted && wanted.type <= 1 && !Game::Toggle(Game::ToggleId::FallbackPuppetMounts).load() && NM::Resolve();
     }
 
     void MountAdapter::Fail(uint64_t playerId, const char *why) {

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "shared/features/player/player_entity.h"
+#include "shared/features/player/player_data.h"
 
 #include <cstdint>
 

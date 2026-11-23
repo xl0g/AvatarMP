@@ -26,6 +26,7 @@ if [[ ! -f "$repo/_external/redist/msvcp140.dll" ]]; then
 fi
 
 mkdir -p "$game/AvatarMP"
+core_before=$(sha256sum "$game/AvatarMP/AvatarMPClient.dll" 2>/dev/null | cut -c1-64 || true)
 # rsync replaces files instead of writing into them, so a game still running keeps its copies.
 # CEF's software Vulkan would take the place of the one vkd3d-proton needs.
 rsync -a --exclude dinput8.dll --exclude afop_dump.exe --exclude '*.flag' --exclude logs --exclude trace.log --exclude 'vulkan-1.dll' --exclude 'vk_swiftshader*' "$bin/" "$game/AvatarMP/"
@@ -38,6 +39,18 @@ cp "$repo/data/baseline.save" "$game/AvatarMP/baseline.save"
 mkdir -p "$game/AvatarMP/trace_sets"
 rsync -a "$repo/tools/re/trace_sets/" "$game/AvatarMP/trace_sets/"
 echo "Deployed to $game"
+
+# A game running loads the new game module at once (code/client/src/core/game_module.h): the flag
+# asks for the reload. The core (AvatarMPClient.dll) is only read at start.
+if pgrep -x afop.exe >/dev/null 2>&1 || pgrep -f 'AFOP/afop.exe' >/dev/null 2>&1; then
+    touch "$game/AvatarMP/reload.flag"
+    echo "Game running: game module reload requested"
+    if [[ -n $core_before && $core_before != $(sha256sum "$bin/AvatarMPClient.dll" | cut -c1-64) ]]; then
+        echo "The core (AvatarMPClient.dll) changed too: it takes effect on the next game start"
+    fi
+else
+    rm -f "$game/AvatarMP/reload.flag"
+fi
 
 if [[ ${1:-} == --registry ]]; then
     key='HKCU\Software\Wine\AppDefaults\afop.exe\DllOverrides'

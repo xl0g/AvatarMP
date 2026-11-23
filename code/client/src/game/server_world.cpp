@@ -6,7 +6,7 @@
 #include "player_clone.h"
 
 #include "core/live_console.h"
-#include "core/application.h"
+#include "core/project_path.h"
 #include "core/profile.h"
 #include "core/trace.h"
 

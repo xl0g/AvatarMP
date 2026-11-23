@@ -5,10 +5,9 @@
 
 #include "features/player/player.h"
 #include "call_trace.h"
-#include "live_console.h"
+#include "game_module.h"
 #include "checks.h"
 #include "watchdog.h"
-#include "test_switches.h"
 #include "trace.h"
 
 #include "game/guest_movement.h"
@@ -142,23 +141,14 @@ namespace AvatarMP::Core {
         }
         Shared::Entities::RegisterEntities();
         Features::Player::PlayerService::Install();
-        Game::InitLocalPlayer();
-        Game::InitServerWorld();
-        Game::InitCamera();
-        Game::InitPuppetAnimation();
-        Game::InitNativePlayers();
-        // The native mount steps check their functions' first bytes once, now: later, a call trace
-        // (core/call_trace.h) hooking the same functions made them look foreign (2026-11-21).
-        Game::NativeMount::Resolve();
+        // The save guard first and from the start, not from the connection: the game stored to the
+        // save before it (the baseline save was rewritten at 22:10 on 2026-11-22, before any session).
+        // It stays in this DLL: a reload of the game module never leaves the save unguarded.
         Game::InitSessionGuard();
-        // From the start, not from the connection: the game stored to the save before it (the
-        // baseline save was rewritten at 22:10 on 2026-11-22, before any session).
         Game::BlockSaving();
         Game::InitSessionStart();
-        Game::InitShots(0);
-        Game::InitMounts();
-        Game::InitPvp();
-        Game::InitHumanCamera();
+        // The game module's Init (core/game_module.h: again after each reload).
+        GameModule::Init();
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
             // Done to our own character by the server's commands (/tp, /heal, /revive).
             net->RegisterRPC<Shared::RPC::PlayerAction>([](const Shared::RPC::PlayerAction &action, MafiaNet::Packet *) {
@@ -772,8 +762,7 @@ namespace AvatarMP::Core {
         Watchdog::Start();
         Watchdog::Beat();
         CallTrace::Poll();
-        LiveConsole::Poll();
-        TestSwitches::Poll();
+        GameModule::Poll();
         Game::MeasureNativeRiders();
         GetImGUI()->PushWidget([this]() {
             Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_RIGHT_BOTTOM, fmt::format("AvatarMP {}", AvatarMP::Version::rel));
@@ -1152,30 +1141,30 @@ namespace AvatarMP::Core {
                     ImGui::BulletText("%s", line.c_str());
                 }
                 ImGui::SeparatorText("What you see of others");
-                bool weapons = Game::gToggleWeapons.load(), puppetMounts = Game::gFallbackPuppetMounts.load(), looks = Game::gToggleLooks.load();
-                bool features = Game::gToggleFeatures.load(), gear = Game::gToggleGear.load();
-                bool nativeMove = Game::gToggleNativeMove.load();
+                bool weapons = Game::Toggle(Game::ToggleId::Weapons).load(), puppetMounts = Game::Toggle(Game::ToggleId::FallbackPuppetMounts).load(), looks = Game::Toggle(Game::ToggleId::Looks).load();
+                bool features = Game::Toggle(Game::ToggleId::Features).load(), gear = Game::Toggle(Game::ToggleId::Gear).load();
+                bool nativeMove = Game::Toggle(Game::ToggleId::NativeMove).load();
                 if (ImGui::Checkbox("Their movement, the co-op way", &nativeMove)) {
-                    Game::gToggleNativeMove = nativeMove;
+                    Game::Toggle(Game::ToggleId::NativeMove) = nativeMove;
                 }
-                bool lookRequests = Game::gToggleLookRequests.load();
+                bool lookRequests = Game::Toggle(Game::ToggleId::LookRequests).load();
                 if (ImGui::Checkbox("Their outfit changes, the co-op way", &lookRequests)) {
-                    Game::gToggleLookRequests = lookRequests;
+                    Game::Toggle(Game::ToggleId::LookRequests) = lookRequests;
                 }
                 if (ImGui::Checkbox("Their weapons", &weapons)) {
-                    Game::gToggleWeapons = weapons;
+                    Game::Toggle(Game::ToggleId::Weapons) = weapons;
                 }
                 if (ImGui::Checkbox("Their body and outfits", &looks)) {
-                    Game::gToggleLooks = looks;
+                    Game::Toggle(Game::ToggleId::Looks) = looks;
                 }
                 if (ImGui::Checkbox("Their hair and tattoos", &features)) {
-                    Game::gToggleFeatures = features;
+                    Game::Toggle(Game::ToggleId::Features) = features;
                 }
                 if (ImGui::Checkbox("Their gear", &gear)) {
-                    Game::gToggleGear = gear;
+                    Game::Toggle(Game::ToggleId::Gear) = gear;
                 }
                 if (ImGui::Checkbox("Their mount: old puppet fallback", &puppetMounts)) {
-                    Game::gFallbackPuppetMounts = puppetMounts;
+                    Game::Toggle(Game::ToggleId::FallbackPuppetMounts) = puppetMounts;
                 }
                 Hint("Off: riders are seated on their own mount by the game (co-op way). On: a puppet mount placed by hand, the rider idle on it.");
                 ImGui::SeparatorText("PvP");

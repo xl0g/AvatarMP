@@ -2,7 +2,7 @@
 
 #include "test_switches.h"
 
-#include "application.h"
+#include "project_path.h"
 #include "trace.h"
 
 #include <fstream>

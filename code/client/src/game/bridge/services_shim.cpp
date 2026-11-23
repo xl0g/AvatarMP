@@ -1,0 +1,127 @@
+#include <utils/safe_win32.h>
+
+#include "core_services.h"
+
+#include "core/checks.h"
+#include "core/live_console.h"
+#include "core/profile.h"
+#include "core/project_path.h"
+#include "core/test_switches.h"
+#include "core/trace.h"
+#include "game/session_guard.h"
+#include "game/toggles.h"
+
+#include <MinHook.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+
+// The game module's side of core_services.h: the core functions the game code calls (Core::Trace,
+// Checks::Record, ProfileAdd, ...) and MinHook's, each forwarded to the core. Before Attach (or if
+// a call comes from another thread while the module is reloaded), they do nothing.
+namespace {
+    std::atomic<const AvatarMP::Game::CoreServices *> gServices {nullptr};
+
+    const AvatarMP::Game::CoreServices *Services() {
+        return gServices.load(std::memory_order_acquire);
+    }
+} // namespace
+
+namespace AvatarMP::Core {
+    std::string gProjectPath;
+
+    void Trace(const char *format, ...) {
+        const auto *s = Services();
+        if (!s) {
+            return;
+        }
+        char text[4096];
+        va_list args;
+        va_start(args, format);
+        std::vsnprintf(text, sizeof(text), format, args);
+        va_end(args);
+        s->trace(text);
+    }
+
+    void DescribeAddress(const void *address, char *out, size_t size) {
+        if (const auto *s = Services()) {
+            s->describeAddress(address, out, size);
+            return;
+        }
+        std::snprintf(out, size, "%p", address);
+    }
+
+    void ProfileAdd(ProfileSlot slot, int64_t ticks) {
+        if (const auto *s = Services()) {
+            s->profileAdd(static_cast<int>(slot), ticks);
+        }
+    }
+
+    namespace Checks {
+        void Record(const char *name, bool pass, float badness, const char *detailFormat, ...) {
+            const auto *s = Services();
+            if (!s) {
+                return;
+            }
+            char detail[1024];
+            va_list args;
+            va_start(args, detailFormat);
+            std::vsnprintf(detail, sizeof(detail), detailFormat, args);
+            va_end(args);
+            s->checkRecord(name, pass, badness, detail);
+        }
+    } // namespace Checks
+} // namespace AvatarMP::Core
+
+namespace AvatarMP::Game {
+    // The save guard stays in the core (never unloaded): these reach it.
+    void SilencePersistence(uintptr_t pc) {
+        if (const auto *s = Services()) {
+            s->silencePersistence(pc);
+        }
+    }
+    void UnsilencePersistence(uintptr_t pc) {
+        if (const auto *s = Services()) {
+            s->unsilencePersistence(pc);
+        }
+    }
+
+    void Attach(const CoreServices *services) {
+        if (!services || services->version != kCoreServicesVersion) {
+            return;
+        }
+        Core::gProjectPath = services->projectPath;
+        gServices.store(services, std::memory_order_release);
+        Core::Trace("game module attached (built %s %s)", __DATE__, __TIME__);
+    }
+
+    std::atomic_bool &Toggle(ToggleId id) {
+        return ToggleOf(id);
+    }
+
+    void PollFrame() {
+        Core::TestSwitches::Poll();
+        Core::LiveConsole::Poll();
+    }
+} // namespace AvatarMP::Game
+
+extern "C" {
+MH_STATUS WINAPI MH_CreateHook(LPVOID target, LPVOID detour, LPVOID *original) {
+    const auto *s = Services();
+    return s ? static_cast<MH_STATUS>(s->createHook(target, detour, original)) : MH_ERROR_NOT_INITIALIZED;
+}
+MH_STATUS WINAPI MH_EnableHook(LPVOID target) {
+    const auto *s = Services();
+    return s ? static_cast<MH_STATUS>(s->enableHook(target)) : MH_ERROR_NOT_INITIALIZED;
+}
+MH_STATUS WINAPI MH_DisableHook(LPVOID target) {
+    const auto *s = Services();
+    return s ? static_cast<MH_STATUS>(s->disableHook(target)) : MH_ERROR_NOT_INITIALIZED;
+}
+MH_STATUS WINAPI MH_RemoveHook(LPVOID target) {
+    const auto *s = Services();
+    return s ? static_cast<MH_STATUS>(s->removeHook(target)) : MH_ERROR_NOT_INITIALIZED;
+}
+}

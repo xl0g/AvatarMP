@@ -1,28 +1,19 @@
 # Features are globbed: adding one never edits this file (project_architecture.md 2.1).
 file(GLOB_RECURSE AVATARMP_CLIENT_FEATURES CONFIGURE_DEPENDS "src/features/*/*.cpp")
 
-set(AVATARMP_CLIENT_FILES
-    src/main.cpp
-    src/core/application.cpp
-    src/core/profile.cpp
-    ../shared/register_entities.cpp
-    src/core/dump.cpp
-    src/core/trace.cpp
-    src/core/checks.cpp
-    src/core/call_trace.cpp
+# The game module: everything that reads or drives the game, rebuilt and reloaded while the game
+# runs (src/core/game_module.h). It links nothing of the Framework (headers only: a second copy
+# of its singletons would split them); it reaches the core through game/bridge/core_services.h.
+set(AVATARMP_GAME_FILES
+    src/game/bridge/services_shim.cpp
     src/core/live_console.cpp
     src/core/test_switches.cpp
-    src/core/watchdog.cpp
-    src/core/hooks/direct_input.cpp
-    src/core/hooks/swap_chain.cpp
     src/game/camera.cpp
     src/game/local_player.cpp
     src/game/patterns.cpp
     src/game/appearance.cpp
     src/game/player_clone.cpp
     src/game/puppet_animation.cpp
-    src/game/session_guard.cpp
-    src/game/session_start.cpp
     src/game/weapons.cpp
     src/game/mounts.cpp
     src/game/native_mount.cpp
@@ -32,13 +23,43 @@ set(AVATARMP_CLIENT_FILES
     src/game/human_camera.cpp
     src/game/server_world.cpp
     src/game/state_probe.cpp
+)
+add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})
+target_include_directories(AvatarMPGame PRIVATE src
+    $<TARGET_PROPERTY:Framework::Client,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_definitions(AvatarMPGame PRIVATE $<TARGET_PROPERTY:Framework::Client,INTERFACE_COMPILE_DEFINITIONS>)
+target_compile_options(AvatarMPGame PRIVATE $<TARGET_PROPERTY:Framework::Client,INTERFACE_COMPILE_OPTIONS>)
+# Its MinHook calls go to the core's (game/bridge/services_shim.cpp), under names of their own: the
+# core links MinHook itself, and this DLL exports every symbol.
+target_compile_definitions(AvatarMPGame PRIVATE MH_CreateHook=AvatarMPGame_MH_CreateHook MH_EnableHook=AvatarMPGame_MH_EnableHook
+    MH_DisableHook=AvatarMPGame_MH_DisableHook MH_RemoveHook=AvatarMPGame_MH_RemoveHook)
+set_target_properties(AvatarMPGame PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+target_link_options(AvatarMPGame PRIVATE /SAFESEH:NO /MANIFEST:NO)
+
+set(AVATARMP_CLIENT_FILES
+    src/main.cpp
+    src/core/game_module.cpp
+    src/core/application.cpp
+    src/core/profile.cpp
+    ../shared/register_entities.cpp
+    src/core/dump.cpp
+    src/core/trace.cpp
+    src/core/checks.cpp
+    src/core/call_trace.cpp
+    src/core/watchdog.cpp
+    src/core/hooks/direct_input.cpp
+    src/core/hooks/swap_chain.cpp
+    src/game/patterns.cpp
+    src/game/session_guard.cpp
+    src/game/session_start.cpp
     ${AVATARMP_CLIENT_FEATURES}
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
 )
 
 add_library(AvatarMPClient SHARED ${AVATARMP_CLIENT_FILES})
 target_include_directories(AvatarMPClient PRIVATE src)
-target_link_libraries(AvatarMPClient Framework::Client d3d12 dxgi dxguid)
-target_link_options(AvatarMPClient PRIVATE /SAFESEH:NO /MANIFEST:NO)
+target_link_libraries(AvatarMPClient Framework::Client d3d12 dxgi dxguid AvatarMPGame delayimp)
+# The game module delay-loaded, and unloadable: core/game_module.h reloads it.
+target_link_options(AvatarMPClient PRIVATE /SAFESEH:NO /MANIFEST:NO /DELAYLOAD:AvatarMPGame.dll /DELAY:UNLOAD)
 # CEF, libnode and the helper executables next to the DLL
 fw_stage_runtime(AvatarMPClient CLIENT)

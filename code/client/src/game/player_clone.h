@@ -2,7 +2,7 @@
 
 #include "server_world.h"
 
-#include "shared/features/player/player_entity.h"
+#include "shared/features/player/player_data.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -82,7 +82,7 @@ namespace AvatarMP::Game {
     // last call, or all of them. Empty when there is nothing to send.
     std::string CaptureLocalAnimation(bool all);
 
-    // Looks (shared/features/player/player_entity.h, appearance.h). Our character's gender and face as it
+    // Looks (shared/features/player/player_data.h, appearance.h). Our character's gender and face as it
     // has them now (false until known), for the editor; the look chosen in the editor, worn by our
     // own character on the next server tick; and the remote players' looks, for their characters.
     bool GetLocalLook(Shared::Entities::PlayerLook &look);

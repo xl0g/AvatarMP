@@ -5,7 +5,7 @@
 #include "patterns.h"
 #include "guest_movement.h"
 
-#include "core/application.h"
+#include "core/project_path.h"
 #include "toggles.h"
 #include "core/trace.h"
 

@@ -24,4 +24,21 @@ namespace AvatarMP::Game {
     // player feature (features/player/player_mount.h): the character gets an owned mount, the game's
     // mount-up request, and its player's riding block every tick (docs/re/clone_context_tick.md 4).
     inline std::atomic_bool gFallbackPuppetMounts {false};
+
+    // The game module's own toggles, for the core (the variables above are the module's; the core
+    // has copies of its own that nothing reads).
+    enum class ToggleId { Weapons, NativeMove, LookRequests, Looks, Features, Gear, FallbackPuppetMounts };
+    inline std::atomic_bool &ToggleOf(ToggleId id) {
+        switch (id) {
+        case ToggleId::Weapons: return gToggleWeapons;
+        case ToggleId::NativeMove: return gToggleNativeMove;
+        case ToggleId::LookRequests: return gToggleLookRequests;
+        case ToggleId::Looks: return gToggleLooks;
+        case ToggleId::Features: return gToggleFeatures;
+        case ToggleId::Gear: return gToggleGear;
+        default: return gFallbackPuppetMounts;
+        }
+    }
+    // Exported by the game module (game/bridge/services_shim.cpp): ToggleOf there.
+    std::atomic_bool &Toggle(ToggleId id);
 } // namespace AvatarMP::Game
