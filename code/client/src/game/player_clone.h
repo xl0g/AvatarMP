@@ -68,6 +68,8 @@ namespace AvatarMP::Game {
         bool mountDriven = false;
     };
     void ProcessNativePlayers(uintptr_t worldOwner, const std::vector<NativeCharacter> &characters);
+    // Any thread: the characters of the last ProcessNativePlayers (core/live_console.h).
+    std::vector<NativeCharacter> LastNativeCharacters();
 
     // Any thread: the remote players' shown poses, every frame (movement only: which players have a
     // character is the PlayerService's, from replication).

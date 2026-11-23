@@ -1,0 +1,878 @@
+#include <utils/safe_win32.h>
+
+#include "live_console.h"
+
+#include "application.h"
+#include "trace.h"
+
+#include "game/player_clone.h"
+#include "game/server_world.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace AvatarMP::Core::LiveConsole {
+    namespace {
+        // Addresses written as the game's preferred image addresses (0x14xxxxxxx, as Ghidra and the
+        // docs give them) are moved to where the game is loaded.
+        constexpr uintptr_t kPreferredBase = 0x140000000;
+        constexpr uintptr_t kPreferredEnd  = 0x150000000;
+
+        constexpr uintptr_t kLocalGlobalRva = 0x9ADB058; // the local player agent's chain (blocks.py)
+        constexpr uintptr_t kLocalChain[]   = {0x128, 0x28, 0x3E8, 0x10, 0x28};
+        constexpr uintptr_t kTypesTableRva  = 0x99A2520; // state block type descriptors by id
+        constexpr uintptr_t kTypesCountRva  = 0x99A25E8;
+        constexpr uintptr_t kMarkDirtyRva   = 0x90A9B0;
+
+        constexpr size_t kMaxLinesPerRun     = 64;
+        constexpr size_t kMaxRead            = 0x1000;
+        constexpr ULONGLONG kPollMs          = 100;
+        constexpr ULONGLONG kServerWaitMaxMs = 10000; // a server command dropped when no server ticks
+
+        enum class Where : uint8_t { Client, Server, Any };
+        struct Line {
+            Where where;
+            std::string text;
+        };
+
+        struct Console {
+            std::mutex queueMutex;
+            std::deque<Line> queue;
+            ULONGLONG resumeAt  = 0;
+            ULONGLONG headSince = 0;
+            ULONGLONG polledAt  = 0;
+
+            std::mutex varsMutex;
+            std::map<std::string, uint64_t> vars;
+
+            std::mutex logMutex;
+            FILE *log = nullptr;
+
+            std::atomic<uintptr_t> worldOwner {0};
+            uintptr_t base = 0;
+        };
+        Console &TheConsole() {
+            static Console console;
+            return console;
+        }
+
+        // --- Guarded memory and calls (no C++ objects in these frames: __try). ---
+        bool ReadRaw(uintptr_t at, void *out, size_t n) {
+            __try {
+                std::memcpy(out, reinterpret_cast<const void *>(at), n);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+        bool WriteRaw(uintptr_t at, const void *in, size_t n) {
+            __try {
+                std::memcpy(reinterpret_cast<void *>(at), in, n);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+        bool ReadQ(uintptr_t at, uint64_t *out) {
+            return at && ReadRaw(at, out, 8);
+        }
+
+        // Every argument goes as a variadic double: Windows x64 then puts it both in the integer
+        // register and in the xmm register of its position (and on the stack past the fourth), so
+        // the callee finds an integer, a double, or a float (low 32 bits), whichever it expects.
+        using CallQ_t = uint64_t (*)(...);
+        using CallD_t = double (*)(...);
+        bool CallRaw(uintptr_t fn, const double *a, bool wantDouble, uint64_t *rax, double *xmm0, DWORD *code) {
+            __try {
+                if (wantDouble) {
+                    *xmm0 = reinterpret_cast<CallD_t>(fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+                }
+                else {
+                    *rax = reinterpret_cast<CallQ_t>(fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+                }
+                return true;
+            }
+            __except (*code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool LooksLikeAddress(uint64_t value) {
+            return value > 0x10000 && value < 0x7FFFFFFFFFFFull;
+        }
+
+        // --- Output ---
+        void Out(const char *format, ...) {
+            auto &c = TheConsole();
+            char text[2048];
+            va_list args;
+            va_start(args, format);
+            std::vsnprintf(text, sizeof(text), format, args);
+            va_end(args);
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            std::lock_guard lock(c.logMutex);
+            if (!c.log) {
+                c.log = std::fopen((gProjectPath + "\\console.log").c_str(), "ab");
+            }
+            if (c.log) {
+                std::fprintf(c.log, "[%02u:%02u:%02u.%03u] %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, text);
+                std::fflush(c.log);
+            }
+        }
+
+        std::string Describe(uint64_t value) {
+            auto &c = TheConsole();
+            char text[160];
+            HMODULE module = nullptr;
+            if (LooksLikeAddress(value)
+                && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(value), &module)) {
+                if (reinterpret_cast<uintptr_t>(module) == c.base) {
+                    std::snprintf(text, sizeof(text), " (afop 0x%llx)", static_cast<unsigned long long>(value - c.base + kPreferredBase));
+                }
+                else {
+                    char where[128];
+                    DescribeAddress(reinterpret_cast<const void *>(value), where, sizeof(where));
+                    std::snprintf(text, sizeof(text), " (%s)", where);
+                }
+                return text;
+            }
+            return {};
+        }
+
+        // --- Named values ---
+        uintptr_t LocalAgent() {
+            uint64_t a = 0;
+            if (!ReadQ(TheConsole().base + kLocalGlobalRva, &a)) {
+                return 0;
+            }
+            for (const uintptr_t off : kLocalChain) {
+                if (!a || !ReadQ(a + off, &a)) {
+                    return 0;
+                }
+            }
+            return a;
+        }
+        // Our own character's agent on the game's server (blocks.py server_agent_of_local).
+        uintptr_t ServerAgentOfLocal() {
+            uint64_t a = TheConsole().worldOwner.load();
+            for (const uintptr_t off : {0x60, 0x10, 0xA0}) {
+                if (!a || !ReadQ(a + off, &a)) {
+                    return 0;
+                }
+            }
+            return a;
+        }
+
+        bool Named(const std::string &name, uint64_t *out, std::string *error) {
+            auto &c = TheConsole();
+            if (name == "base") {
+                *out = c.base;
+                return true;
+            }
+            if (name == "local") {
+                *out = LocalAgent();
+                return true;
+            }
+            if (name == "wo") {
+                *out = c.worldOwner.load();
+                return true;
+            }
+            if (name == "me") {
+                *out = ServerAgentOfLocal();
+                return true;
+            }
+            // cN: remote character N's server agent, rN: its replica here, pN: its player id.
+            if (name.size() >= 2 && (name[0] == 'c' || name[0] == 'r' || name[0] == 'p') && std::all_of(name.begin() + 1, name.end(), ::isdigit)) {
+                const size_t n        = std::strtoul(name.c_str() + 1, nullptr, 10);
+                const auto characters = Game::LastNativeCharacters();
+                if (n >= characters.size()) {
+                    *error = "no character " + std::to_string(n) + " (" + std::to_string(characters.size()) + " now)";
+                    return false;
+                }
+                uint64_t age = 0;
+                *out = name[0] == 'c' ? characters[n].agent : name[0] == 'p' ? characters[n].playerId : Game::ReplicaOfPlayer(characters[n].playerId, &age);
+                return true;
+            }
+            std::lock_guard lock(c.varsMutex);
+            if (const auto it = c.vars.find(name); it != c.vars.end()) {
+                *out = it->second;
+                return true;
+            }
+            *error = "unknown name '" + name + "'";
+            return false;
+        }
+
+        // --- Expressions: + - * of hex (0x..) or decimal numbers, names, [x] (the qword at x), (x). ---
+        struct Parser {
+            const char *p;
+            std::string error;
+
+            void Skip() {
+                while (*p == ' ') {
+                    ++p;
+                }
+            }
+            bool Primary(uint64_t *v) {
+                Skip();
+                if (*p == '-') {
+                    ++p;
+                    if (!Primary(v)) {
+                        return false;
+                    }
+                    *v = 0 - *v;
+                    return true;
+                }
+                if (*p == '(' || *p == '[') {
+                    const char close = *p == '(' ? ')' : ']';
+                    const bool deref = *p == '[';
+                    ++p;
+                    if (!Sum(v)) {
+                        return false;
+                    }
+                    Skip();
+                    if (*p != close) {
+                        error = std::string("missing '") + close + "'";
+                        return false;
+                    }
+                    ++p;
+                    if (deref && !ReadQ(*v, v)) {
+                        char text[64];
+                        std::snprintf(text, sizeof(text), "unreadable [%llx]", static_cast<unsigned long long>(*v));
+                        error = text;
+                        return false;
+                    }
+                    return true;
+                }
+                if (std::isdigit(static_cast<unsigned char>(*p))) {
+                    char *end = nullptr;
+                    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+                        *v = std::strtoull(p + 2, &end, 16);
+                        if (*v >= kPreferredBase && *v < kPreferredEnd) {
+                            *v = *v - kPreferredBase + TheConsole().base;
+                        }
+                    }
+                    else {
+                        *v = std::strtoull(p, &end, 10);
+                    }
+                    p = end;
+                    return true;
+                }
+                if (std::isalpha(static_cast<unsigned char>(*p)) || *p == '_') {
+                    const char *start = p;
+                    while (std::isalnum(static_cast<unsigned char>(*p)) || *p == '_') {
+                        ++p;
+                    }
+                    return Named(std::string(start, p), v, &error);
+                }
+                error = std::string("unexpected '") + (*p ? std::string(1, *p) : std::string("end")) + "'";
+                return false;
+            }
+            bool Product(uint64_t *v) {
+                if (!Primary(v)) {
+                    return false;
+                }
+                for (Skip(); *p == '*'; Skip()) {
+                    ++p;
+                    uint64_t r = 0;
+                    if (!Primary(&r)) {
+                        return false;
+                    }
+                    *v *= r;
+                }
+                return true;
+            }
+            bool Sum(uint64_t *v) {
+                if (!Product(v)) {
+                    return false;
+                }
+                for (Skip(); *p == '+' || *p == '-'; Skip()) {
+                    const char op = *p++;
+                    uint64_t r    = 0;
+                    if (!Product(&r)) {
+                        return false;
+                    }
+                    *v = op == '+' ? *v + r : *v - r;
+                }
+                return true;
+            }
+        };
+
+        bool Eval(const std::string &text, uint64_t *out, std::string *error) {
+            Parser parser {text.c_str(), {}};
+            if (!parser.Sum(out)) {
+                *error = parser.error + " in '" + text + "'";
+                return false;
+            }
+            parser.Skip();
+            if (*parser.p) {
+                *error = "trailing '" + std::string(parser.p) + "' in '" + text + "'";
+                return false;
+            }
+            return true;
+        }
+
+        // --- Replicated state blocks (docs/re/native/state_blocks.md) ---
+        struct Field {
+            uint32_t offset;
+            uint32_t size;
+        };
+        uintptr_t BlockOf(uintptr_t agent, uint32_t id, std::string *error) {
+            auto &c          = TheConsole();
+            uint64_t blocks = 0, block = 0, container = 0;
+            int count       = 0;
+            ReadRaw(c.base + kTypesCountRva, &count, 4);
+            if (id >= static_cast<uint32_t>(count)) {
+                *error = "block id past the type count " + std::to_string(count);
+                return 0;
+            }
+            if (!ReadQ(agent + 0x7A8, &container) || !ReadQ(container + 0x80, &blocks) || !ReadQ(blocks + id * 8ull, &block) || !LooksLikeAddress(block)) {
+                *error = "no block " + std::to_string(id) + " on that agent";
+                return 0;
+            }
+            uint64_t table = 0, typeDesc = 0, blockDesc = 0;
+            if (!ReadQ(c.base + kTypesTableRva, &table) || !ReadQ(table + id * 8ull, &typeDesc) || !ReadQ(block + 0x18, &blockDesc) || typeDesc != blockDesc) {
+                *error = "block " + std::to_string(id) + " is not of its type (past the container's array)";
+                return 0;
+            }
+            return block;
+        }
+        std::vector<Field> FieldsOf(uintptr_t block) {
+            std::vector<Field> fields;
+            uint64_t desc = 0, metas = 0;
+            int count     = 0;
+            if (!ReadQ(block + 0x18, &desc) || !ReadRaw(desc + 0xA0, &count, 4) || !ReadQ(desc + 0x98, &metas)) {
+                return fields;
+            }
+            for (int f = 0; f < count && f < 256; ++f) {
+                uint32_t word = 0;
+                if (!ReadRaw(metas + f * 0xC0ull + 0xB0, &word, 4)) {
+                    break;
+                }
+                fields.push_back({word & 0xFFFF, word >> 16});
+            }
+            return fields;
+        }
+
+        std::string Hex(const uint8_t *bytes, size_t n) {
+            std::string text;
+            char two[4];
+            for (size_t i = 0; i < n; ++i) {
+                std::snprintf(two, sizeof(two), "%02x", bytes[i]);
+                text += two;
+                if (i % 4 == 3 && i + 1 < n) {
+                    text += ' ';
+                }
+            }
+            return text;
+        }
+        bool ParseHex(const std::string &text, std::vector<uint8_t> *bytes) {
+            std::string digits;
+            for (const char ch : text) {
+                if (std::isxdigit(static_cast<unsigned char>(ch))) {
+                    digits += ch;
+                }
+                else if (ch != ' ' && ch != '_') {
+                    return false;
+                }
+            }
+            if (digits.empty() || digits.size() % 2) {
+                return false;
+            }
+            for (size_t i = 0; i < digits.size(); i += 2) {
+                bytes->push_back(static_cast<uint8_t>(std::strtoul(digits.substr(i, 2).c_str(), nullptr, 16)));
+            }
+            return true;
+        }
+
+        std::vector<std::string> Split(const std::string &line) {
+            std::vector<std::string> words;
+            std::istringstream in(line);
+            for (std::string word; in >> word;) {
+                words.push_back(word);
+            }
+            return words;
+        }
+        // The text after the first n words.
+        std::string Rest(const std::string &line, size_t n) {
+            size_t at = 0;
+            for (size_t i = 0; i < n; ++i) {
+                at = line.find_first_not_of(' ', at);
+                at = at == std::string::npos ? at : line.find(' ', at);
+                if (at == std::string::npos) {
+                    return {};
+                }
+            }
+            at = line.find_first_not_of(' ', at);
+            return at == std::string::npos ? std::string() : line.substr(at);
+        }
+
+        void PushFront(std::vector<Line> lines) {
+            auto &c = TheConsole();
+            std::lock_guard lock(c.queueMutex);
+            c.queue.insert(c.queue.begin(), lines.begin(), lines.end());
+        }
+
+        Line ParseLine(std::string text) {
+            while (!text.empty() && (text.back() == '\r' || text.back() == ' ')) {
+                text.pop_back();
+            }
+            text.erase(0, text.find_first_not_of(' '));
+            Where where = Where::Client;
+            if (text.rfind("s ", 0) == 0) {
+                where = Where::Server;
+                text.erase(0, 2);
+            }
+            else if (text.rfind("c ", 0) == 0) {
+                text.erase(0, 2);
+            }
+            const std::string word = text.substr(0, text.find(' '));
+            if (word == "wait" || word == "let" || word == "echo" || word == "loop" || word == "run" || word == "#done" || word == "trace" || word == "untrace") {
+                where = where == Where::Server && word == "let" ? Where::Server : Where::Any;
+            }
+            return {where, text};
+        }
+
+        constexpr const char *kHelp = R"(commands (prefix "s " to run on the game's server thread; default: client main thread)
+  p <expr>...                 value(s): hex, decimal, and the module address it points into
+  let <name> <expr>           a name for a value
+  r <expr> [len]              hex dump (len default 0x40, max 0x1000)
+  rq|ri|rf|rb <expr> [count]  qwords (described) | int32 | floats | bytes
+  w <expr> <hex bytes>        write bytes; wq|wi|wf <expr> <v>...: qwords | int32 | floats
+  call|callf <fn> [args]      call (up to 8 args: <expr>, f:<float>, d:<double>); rax | xmm0
+  blocks <agent>              its replicated state blocks: id, address, field count
+  block <agent> <id>          a block's fields: offset, size, slot bytes
+  blockw <agent> <id> <field#> <byte offset in slot> <hex>   write a field, dirty-mark its node
+  cfg <agent>                 its NPC config name
+  chars                       remote characters: cN server agent, rN replica, pN player id
+  trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
+  wait <ms>   loop <n> <ms> <command>   run <name> (AvatarMP/console/<name>.txt)   echo <text>
+expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at x, (x).
+  0x14xxxxxxx addresses are the game's (Ghidra's) and are rebased. names: base local wo me cN rN pN, lets.)";
+
+        void Execute(const Line &line) {
+            auto &c          = TheConsole();
+            const auto words = Split(line.text);
+            if (words.empty() || words[0].rfind("//", 0) == 0) {
+                return;
+            }
+            const std::string &cmd = words[0];
+            if (cmd == "#done") {
+                Out("#done %s", words.size() > 1 ? words[1].c_str() : "");
+                return;
+            }
+            Out("> %s%s", line.where == Where::Server ? "s " : "", line.text.c_str());
+            std::string error;
+            auto eval = [&](size_t i, uint64_t *v) {
+                if (i >= words.size()) {
+                    error = "missing argument " + std::to_string(i);
+                    return false;
+                }
+                return Eval(words[i], v, &error);
+            };
+            auto fail = [&]() {
+                Out("  error: %s", error.c_str());
+            };
+
+            if (cmd == "help") {
+                std::istringstream lines(kHelp);
+                for (std::string l; std::getline(lines, l);) {
+                    Out("  %s", l.c_str());
+                }
+            }
+            else if (cmd == "echo") {
+                Out("  %s", Rest(line.text, 1).c_str());
+            }
+            else if (cmd == "p") {
+                for (size_t i = 1; i < words.size(); ++i) {
+                    uint64_t v = 0;
+                    if (!eval(i, &v)) {
+                        return fail();
+                    }
+                    Out("  %s = 0x%llx (%lld)%s", words[i].c_str(), static_cast<unsigned long long>(v), static_cast<long long>(v), Describe(v).c_str());
+                }
+            }
+            else if (cmd == "let") {
+                uint64_t v = 0;
+                if (words.size() < 3 || !Eval(Rest(line.text, 2), &v, &error)) {
+                    error = error.empty() ? "let <name> <expr>" : error;
+                    return fail();
+                }
+                std::lock_guard lock(c.varsMutex);
+                c.vars[words[1]] = v;
+                Out("  %s = 0x%llx", words[1].c_str(), static_cast<unsigned long long>(v));
+            }
+            else if (cmd == "r" || cmd == "rq" || cmd == "ri" || cmd == "rf" || cmd == "rb") {
+                uint64_t at = 0, n = 0;
+                if (!eval(1, &at) || (words.size() > 2 && !eval(2, &n))) {
+                    return fail();
+                }
+                const size_t unit  = cmd == "rq" ? 8 : cmd == "r" || cmd == "rb" ? 1 : 4;
+                const size_t bytes = std::min<size_t>(kMaxRead, (n ? n : (cmd == "r" ? 0x40 : cmd == "rb" ? 16 : 8)) * (cmd == "r" ? 1 : unit));
+                std::vector<uint8_t> data(bytes);
+                if (!ReadRaw(at, data.data(), bytes)) {
+                    error = "unreadable";
+                    return fail();
+                }
+                for (size_t row = 0; row < bytes;) {
+                    std::string text;
+                    char item[96];
+                    const size_t rowStart = row;
+                    if (cmd == "rq") {
+                        uint64_t q;
+                        std::memcpy(&q, &data[row], 8);
+                        std::snprintf(item, sizeof(item), "%016llx%s", static_cast<unsigned long long>(q), Describe(q).c_str());
+                        text = item;
+                        row += 8;
+                    }
+                    else {
+                        const size_t end = std::min(bytes, row + 16);
+                        for (; row + unit <= end; row += unit) {
+                            if (cmd == "ri") {
+                                int32_t v;
+                                std::memcpy(&v, &data[row], 4);
+                                std::snprintf(item, sizeof(item), "%d ", v);
+                            }
+                            else if (cmd == "rf") {
+                                float v;
+                                std::memcpy(&v, &data[row], 4);
+                                std::snprintf(item, sizeof(item), "%.5g ", v);
+                            }
+                            else {
+                                std::snprintf(item, sizeof(item), "%02x%s", data[row], (row % 4 == 3) ? " " : "");
+                            }
+                            text += item;
+                        }
+                        row = end;
+                    }
+                    Out("  +%03zx  %s", rowStart, text.c_str());
+                }
+            }
+            else if (cmd == "w" || cmd == "wq" || cmd == "wi" || cmd == "wf") {
+                uint64_t at = 0;
+                if (!eval(1, &at)) {
+                    return fail();
+                }
+                std::vector<uint8_t> bytes;
+                if (cmd == "w") {
+                    if (!ParseHex(Rest(line.text, 2), &bytes)) {
+                        error = "w <expr> <hex bytes>";
+                        return fail();
+                    }
+                }
+                else {
+                    for (size_t i = 2; i < words.size(); ++i) {
+                        uint8_t item[8];
+                        size_t size = 4;
+                        if (cmd == "wf") {
+                            const float v = std::strtof(words[i].c_str(), nullptr);
+                            std::memcpy(item, &v, 4);
+                        }
+                        else {
+                            uint64_t v = 0;
+                            if (!eval(i, &v)) {
+                                return fail();
+                            }
+                            size = cmd == "wq" ? 8 : 4;
+                            std::memcpy(item, &v, size);
+                        }
+                        bytes.insert(bytes.end(), item, item + size);
+                    }
+                }
+                if (bytes.empty() || !WriteRaw(at, bytes.data(), bytes.size())) {
+                    error = bytes.empty() ? "nothing to write" : "unwritable";
+                    return fail();
+                }
+                Out("  wrote %zu bytes at 0x%llx", bytes.size(), static_cast<unsigned long long>(at));
+            }
+            else if (cmd == "call" || cmd == "callf") {
+                uint64_t fn = 0;
+                if (!eval(1, &fn)) {
+                    return fail();
+                }
+                double args[8] {};
+                for (size_t i = 2; i < words.size() && i < 10; ++i) {
+                    uint64_t bits = 0;
+                    const std::string &a = words[i];
+                    if (a.rfind("f:", 0) == 0) {
+                        const float f = std::strtof(a.c_str() + 2, nullptr);
+                        uint32_t fb;
+                        std::memcpy(&fb, &f, 4);
+                        bits = fb;
+                    }
+                    else if (a.rfind("d:", 0) == 0) {
+                        const double d = std::strtod(a.c_str() + 2, nullptr);
+                        std::memcpy(&bits, &d, 8);
+                    }
+                    else if (!eval(i, &bits)) {
+                        return fail();
+                    }
+                    std::memcpy(&args[i - 2], &bits, 8);
+                }
+                uint64_t rax = 0;
+                double xmm0  = 0;
+                DWORD code   = 0;
+                if (!CallRaw(fn, args, cmd == "callf", &rax, &xmm0, &code)) {
+                    Out("  exception 0x%08lx in the call (caught)", code);
+                    return;
+                }
+                if (cmd == "callf") {
+                    float low;
+                    std::memcpy(&low, &xmm0, 4);
+                    Out("  xmm0 = %.6g (as float %.6g)", xmm0, low);
+                }
+                else {
+                    Out("  rax = 0x%llx (%lld, al %u)%s", static_cast<unsigned long long>(rax), static_cast<long long>(rax), static_cast<unsigned>(rax & 0xFF), Describe(rax).c_str());
+                }
+            }
+            else if (cmd == "blocks") {
+                uint64_t agent = 0, container = 0, blocks = 0;
+                int count      = 0;
+                if (!eval(1, &agent)) {
+                    return fail();
+                }
+                ReadRaw(c.base + kTypesCountRva, &count, 4);
+                if (!ReadQ(agent + 0x7A8, &container) || !ReadQ(container + 0x80, &blocks)) {
+                    error = "no state container at agent+0x7A8";
+                    return fail();
+                }
+                Out("  container 0x%llx", static_cast<unsigned long long>(container));
+                for (int id = 0; id < count; ++id) {
+                    std::string ignored;
+                    if (const uintptr_t block = BlockOf(agent, id, &ignored)) {
+                        Out("  %3d  0x%llx  %zu fields", id, static_cast<unsigned long long>(block), FieldsOf(block).size());
+                    }
+                }
+            }
+            else if (cmd == "block" || cmd == "blockw") {
+                uint64_t agent = 0, id = 0;
+                if (!eval(1, &agent) || !eval(2, &id)) {
+                    return fail();
+                }
+                const uintptr_t block = BlockOf(agent, static_cast<uint32_t>(id), &error);
+                if (!block) {
+                    return fail();
+                }
+                const auto fields = FieldsOf(block);
+                if (cmd == "block") {
+                    Out("  block %llu at 0x%llx, %zu fields (slot = block+0x18+offset)", static_cast<unsigned long long>(id), static_cast<unsigned long long>(block), fields.size());
+                    for (size_t f = 0; f < fields.size(); ++f) {
+                        uint8_t bytes[0x80] {};
+                        const size_t n     = std::min<size_t>(fields[f].size, sizeof(bytes));
+                        const uintptr_t at = block + 0x18 + fields[f].offset;
+                        ReadRaw(at, bytes, n);
+                        Out("  #%-3zu +%03x  %3u  %s", f, fields[f].offset, fields[f].size, Hex(bytes, n).c_str());
+                    }
+                    return;
+                }
+                uint64_t field = 0, within = 0;
+                std::vector<uint8_t> bytes;
+                if (!eval(3, &field) || !eval(4, &within) || !ParseHex(Rest(line.text, 5), &bytes)) {
+                    error = error.empty() ? "blockw <agent> <id> <field#> <byte offset> <hex>" : error;
+                    return fail();
+                }
+                if (field >= fields.size() || within + bytes.size() > fields[field].size) {
+                    error = "past the field";
+                    return fail();
+                }
+                const uintptr_t slot = block + 0x18 + fields[field].offset;
+                if (!WriteRaw(slot + within, bytes.data(), bytes.size())) {
+                    error = "unwritable";
+                    return fail();
+                }
+                // As the game's writers: the dirty byte after the field's node, and the node marked.
+                uint64_t node = 0;
+                double args[8] {};
+                if (ReadQ(slot, &node) && LooksLikeAddress(node)) {
+                    const uint8_t one = 1;
+                    WriteRaw(slot + 8, &one, 1);
+                    std::memcpy(&args[0], &node, 8);
+                    uint64_t rax = 0;
+                    double xmm0  = 0;
+                    DWORD code   = 0;
+                    if (!CallRaw(c.base + kMarkDirtyRva, args, false, &rax, &xmm0, &code)) {
+                        Out("  exception 0x%08lx marking the node dirty", code);
+                    }
+                }
+                Out("  field #%llu written%s", static_cast<unsigned long long>(field), LooksLikeAddress(node) ? ", node marked dirty" : " (no node to mark)");
+            }
+            else if (cmd == "cfg") {
+                uint64_t agent = 0;
+                if (!eval(1, &agent)) {
+                    return fail();
+                }
+                char name[128] {};
+                Out("  %s", Game::ReadAgentConfigName(agent, name, sizeof(name)) ? name : "(no config name)");
+            }
+            else if (cmd == "chars") {
+                const auto characters = Game::LastNativeCharacters();
+                Out("  %zu characters; me 0x%llx, local 0x%llx", characters.size(), static_cast<unsigned long long>(ServerAgentOfLocal()), static_cast<unsigned long long>(LocalAgent()));
+                for (size_t i = 0; i < characters.size(); ++i) {
+                    uint64_t age        = 0;
+                    const auto replica = Game::ReplicaOfPlayer(characters[i].playerId, &age);
+                    Out("  c%zu 0x%llx  r%zu 0x%llx (%llu ms ago)  p%zu %llu%s", i, static_cast<unsigned long long>(characters[i].agent), i, static_cast<unsigned long long>(replica), static_cast<unsigned long long>(age), i,
+                        static_cast<unsigned long long>(characters[i].playerId), characters[i].mountDriven ? "  mounted" : "");
+                }
+            }
+            else if (cmd == "trace" || cmd == "untrace") {
+                std::ofstream out(gProjectPath + "\\calltrace.cmd", std::ios::trunc);
+                out << (cmd == "trace" ? "start " + (words.size() > 1 ? words[1] : std::string()) : std::string("stop")) << "\n";
+                if (cmd == "trace" && words.size() > 2) {
+                    out << "filter " << Rest(line.text, 2) << "\n";
+                }
+                Out("  calltrace.cmd written (taken within a second; output in calltrace.log)");
+            }
+            else if (cmd == "wait") {
+                uint64_t ms = 0;
+                if (!eval(1, &ms)) {
+                    return fail();
+                }
+                std::lock_guard lock(c.queueMutex);
+                c.resumeAt = GetTickCount64() + ms;
+            }
+            else if (cmd == "loop") {
+                uint64_t n = 0, ms = 0;
+                if (!eval(1, &n) || !eval(2, &ms) || words.size() < 4) {
+                    error = error.empty() ? "loop <n> <ms> <command>" : error;
+                    return fail();
+                }
+                Line body = ParseLine(Rest(line.text, 3));
+                if (line.where == Where::Server && body.where == Where::Client) {
+                    body.where = Where::Server;
+                }
+                std::vector<Line> lines;
+                for (uint64_t i = 0; i < std::min<uint64_t>(n, 2000); ++i) {
+                    lines.push_back(body);
+                    lines.push_back({Where::Any, "wait " + std::to_string(ms)});
+                }
+                PushFront(std::move(lines));
+            }
+            else if (cmd == "run") {
+                std::ifstream in(gProjectPath + "\\console\\" + (words.size() > 1 ? words[1] : std::string()) + ".txt");
+                if (!in) {
+                    error = "no AvatarMP/console/" + (words.size() > 1 ? words[1] : std::string()) + ".txt";
+                    return fail();
+                }
+                std::vector<Line> lines;
+                for (std::string l; std::getline(in, l);) {
+                    lines.push_back(ParseLine(l));
+                }
+                PushFront(std::move(lines));
+            }
+            else {
+                error = "unknown command '" + cmd + "' (help)";
+                fail();
+            }
+        }
+
+        // Runs the queue's head while it is due and meant for this thread.
+        void Drain(Where here) {
+            auto &c = TheConsole();
+            for (size_t n = 0; n < kMaxLinesPerRun; ++n) {
+                Line line;
+                {
+                    std::lock_guard lock(c.queueMutex);
+                    const ULONGLONG now = GetTickCount64();
+                    if (c.queue.empty() || now < c.resumeAt) {
+                        return;
+                    }
+                    const Line &front = c.queue.front();
+                    if (front.where != Where::Any && front.where != here) {
+                        // A server command while the game runs no server (menus): dropped after a while.
+                        if (front.where == Where::Server && here == Where::Client && now - c.headSince > kServerWaitMaxMs) {
+                            line = front;
+                            c.queue.pop_front();
+                            c.headSince = now;
+                            Out("  dropped (no server tick for %llu s): %s", kServerWaitMaxMs / 1000, line.text.c_str());
+                            continue;
+                        }
+                        return;
+                    }
+                    line = front;
+                    c.queue.pop_front();
+                    c.headSince = now;
+                }
+                Execute(line);
+            }
+        }
+
+        // New command files, in name order: their lines queued, the files removed.
+        void PickUp() {
+            auto &c               = TheConsole();
+            const std::string dir = gProjectPath + "\\console\\in";
+            CreateDirectoryA((gProjectPath + "\\console").c_str(), nullptr);
+            CreateDirectoryA(dir.c_str(), nullptr);
+            WIN32_FIND_DATAA found;
+            const HANDLE find = FindFirstFileA((dir + "\\*.cmd").c_str(), &found);
+            if (find == INVALID_HANDLE_VALUE) {
+                return;
+            }
+            std::vector<std::string> names;
+            do {
+                names.emplace_back(found.cFileName);
+            } while (FindNextFileA(find, &found));
+            FindClose(find);
+            std::sort(names.begin(), names.end());
+            for (const auto &name : names) {
+                const std::string path = dir + "\\" + name;
+                std::vector<Line> lines;
+                {
+                    std::ifstream in(path);
+                    for (std::string l; std::getline(in, l);) {
+                        Line parsed = ParseLine(l);
+                        if (parsed.text == "clear") {
+                            std::lock_guard lock(c.queueMutex);
+                            c.queue.clear();
+                            c.resumeAt = 0;
+                            continue;
+                        }
+                        if (!parsed.text.empty()) {
+                            lines.push_back(std::move(parsed));
+                        }
+                    }
+                }
+                DeleteFileA(path.c_str());
+                std::lock_guard lock(c.queueMutex);
+                if (c.queue.empty()) {
+                    c.headSince = GetTickCount64();
+                }
+                c.queue.insert(c.queue.end(), lines.begin(), lines.end());
+            }
+        }
+    } // namespace
+
+    void Poll() {
+        auto &c = TheConsole();
+        if (!c.base) {
+            c.base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now - c.polledAt >= kPollMs) {
+            c.polledAt = now;
+            PickUp();
+        }
+        Drain(Where::Client);
+    }
+
+    void ServerTick(uintptr_t worldOwner) {
+        auto &c = TheConsole();
+        c.worldOwner.store(worldOwner);
+        if (c.base) {
+            Drain(Where::Server);
+        }
+    }
+} // namespace AvatarMP::Core::LiveConsole

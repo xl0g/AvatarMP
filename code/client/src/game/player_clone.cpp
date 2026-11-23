@@ -1425,7 +1425,21 @@ namespace AvatarMP::Game {
             replicaOverrides.c_str());
     }
 
+    namespace {
+        std::mutex gLastCharactersMutex;
+        std::vector<NativeCharacter> gLastCharacters;
+    } // namespace
+
+    std::vector<NativeCharacter> LastNativeCharacters() {
+        std::lock_guard lock(gLastCharactersMutex);
+        return gLastCharacters;
+    }
+
     void ProcessNativePlayers(uintptr_t worldOwner, const std::vector<NativeCharacter> &characters) {
+        {
+            std::lock_guard lock(gLastCharactersMutex);
+            gLastCharacters = characters;
+        }
         // Our own character: the catalog once the world is up, its body for the editor every 2
         // seconds, and the look chosen in the editor.
         {

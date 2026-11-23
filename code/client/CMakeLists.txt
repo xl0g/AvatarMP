@@ -10,6 +10,7 @@ set(AVATARMP_CLIENT_FILES
     src/core/trace.cpp
     src/core/checks.cpp
     src/core/call_trace.cpp
+    src/core/live_console.cpp
     src/core/test_switches.cpp
     src/core/watchdog.cpp
     src/core/hooks/direct_input.cpp

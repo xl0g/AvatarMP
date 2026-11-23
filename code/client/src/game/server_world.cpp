@@ -5,6 +5,7 @@
 #include "patterns.h"
 #include "player_clone.h"
 
+#include "core/live_console.h"
 #include "core/application.h"
 #include "core/profile.h"
 #include "core/trace.h"
@@ -1208,6 +1209,7 @@ namespace AvatarMP::Game {
             WorldOwnerTick_original(worldOwner);
             Core::ProfileScope scope(Core::ProfileSlot::ServerTick);
             OnServerTick(worldOwner);
+            Core::LiveConsole::ServerTick(worldOwner);
             if (const auto listener = gServerTickListener.load()) {
                 listener(worldOwner);
             }
