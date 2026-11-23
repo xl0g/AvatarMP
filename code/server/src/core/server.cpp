@@ -384,6 +384,30 @@ namespace AvatarMP {
                 }
                 _botItemsOn = !_botItems.empty();
             }
+            // tp <x> <y> <z> [heading]: the anchor player teleported there by their game (a recording
+            // replayed where it was made, on its own terrain, rather than moved beside them).
+            else if (word == "tp" && args.size() >= 3) {
+                auto *net         = GetNetworkingEngine()->GetNetworkServer();
+                auto *replication = Replication(*this);
+                if (!net || !replication) {
+                    continue;
+                }
+                std::optional<PlayerSnapshot> anchor;
+                if (const auto player = replication->GetWorld().Read<Shared::Entities::PlayerEntity>(_anchorId)) {
+                    anchor = Snapshot(*player);
+                }
+                if (!anchor) {
+                    Framework::Logging::GetLogger("AvatarMP")->warn("test: tp: no anchor player");
+                    continue;
+                }
+                Shared::RPC::PlayerAction action;
+                action.kind = Shared::RPC::PlayerAction::Teleport;
+                for (size_t i = 0; i < 3; ++i) {
+                    action.position[i] = static_cast<float>(std::atof(args[i].c_str()));
+                }
+                action.heading = args.size() > 3 ? static_cast<float>(std::atof(args[3].c_str())) : 0.0f;
+                net->SendRPC(action, MafiaNet::ToGuid(anchor->owner));
+            }
             Framework::Logging::GetLogger("AvatarMP")->info("test: {}", line);
         }
     }
