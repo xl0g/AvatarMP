@@ -8,6 +8,7 @@
 #include "anim_records.h"
 #include "patterns.h"
 #include "server_world.h"
+#include "player_clone.h"
 #include "toggles.h"
 
 #include "core/trace.h"
@@ -712,6 +713,11 @@ namespace AvatarMP::Game {
             // The rider's height above its mount: count, sum and sum of squares since the last trace.
             uint32_t heights = 0;
             double heightSum = 0.0, heightSquares = 0.0;
+            // The same height on the player's own game (their pose over their mount, as they send
+            // them): the reference ride.bob compares with. A rider bobs with its mount's gait (a
+            // gallop: 2.37-2.60 m every 0.6 s on the owner's own game, recording 2026-11-22).
+            uint32_t ownerHeights = 0;
+            double ownerSum = 0.0, ownerSquares = 0.0;
         };
         std::unordered_map<uint64_t, NativeRider> gNativeRiders; // under gRidingMutex
         std::atomic_bool gAnyLinked {false};                     // gLinkedType holds a link
@@ -849,6 +855,14 @@ namespace AvatarMP::Game {
                     ++state.heights;
                     state.heightSum += above;
                     state.heightSquares += above * above;
+                    RemotePlayerPose ownerPose;
+                    Shared::Entities::PlayerMount ownerMount;
+                    if (PoseOfPlayer(playerId, ownerPose) && OwnerMountOf(playerId, ownerMount) && ownerMount.mounted) {
+                        const double ownerAbove = ownerPose.position[1] - ownerMount.position[1];
+                        ++state.ownerHeights;
+                        state.ownerSum += ownerAbove;
+                        state.ownerSquares += ownerAbove * ownerAbove;
+                    }
                     // Counted from 1 s after the mount-up (the context takes a few frames to enter).
                     // Bounds from our own rider on our own mount (calib: lines): up to 0.91 m across.
                     // Steps are judged as speeds: the replica's animation updates come at varying rates.
@@ -965,6 +979,8 @@ namespace AvatarMP::Game {
             state.maxFromMatrix = state.maxAcross = state.sumAcross = state.maxJump = 0.0f;
             state.heights       = 0;
             state.heightSum = state.heightSquares = 0.0;
+            state.ownerHeights  = 0;
+            state.ownerSum = state.ownerSquares = 0.0;
             if (const auto found = gMountReplica.find(playerId); found != gMountReplica.end()) {
                 mountReplica = found->second;
             }
@@ -991,9 +1007,13 @@ namespace AvatarMP::Game {
                 Core::Trace("ride: replica of %llu over %u frames: mount replica up to %.2f m from the riding matrix (now %.1f %.1f %.1f), rider %.2f m across on average (worst %.2f), %.2f m above (sd %.3f), mount moved up to %.2f m in a frame",
                     static_cast<unsigned long long>(playerId), rider.frames, rider.maxFromMatrix, seen.matrixAt[0], seen.matrixAt[1], seen.matrixAt[2], rider.frames ? rider.sumAcross / rider.frames : 0.0f, rider.maxAcross,
                     mean, sd, rider.maxJump);
-                // The rider's bob on its mount, against our own rider's (calib: lines).
-                if (rider.heights > 20) {
-                    Core::Checks::Record("ride.bob", sd < 0.15, static_cast<float>(sd), "player %llu's rider: height above its mount varies by %.3f m (sd) around %.2f m", static_cast<unsigned long long>(playerId), sd, mean);
+                // The rider's bob on its mount, against the same rider's on its owner's game.
+                if (rider.heights > 20 && rider.ownerHeights > 20) {
+                    const double ownerMean = rider.ownerSum / rider.ownerHeights;
+                    const double ownerSd   = std::sqrt(std::max(0.0, rider.ownerSquares / rider.ownerHeights - ownerMean * ownerMean));
+                    Core::Checks::Record("ride.bob", sd <= ownerSd + 0.08, static_cast<float>(sd - ownerSd),
+                        "player %llu's rider: height above its mount varies by %.3f m (sd) around %.2f m here, %.3f m around %.2f m on its owner's game", static_cast<unsigned long long>(playerId), sd, mean,
+                        ownerSd, ownerMean);
                 }
             }
         }

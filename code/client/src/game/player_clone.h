@@ -75,6 +75,8 @@ namespace AvatarMP::Game {
     // character is the PlayerService's, from replication).
     void SetNativePoses(const RemotePlayerPose *poses, size_t count);
     bool PoseOfPlayer(uint64_t playerId, RemotePlayerPose &pose);
+    // Any thread: the player's mount as their own game reports it (SetNativeMounts).
+    bool OwnerMountOf(uint64_t playerId, Shared::Entities::PlayerMount &out);
     // The player's client replica as last drawn (0 if never), and how long ago (ms).
     uintptr_t ReplicaOfPlayer(uint64_t playerId, uint64_t *ageMs);
 

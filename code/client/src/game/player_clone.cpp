@@ -1727,6 +1727,16 @@ namespace AvatarMP::Game {
         }
     }
 
+    bool OwnerMountOf(uint64_t playerId, Shared::Entities::PlayerMount &out) {
+        std::lock_guard lock(gLookMutex);
+        const auto it = gRemoteMounts.find(playerId);
+        if (it == gRemoteMounts.end()) {
+            return false;
+        }
+        out = it->second;
+        return true;
+    }
+
     void SetServerLoadout(std::vector<std::string> items) {
         {
             std::lock_guard lock(gLookMutex);
