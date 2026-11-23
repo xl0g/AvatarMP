@@ -273,8 +273,42 @@ namespace AvatarMP::Game {
             return 0;
         }
 
+        // --- The game's own population (docs/design/world_sync.md): every NPC record of the world is
+        // made by SpawnMgr::SpawnNPC (0x140E56720; a call trace while a village loaded: 70 records
+        // for 68 SpawnNPC + 2 fireteam submits, from a population spawner 0x140A9FFE0 and the script
+        // nodes 0x1414DA2A0), the -noaispawning byte notwithstanding. While world_spawning is off it
+        // makes none, but for ours (remote players' characters and mounts: gOurSpawns) and the
+        // player's own mount (SpawnPlayerMount 0x140AD5270). A refused call returns no record, as
+        // SpawnNPC itself does when it fails.
+        thread_local int gOurSpawns = 0;
+        std::atomic<uint32_t> gRefusedSpawns {0};
+        SpawnNPC_t SpawnNPC_original = nullptr;
+
+        uintptr_t __fastcall SpawnNPCHook(uintptr_t manager, uintptr_t config, const float *position, float heading, const int *reason, void *spawner, const int *mode, const int *faction,
+            const uint64_t *recordId, const uint64_t *groupId, const int *a11, const uint64_t *ownerId, const int *a13) {
+            if (!gOurSpawns && !Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed)) {
+                const uint32_t n = gRefusedSpawns.fetch_add(1);
+                if (n < 20 || n % 100 == 0) {
+                    char name[128] {};
+                    ReadEngineString(config + kConfigName, name, sizeof(name));
+                    Core::Trace("world: the game's spawn of %s refused (world_spawning off, %u so far)", name, n + 1);
+                }
+                return 0;
+            }
+            return SpawnNPC_original(manager, config, position, heading, reason, spawner, mode, faction, recordId, groupId, a11, ownerId, a13);
+        }
+
+        using SpawnPlayerMount_t                   = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, float, const float *, int, int, int *, void *);
+        SpawnPlayerMount_t SpawnPlayerMount_original = nullptr;
+        uintptr_t __fastcall SpawnPlayerMountHook(uintptr_t mc, uintptr_t config, float heading, const float *position, int a5, int a6, int *a7, void *a8) {
+            ++gOurSpawns;
+            const uintptr_t result = SpawnPlayerMount_original(mc, config, heading, position, a5, a6, a7, a8);
+            --gOurSpawns;
+            return result;
+        }
+
         // No C++ objects: guarded calls into the game.
-        bool CallSpawn(uintptr_t manager, uintptr_t config, const float *position, float heading, int faction, uintptr_t *record) {
+        bool CallSpawnGuarded(uintptr_t manager, uintptr_t config, const float *position, float heading, int faction, uintptr_t *record) {
             __try {
                 const int reason = 5; // ScriptedSpawn
                 const int mode   = 3; // create the agent now
@@ -287,6 +321,13 @@ namespace AvatarMP::Game {
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
             }
+        }
+
+        bool CallSpawn(uintptr_t manager, uintptr_t config, const float *position, float heading, int faction, uintptr_t *record) {
+            ++gOurSpawns; // let through by SpawnNPCHook
+            const bool ok = CallSpawnGuarded(manager, config, position, heading, faction, record);
+            --gOurSpawns;
+            return ok;
         }
 
         bool CallDespawn(uintptr_t manager, const uint64_t *group) {
@@ -1319,6 +1360,16 @@ namespace AvatarMP::Game {
         gSpawnNPC     = reinterpret_cast<SpawnNPC_t>(FindPattern("48 8B C4 55 53 48 8D A8 68 FF FF FF 48 81 EC 88 01 00 00 48 89 70"));
         gDespawnGroup = reinterpret_cast<DespawnGroup_t>(FindPattern("48 89 74 24 10 57 48 83 EC 20 48 8B F1 48 8B 49 28 E8"));
         Core::Trace("server: SpawnNPC at %p, DespawnGroup at %p", reinterpret_cast<void *>(gSpawnNPC), reinterpret_cast<void *>(gDespawnGroup));
+        // The world's population through SpawnNPC (world_spawning, above); the player's own mount let
+        // through (SpawnPlayerMount, checked by its first bytes: mov rax,rsp; mov [rax+8],rbx).
+        if (gSpawnNPC && MH_CreateHook(reinterpret_cast<void *>(gSpawnNPC), reinterpret_cast<LPVOID>(&SpawnNPCHook), reinterpret_cast<void **>(&SpawnNPC_original)) == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(gSpawnNPC));
+            const uintptr_t mountSpawn = gBase + 0xAD5270;
+            const bool mountOk         = std::memcmp(reinterpret_cast<const void *>(mountSpawn), "\x48\x8B\xC4\x48\x89\x58\x08", 7) == 0
+                                 && MH_CreateHook(reinterpret_cast<void *>(mountSpawn), reinterpret_cast<LPVOID>(&SpawnPlayerMountHook), reinterpret_cast<void **>(&SpawnPlayerMount_original)) == MH_OK
+                                 && MH_EnableHook(reinterpret_cast<void *>(mountSpawn)) == MH_OK;
+            Core::Trace("world: SpawnNPC hooked (the game's population follows world_spawning); the player's mount spawn %s", mountOk ? "let through" : "NOT hooked: refused with the rest");
+        }
 
         // Patterns are checked against where docs/re/locomotion.md found each function in this build:
         // a near-identical neighbour matched one of them once, and calling it crashed the game.

@@ -1,0 +1,6 @@
+# Who spawns the world's agents (docs/design/world_sync.md): the spawn manager's entry points.
+140F1E960 SpawnMgr_SpawnAgentForRecord
+140C9E410 AgentFactory
+140E56720 SpawnMgr_SpawnNPC
+140E56090 SpawnMgr_Submit
+14117C2E0 SpawnRecord_ctor
