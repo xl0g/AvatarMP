@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <fstream>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -274,6 +275,8 @@ namespace AvatarMP::Game {
             return 0;
         }
 
+        bool WorldSpawningOn(); // the server's population rule and the test switch (below)
+
         // --- The game's own population (docs/design/world_sync.md): every NPC record of the world is
         // made by SpawnMgr::SpawnNPC (0x140E56720; a call trace while a village loaded: 70 records
         // for 68 SpawnNPC + 2 fireteam submits, from a population spawner 0x140A9FFE0 and the script
@@ -287,7 +290,7 @@ namespace AvatarMP::Game {
 
         uintptr_t __fastcall SpawnNPCHook(uintptr_t manager, uintptr_t config, const float *position, float heading, const int *reason, void *spawner, const int *mode, const int *faction,
             const uint64_t *recordId, const uint64_t *groupId, const int *a11, const uint64_t *ownerId, const int *a13) {
-            if (!gOurSpawns && !Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed)) {
+            if (!gOurSpawns && !WorldSpawningOn()) {
                 const uint32_t n = gRefusedSpawns.fetch_add(1);
                 if (n < 20 || n % 100 == 0) {
                     char name[128] {};
@@ -324,7 +327,7 @@ namespace AvatarMP::Game {
         }
 
         uintptr_t __fastcall SpawnAgentForRecordHook(uintptr_t manager, uintptr_t record, const int *mode) {
-            if (!gOurSpawns && !Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed)) {
+            if (!gOurSpawns && !WorldSpawningOn()) {
                 QueueRecordDespawn(record);
                 const uint32_t n = gRefusedAgents.fetch_add(1);
                 if (n < 20 || n % 200 == 0) {
@@ -1181,8 +1184,22 @@ namespace AvatarMP::Game {
         // (docs/design/world_sync.md).
         constexpr uintptr_t kAiSpawningRva = 0x8DCE1D9;
 
+        // The server's "world_population" (GameRules): "server" leaves the world to the server's NPCs.
+        // Kept in AvatarMP/world_population.txt and read at Init: the rules come with the connection,
+        // in the same second the world starts to load, and the game spawns from its first update.
+        std::atomic_bool gServerPopulation {false};
+
+        // The game's own population let in: neither the server's rule nor the test switch says no.
+        bool WorldSpawningOn() {
+            return Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed) && !gServerPopulation.load(std::memory_order_relaxed);
+        }
+
+        std::string PopulationFile() {
+            return Core::gProjectPath + "\\world_population.txt";
+        }
+
         void ApplyAiSpawning() {
-            const bool on   = Core::TestSwitches::gWorldSpawning.load();
+            const bool on   = WorldSpawningOn();
             auto *gate      = reinterpret_cast<volatile uint8_t *>(gBase + kAiSpawningRva);
             const uint8_t v = on ? 1 : 0;
             if (*gate != v) {
@@ -1299,7 +1316,7 @@ namespace AvatarMP::Game {
             if (now - gAmbientCheckAt >= 5000) {
                 gAmbientCheckAt = now;
                 bool changed    = false;
-                const bool wanted = gRuleAmbient.load() && Core::TestSwitches::gWorldSpawning.load();
+                const bool wanted = gRuleAmbient.load() && WorldSpawningOn();
                 const bool ok     = SetAmbient(world, wanted, &changed);
                 if (changed || !ok) {
                     static int traces = 0;
@@ -1483,6 +1500,13 @@ namespace AvatarMP::Game {
         }
         // Before the world is built: its first update already spawns.
         Core::TestSwitches::Poll();
+        {
+            std::ifstream in(PopulationFile());
+            std::string mode;
+            in >> mode;
+            gServerPopulation = mode == "server";
+            Core::Trace("world: population %s (as the server last said)", mode.empty() ? "native (no word from a server yet)" : mode.c_str());
+        }
         ApplyAiSpawning();
         // After a reload of the game module the world is long built: its spawn manager as the
         // module before learned it (checked against its world where it is used).
@@ -1719,6 +1743,13 @@ namespace AvatarMP::Game {
         gRuleFrozen  = frozen;
         gRuleAmbient = ambient;
         ++gRuleVersion;
+    }
+
+    void SetWorldPopulation(bool serverOnly) {
+        if (gServerPopulation.exchange(serverOnly) != serverOnly) {
+            std::ofstream(PopulationFile(), std::ios::trunc) << (serverOnly ? "server" : "native") << "\n";
+            Core::Trace("world: population now %s (server rule)", serverOnly ? "server" : "native");
+        }
     }
 
     void SetHudHidden(bool hidden) {

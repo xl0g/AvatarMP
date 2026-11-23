@@ -177,6 +177,7 @@ namespace AvatarMP::Core {
                 Game::SetHudHidden(!_serverHud);
                 Game::SetWorldRules(rules.timeHour, rules.timeFrozen != 0, rules.ambient != 0);
                 Game::SetServerSpawn(rules.hasSpawn != 0, rules.spawn);
+                Game::SetWorldPopulation(rules.serverPopulation != 0);
             });
             net->RegisterRPC<Shared::RPC::Damage>([](const Shared::RPC::Damage &payload, MafiaNet::Packet *) {
                 if (payload.amount > 0.0f) {
@@ -758,6 +759,7 @@ namespace AvatarMP::Core {
             Connect();
         }
         SyncPlayers();
+        _worldService.Sync();
         Checks::Flush();
         Watchdog::Start();
         Watchdog::Beat();

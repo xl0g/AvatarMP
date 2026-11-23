@@ -17,6 +17,7 @@ namespace AvatarMP::Features::Player {
             Core::GameModule::TickScope inModule;
             if (Core::gApplication && Core::gApplication->IsInitialized()) {
                 Core::gApplication->GetPlayerService().Update(worldOwner);
+                Core::gApplication->GetWorldService().Update(worldOwner);
             }
         }
     } // namespace

@@ -79,6 +79,9 @@ namespace AvatarMP::Game {
     // the running ones skipped the game's own way (session only).
     void RequestQuestDump();
     void RequestQuestSkip();
+    // The server's world_population rule: true, the world holds the server's NPCs only (the game's
+    // own spawning refused, docs/design/world_sync.md). Remembered for the next start.
+    void SetWorldPopulation(bool serverOnly);
     // The game's HUD hidden (client).
     void SetHudHidden(bool hidden);
 

@@ -41,6 +41,7 @@ namespace AvatarMP::Features::Rules {
         rules.timeHour    = _timeHour >= 0.0f ? _timeHour : static_cast<float>(config.Get<double>("time_hour"));
         rules.timeFrozen  = (_timeHour >= 0.0f || config.Get<bool>("time_frozen")) ? 1 : 0;
         rules.ambient     = config.Get<bool>("ambient_npcs") ? 1 : 0;
+        rules.serverPopulation = config.Get<std::string>("world_population") == "server" ? 1 : 0;
         if (_spawnSet) {
             rules.hasSpawn = 1;
             std::copy(std::begin(_spawn), std::end(_spawn), std::begin(rules.spawn));

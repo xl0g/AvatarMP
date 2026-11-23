@@ -7,6 +7,7 @@
 
 #include <glm/vec3.hpp>
 
+#include "features/world/world_service.h"
 #include "features/player/player_service.h"
 #include "shared/features/player/player_entity.h"
 
@@ -49,9 +50,13 @@ namespace AvatarMP::Core {
         Features::Player::PlayerService &GetPlayerService() {
             return _playerService;
         }
+        Features::World::WorldService &GetWorldService() {
+            return _worldService;
+        }
 
       private:
         Features::Player::PlayerService _playerService;
+        Features::World::WorldService _worldService;
         void PollKeyboard();
         void PollMouse();
         void HookCursor();

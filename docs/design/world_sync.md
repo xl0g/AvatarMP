@@ -1,6 +1,6 @@
 # World sync
 
-Status: plan, 2026-11-23.
+Status: steps 1 and 2 (static NPCs) built, 2026-11-23.
 
 ## Inventory
 
@@ -45,6 +45,17 @@ Two players at the same spot see different agents, at different places, doing di
 3. **One client simulates each entity**: the owner, by default the nearest player. Its game runs the AI, and it sends the entity's state blocks: on foot, riding or flying, health, as players' are. The others drive their copy from those blocks, like a remote player. Ownership moves when the owner leaves, as in FiveM.
 4. **World objects** (plants, crates) are entity states. The server keeps the bits that differ from the defaults and replays them on every client with `SetBit`.
 5. **Events** (outposts, combats, quests) come later, on top of 1–4.
+
+## What the admin decides (server.json "mod")
+
+| Key | Values |
+|---|---|
+| `world_population` | `"native"` (default): each player's game peoples its world, not shared. `"server"`: only the server's NPCs exist. The game's own spawns are refused on every client: `SpawnMgr::SpawnNPC` and `SpawnMgr::SpawnAgentForRecord` are hooked; ours and the player's own mount go through |
+| `world_npcs` | `[{"config": name, "position": [x, y, z], "heading": radians}]`: NPCs every client within 300 m spawns at that place (`WorldNpcEntity`, `Features::World::WorldService`) |
+
+The client keeps the last `world_population` it was told in `AvatarMP/world_population.txt`, and applies it from its start. The rules come with the connection, in the same second the world starts to load. So on the very first start on a `"server"` server, the world may be peopled once.
+
+Later, per category (wildlife, villagers, enemies, base staff): off, native-and-shared (the game picks around a player, the server spreads it), or server-defined zones and spawn points (then the world editor).
 
 ## Steps, each measured with the census before and after
 

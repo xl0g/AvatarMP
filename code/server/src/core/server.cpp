@@ -1,5 +1,6 @@
 #include "server.h"
 
+#include "features/world/world_module.h"
 #include "features/api/api_module.h"
 #include "features/bot/bot_module.h"
 #include "features/combat/combat_module.h"
@@ -25,6 +26,7 @@ namespace AvatarMP {
         _recordingService = std::make_unique<Features::Recording::RecordingService>(*this, say);
         _bot              = std::make_unique<Features::Bot::BotModule>(*this, say);
         _rules            = std::make_unique<Features::Rules::RulesModule>(*this, *_bot, say);
+        _world            = std::make_unique<Features::World::WorldModule>(*this);
         _player           = std::make_unique<Features::Player::PlayerModule>(*this, *_bot, *_recordingService);
         _combat           = std::make_unique<Features::Combat::CombatModule>(*this, *_bot, *_recordingService);
         _api              = std::make_unique<Features::Api::ApiModule>(*this, *_player);
@@ -69,6 +71,7 @@ namespace AvatarMP {
         _player->LogPositions();
         _player->UpdateInfo();
         _rules->Update();
+        _world->Update();
     }
 
     void Server::OnChatMessage(uint64_t senderNetworkId, const std::string &text, EntityWorld &world) {

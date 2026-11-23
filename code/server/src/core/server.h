@@ -32,6 +32,9 @@ namespace AvatarMP::Features {
     namespace Rules {
         class RulesModule;
     }
+    namespace World {
+        class WorldModule;
+    }
 } // namespace AvatarMP::Features
 
 namespace AvatarMP {
@@ -67,6 +70,7 @@ namespace AvatarMP {
 
         std::unique_ptr<Features::Bot::BotModule> _bot;
         std::unique_ptr<Features::Rules::RulesModule> _rules;
+        std::unique_ptr<Features::World::WorldModule> _world;
         std::unique_ptr<Features::Player::PlayerModule> _player;
         std::unique_ptr<Features::Combat::CombatModule> _combat;
         std::unique_ptr<Features::Api::ApiModule> _api;

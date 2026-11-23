@@ -21,6 +21,7 @@ namespace AvatarMP::Shared::RPC {
         uint8_t ambient     = 1;     // the game's ambient NPCs
         uint8_t hasSpawn    = 0;     // players are put at spawn on entering the world
         float spawn[4] {};           // x, y, z, heading
+        uint8_t serverPopulation = 0; // the world holds the server's NPCs only (world_population "server")
         std::string loadout;         // weapon item names given on entering the world, one per line
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
@@ -35,6 +36,7 @@ namespace AvatarMP::Shared::RPC {
             for (float &value : spawn) {
                 bs->Serialize(write, value);
             }
+            bs->Serialize(write, serverPopulation);
             uint32_t size = static_cast<uint32_t>(loadout.size());
             bs->Serialize(write, size);
             if (write) {
