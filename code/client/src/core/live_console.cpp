@@ -6,6 +6,7 @@
 #include "trace.h"
 
 #include "game/keep_store.h"
+#include "game/mounts.h"
 #include "game/player_clone.h"
 #include "game/server_world.h"
 
@@ -467,6 +468,7 @@ namespace AvatarMP::Core::LiveConsole {
   blockw <agent> <id> <field#> <byte offset in slot> <hex>   write a field, dirty-mark its node
   cfg <agent>                 its NPC config name
   chars                       remote characters: cN server agent, rN replica, pN player id
+  summon [0|1] | dismount     our own character on a mount of ours (ikran 0, direhorse 1), or off it
   keep [<n> <expr>]           values kept across game module reloads (game/keep_store.h)
   trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
   wait <ms>   loop <n> <ms> <command>   run <name> (AvatarMP/console/<name>.txt)   echo <text>
@@ -736,6 +738,21 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  c%zu 0x%llx  r%zu 0x%llx (%llu ms ago)  p%zu %llu%s", i, static_cast<unsigned long long>(characters[i].agent), i, static_cast<unsigned long long>(replica), static_cast<unsigned long long>(age), i,
                         static_cast<unsigned long long>(characters[i].playerId), characters[i].mountDriven ? "  mounted" : "");
                 }
+            }
+            else if (cmd == "summon" || cmd == "dismount") {
+                // summon <0 ikran|1 direhorse>: our own character mounted on a mount of ours (the F-key
+                // path, game/mounts.h); dismount: off it.
+                uint64_t type = 1;
+                if (cmd == "summon" && words.size() > 1 && !eval(1, &type)) {
+                    return fail();
+                }
+                if (cmd == "summon") {
+                    Game::RequestSummon(static_cast<int>(type));
+                }
+                else {
+                    Game::RequestDismount();
+                }
+                Out("  %s requested (done on the next server tick)", cmd.c_str());
             }
             else if (cmd == "keep") {
                 // keep: the values kept across game module reloads (game/keep_store.h); keep <n> <expr>: one set.

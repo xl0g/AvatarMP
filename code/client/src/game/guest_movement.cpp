@@ -103,7 +103,11 @@ namespace AvatarMP::Game {
         }
 
         // Version 3: the kind byte names one of kKinds. Version 2 (on foot only, same layout) is read too.
-        constexpr uint8_t kVersion   = 3;
+        // Version 4: the kind byte, then the time (ms, u32 of the sender's performance counter) its
+        // game took the block, then the block. Version 3: the same without the time. Version 2 (on
+        // foot only, same layout) is read too.
+        constexpr uint8_t kVersion   = 4;
+        constexpr uint8_t kVersionV3 = 3;
         constexpr uint8_t kVersionV2 = 2;
 
         // The server's time (ms), set every tick (SetServerClock). 0x99A1590, used before, held a
@@ -223,6 +227,7 @@ namespace AvatarMP::Game {
         uint8_t gLocal[kMaxPacked] {};
         MovementKind gLocalKind = MovementKind::None;
         bool gLocalNew          = false;
+        double gLocalTakenAt    = 0; // PreciseMs when gLocal last changed
 
         // Remote: the latest block of each kind per player, and the replay offset.
         struct Latest {
@@ -255,6 +260,13 @@ namespace AvatarMP::Game {
         struct Remote {
             Latest latest[kKindCount];
             std::deque<Sample> history[kKindCount];
+            // Version 4: the sender's clock against ours, per kind.
+            struct Timing {
+                bool known     = false;
+                double sender  = 0; // the last block's time, unwrapped (ms)
+                double arrival = 0;
+                double offset  = 0; // smallest transit seen (arrival - sender time)
+            } timing[kKindCount];
             uint32_t fedSeq[kKindCount] {}; // the last block of each kind handed to the receiver
             MovementKind lastKind = MovementKind::None;
             ULONGLONG lastAt      = 0;
@@ -910,7 +922,8 @@ namespace AvatarMP::Game {
         }
         if (std::memcmp(packed, gLocal, info.packed) != 0) {
             std::memcpy(gLocal, packed, info.packed);
-            gLocalNew = true;
+            gLocalNew     = true;
+            gLocalTakenAt = PreciseMs();
         }
     }
 
@@ -924,6 +937,8 @@ namespace AvatarMP::Game {
         std::string out;
         out.push_back(static_cast<char>(kVersion));
         out.push_back(static_cast<char>(gLocalKind));
+        const uint32_t taken = static_cast<uint32_t>(static_cast<uint64_t>(gLocalTakenAt));
+        out.append(reinterpret_cast<const char *>(&taken), sizeof(taken));
         out.append(reinterpret_cast<const char *>(gLocal), info->packed);
         return out;
     }
@@ -935,14 +950,20 @@ namespace AvatarMP::Game {
         const uint8_t version   = static_cast<uint8_t>(data[0]);
         const MovementKind kind = static_cast<MovementKind>(static_cast<uint8_t>(data[1]));
         const KindInfo *info    = InfoOf(kind);
-        if (!info || data.size() != 2 + info->packed || (version != kVersion && !(version == kVersionV2 && kind == MovementKind::OnFoot))) {
+        const size_t header     = version == kVersion ? 6 : 2;
+        if (!info || data.size() != header + info->packed || (version != kVersion && version != kVersionV3 && !(version == kVersionV2 && kind == MovementKind::OnFoot))) {
             return;
+        }
+        const uint8_t *payload = reinterpret_cast<const uint8_t *>(data.data()) + header;
+        uint32_t taken32       = 0;
+        if (version == kVersion) {
+            std::memcpy(&taken32, data.data() + 2, sizeof(taken32));
         }
         const ULONGLONG now = GetTickCount64();
         std::lock_guard lock(gRemoteMutex);
         auto &remote  = gRemote[playerId];
         auto &latest  = remote.latest[IndexOf(kind)];
-        std::memcpy(latest.packed, data.data() + 2, info->packed);
+        std::memcpy(latest.packed, payload, info->packed);
         latest.at       = now;
         auto &history        = remote.history[IndexOf(kind)];
         const double arrival = PreciseMs();
@@ -950,26 +971,42 @@ namespace AvatarMP::Game {
             history.clear(); // a new stretch of this kind: nothing to interpolate from before it
         }
         double at = arrival;
-        // Riding: when the sender's game took the block, from the distance since the last one over
-        // its own speed (+0x1B8, m/s): arrivals are quantized by the server's tick (10 ms steps on
-        // 50-70 ms gaps), and timed by them a steady 12.7 m/s gallop read 10.8-15.3 m/s, which the
-        // block carried on to observers (measured with the live console). Pulled 10% towards the
-        // arrival so it does not drift; arrival times when slow (the distance says little).
-        if (!history.empty() && kind == MovementKind::Riding) {
+        auto &timing = remote.timing[IndexOf(kind)];
+        if (version == kVersion) {
+            // When the sender's game took it, on our clock: its time (unwrapped) plus the smallest
+            // transit seen, which may creep up 0.1% of the elapsed time (the clocks drift apart). Sent
+            // blocks are then played at the pace they were taken, whatever the network and the
+            // server's 10 ms tick did to their arrivals.
+            const double sender = timing.known ? timing.sender + static_cast<int32_t>(taken32 - static_cast<uint32_t>(static_cast<uint64_t>(timing.sender))) : static_cast<double>(taken32);
+            const double transit = arrival - sender;
+            timing.offset        = timing.known ? std::min(timing.offset + 0.001 * (arrival - timing.arrival), transit) : transit;
+            timing.sender        = sender;
+            timing.arrival       = arrival;
+            timing.known         = true;
+            at                   = sender + timing.offset;
+        }
+        else if (!history.empty() && kind == MovementKind::Riding) {
+            // Version 3 (recordings before 2026-11-23), riding: when the sender's game took the
+            // block, from the distance since the last one over its own speed (+0x1B8, m/s): timed by
+            // their arrivals (quantized by the server's 10 ms tick) a steady 12.7 m/s gallop read
+            // 10.8-15.3 m/s. That speed is smoothed (6.7 m/s read while the horse slowed to 3), so
+            // the estimate is kept within 25 ms of the arrival: left free, it fell 110 ms behind and
+            // caught up at once when the horse stopped, which stood the replica still for 1.5 s.
             const Sample &last = history.back();
             const size_t speedAt = PackedAt(kRiding, 0x1B8);
             float s0 = 0, s1 = 0, p0[3], p1[3];
             std::memcpy(&s0, last.packed + speedAt, 4);
-            std::memcpy(&s1, data.data() + 2 + speedAt, 4);
+            std::memcpy(&s1, payload + speedAt, 4);
             std::memcpy(p0, last.packed + info->riderAt, sizeof(p0));
-            std::memcpy(p1, data.data() + 2 + info->riderAt, sizeof(p1));
+            std::memcpy(p1, payload + info->riderAt, sizeof(p1));
             const float speed = 0.5f * (std::fabs(s0) + std::fabs(s1));
             if (speed > 2.0f) {
                 const double taken = std::clamp(static_cast<double>(Distance(p0, p1) / speed) * 1000.0, 15.0, 250.0);
-                const double estimate = last.at + taken;
-                at = estimate + 0.1 * (arrival - estimate);
+                at                 = std::clamp(last.at + taken, arrival - 25.0, arrival + 25.0);
             }
-            at = std::max(at, last.at + 1.0);
+        }
+        if (!history.empty()) {
+            at = std::max(at, history.back().at + 1.0);
         }
         if (history.empty() || history.back().arrival < arrival) {
             history.emplace_back();
@@ -979,7 +1016,7 @@ namespace AvatarMP::Game {
         }
         history.back().at      = at;
         history.back().arrival = arrival;
-        std::memcpy(history.back().packed, data.data() + 2, info->packed);
+        std::memcpy(history.back().packed, payload, info->packed);
         ++latest.seq;
         remote.lastKind = kind;
         remote.lastAt   = now;

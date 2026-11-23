@@ -129,6 +129,50 @@ namespace AvatarMP::Game {
             return rank;
         }
 
+        // The direhorse config the game itself spawns for a player (SpawnMountForAgent 0x140C0B420,
+        // type 1, when the agent has none of its own at *(agent+0x6A8)+0xB8: ours has none): the path
+        // in the server realm's settings +0x290, made a string by 0x1427B18F0 (SSO: inline unless
+        // byte +0xF), e.g. "blue/game system data/juice/ai/npc/wildlife_direhorse.mnpc" (read live
+        // 2026-11-23). Its file name without the extension, or empty.
+        using SettingString_t                  = uintptr_t(__fastcall *)(uintptr_t);
+        constexpr uintptr_t kSettingStringRva  = 0x27B18F0;
+        constexpr uintptr_t kRealmDirehorsePath = 0x290;
+
+        bool ReadGameDirehorsePath(char *out, size_t size) {
+            __try {
+                const uintptr_t realm = *reinterpret_cast<const uintptr_t *>(gBase + kServerRealmObjectRva);
+                if (!realm) {
+                    return false;
+                }
+                const uintptr_t str  = reinterpret_cast<SettingString_t>(gBase + kSettingStringRva)(*reinterpret_cast<const uintptr_t *>(realm + kRealmDirehorsePath));
+                const char *text     = *reinterpret_cast<const uint8_t *>(str + 0xF) ? *reinterpret_cast<const char *const *>(str) : reinterpret_cast<const char *>(str);
+                size_t n             = 0;
+                for (; n + 1 < size && text[n]; ++n) {
+                    out[n] = text[n];
+                }
+                out[n] = 0;
+                return n > 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        std::string GameDirehorseConfig() {
+            char path[260] {};
+            if (!ReadGameDirehorsePath(path, sizeof(path))) {
+                return {};
+            }
+            std::string name = path;
+            if (const size_t slash = name.find_last_of("/\\"); slash != std::string::npos) {
+                name.erase(0, slash + 1);
+            }
+            if (const size_t dot = name.rfind('.'); dot != std::string::npos) {
+                name.erase(dot);
+            }
+            return name;
+        }
+
         // Writes every NPC config (UUID, name, mount type) to npc_configs.txt in the client folder, once.
         void DumpConfigDatabase() {
             uintptr_t realm = 0, db = 0, entries = 0;
@@ -167,6 +211,21 @@ namespace AvatarMP::Game {
                 }
             }
             fclose(file);
+            // A remote player's direhorse is the one a player's game spawns for them: the same model,
+            // so the same saddle (its rider sat 0.19 m lower on wildlife_direhorse_friendly_mounted).
+            const std::string game = GameDirehorseConfig();
+            bool gameFound = false;
+            for (uint32_t i = 0; i < count && !game.empty() && !gameFound; ++i) {
+                uintptr_t config = 0;
+                char name[160] {};
+                uint32_t mountType = 0xFFFFFFFF;
+                gameFound = ReadPointer(entries + i * 0x18 + 0x10, &config) && config && ReadEngineString(config + kConfigName, name, sizeof(name)) && game == name && ReadU32(config + 0x7A8, &mountType) && mountType == 1;
+            }
+            Core::Trace("server: the game's player direhorse config: %s (%s)", game.empty() ? "unread" : game.c_str(), gameFound ? "in the database, used" : "not a direhorse config, the ranked one used");
+            if (gameFound) {
+                std::lock_guard lock(gMountConfigMutex);
+                gMountConfig[1] = game;
+            }
             Core::Trace("server: %u NPC configs (%u named) written to npc_configs.txt; mount configs: ikran %s, direhorse %s", count, named, MountConfigOf(0).c_str(), MountConfigOf(1).c_str());
         }
 
