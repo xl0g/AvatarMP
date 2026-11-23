@@ -1,6 +1,7 @@
 #include <utils/safe_win32.h>
 
 #include "core/application.h"
+#include "core/baseline_save.h"
 #include "core/game_module.h"
 #include "core/trace.h"
 #include "game/session_start.h"
@@ -17,6 +18,8 @@ extern "C" void __declspec(dllexport) InitClient(const wchar_t *projectPath) {
     AvatarMP::Core::gProjectPath = Framework::Utils::StringUtils::WideToNormal(projectPath);
     AvatarMP::Core::InstallExceptionTrace();
     Trace("InitClient: %s", AvatarMP::Core::gProjectPath.c_str());
+    // Before the game reads its save, however it was started (core/baseline_save.h).
+    AvatarMP::Core::InstallBaselineSave();
 
     Framework::Logging::GetInstance()->SetLogName("AvatarMP");
     Framework::Logging::GetInstance()->SetLogFolder(fmt::format("{}\\logs", AvatarMP::Core::gProjectPath));

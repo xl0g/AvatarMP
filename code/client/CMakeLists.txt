@@ -40,6 +40,7 @@ target_link_options(AvatarMPGame PRIVATE /SAFESEH:NO /MANIFEST:NO)
 set(AVATARMP_CLIENT_FILES
     src/main.cpp
     src/core/game_module.cpp
+    src/core/baseline_save.cpp
     src/core/application.cpp
     src/core/profile.cpp
     ../shared/register_entities.cpp
