@@ -470,6 +470,8 @@ namespace AvatarMP::Core::LiveConsole {
   cfg <agent>                 its NPC config name
   chars                       remote characters: cN server agent, rN replica, pN player id
   census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
+  s anim [state]              the test NPC plays an animation state in a loop (none: stop)
+  s npc <config>              an NPC 4 m in front of us: npca (agent), npcr (spawn record)
   s prop <name> | s unprop     a prop 3 m in front of us (the game's prop system), the last one away
   summon [0|1] | dismount     our own character on a mount of ours (ikran 0, direhorse 1), or off it
   keep [<n> <expr>]           values kept across game module reloads (game/keep_store.h)
@@ -758,6 +760,35 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 for (std::string l; std::getline(lines, l);) {
                     Out("  %s", l.c_str());
                 }
+            }
+            else if (cmd == "npc") {
+                // s npc <config>: an NPC 4 m in front of us on the game's server; lets npca (agent) and npcr (its spawn record).
+                float at[3] {}, heading = 0.0f;
+                const uintptr_t me = ServerAgentOfLocal();
+                if (words.size() < 2 || !me || !ReadRaw(me + 0x94, at, sizeof(at)) || !ReadRaw(me + 0xA0, &heading, 4)) {
+                    error = "s npc <config> (in the world)";
+                    return fail();
+                }
+                at[0] += 4.0f * std::sin(heading);
+                at[2] += 4.0f * std::cos(heading);
+                uintptr_t record      = 0;
+                const uintptr_t agent = Game::SpawnNpcAt(words[1].c_str(), at, heading + 3.14159265f, &record);
+                {
+                    std::lock_guard lock(c.varsMutex);
+                    c.vars["npca"] = agent;
+                    c.vars["npcr"] = record;
+                }
+                Out("  npca = 0x%llx (agent), npcr = 0x%llx (record)", static_cast<unsigned long long>(agent), static_cast<unsigned long long>(record));
+            }
+            else if (cmd == "anim") {
+                // s anim [state]: the test NPC (npcr) plays an animation state in a loop; no state: stops.
+                uint64_t record = 0;
+                {
+                    std::lock_guard lock(c.varsMutex);
+                    record = c.vars.count("npcr") ? c.vars["npcr"] : 0;
+                }
+                const std::string state = words.size() > 1 ? words[1] : std::string();
+                Out("  %s: %s", state.empty() ? "stop" : state.c_str(), Game::SetNpcActivity(record, state) ? "ok" : "FAILED");
             }
             else if (cmd == "prop" || cmd == "unprop") {
                 // s prop <name>: a prop 3 m in front of us (game/server_world.h SpawnProp); s unprop: the last one away.

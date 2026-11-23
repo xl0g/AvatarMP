@@ -1,0 +1,8 @@
+# Ghost CAP NPCs, the level's decor characters (docs/re/level_entities.md §1).
+# Server thread: rcx = CAP instance (= CAP entity + 0x2D0; [rcx] = the entity).
+141437870 CAPInst_ActivateGhost
+1414381C0 CAPInst_DeactivateGhost
+14148E510 CAPMgr_Register
+14153CC80 CAPMgr_Unregister
+# Client main thread: rcx = client CAP instance, rdx = &channel index.
+144260620 ClientCAP_LoadGhostNPC

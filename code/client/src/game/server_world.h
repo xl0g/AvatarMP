@@ -96,6 +96,9 @@ namespace AvatarMP::Game {
     std::vector<std::string> PropNames();
     std::string SpawnProp(const std::string &name, const float position[3], float heading, uint64_t uid[2]);
     bool DespawnProp(const uint64_t uid[2]);
+    // Game's server thread: the NPC of a spawn record plays an animation state of its graph in a loop
+    // (given again whenever it ends; empty: back to its own behaviour), docs/re/npc_activities.md.
+    bool SetNpcActivity(uintptr_t record, const std::string &state);
     // Every NPC config name in the game's database, sorted (empty until it is read, in the world).
     std::vector<std::string> NpcConfigNames();
 } // namespace AvatarMP::Game

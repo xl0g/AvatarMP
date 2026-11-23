@@ -1385,8 +1385,11 @@ namespace AvatarMP::Game {
             }
         }
 
+        void UpdateActivityLoops();
+
         void OnServerTick(uintptr_t worldOwner) {
             ApplyWorldRules();
+            UpdateActivityLoops();
             DespawnRecordGroups();
             ProcessTestRequests();
             UpdatePuppets();
@@ -1761,6 +1764,77 @@ namespace AvatarMP::Game {
         const uintptr_t owner = PropOwner(world);
         std::memcpy(request + 0x10, &owner, 8);
         return CallPropDespawn(system, request);
+    }
+
+    // --- NPC activities (docs/re/npc_activities.md): orders on the NPC's spawn record. A
+    // SetAnimationState order plays one animation state of the NPC's graph by name, and ends with
+    // it: a looping activity is the order given again whenever the record has none. ---
+    namespace {
+        constexpr uintptr_t kOperatorNewRva   = 0x7C270;
+        constexpr uintptr_t kSetOrderRva      = 0x126A310;
+        constexpr uintptr_t kAnimStateOrderVt = 0x5ABABD8;
+        constexpr uintptr_t kRecordOrder      = 0x60;
+        constexpr uintptr_t kRecordVtableRva  = 0x5A91C38;
+
+        // Record -> the animation state it loops (server thread only).
+        std::map<uintptr_t, std::string> gActivityLoops;
+
+        bool CallOrderAnimationState(uintptr_t record, const char *name) {
+            __try {
+                auto *order = reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t(__fastcall *)(size_t)>(gBase + kOperatorNewRva)(0x50));
+                if (!order) {
+                    return false;
+                }
+                std::memset(order, 0, 0x50);
+                *reinterpret_cast<uintptr_t *>(order + 0x00) = gBase + kAnimStateOrderVt;
+                *reinterpret_cast<uintptr_t *>(order + 0x08) = record;
+                *reinterpret_cast<int64_t *>(order + 0x18)   = INT64_MAX; // no deadline
+                *reinterpret_cast<int32_t *>(order + 0x24)   = 1;
+                // The state's name, an engine string held inline (14 characters at most here).
+                std::strncpy(reinterpret_cast<char *>(order + 0x40), name, 14);
+                uintptr_t pending = reinterpret_cast<uintptr_t>(order);
+                uint32_t status   = 0;
+                const int reason  = 5;
+                using SetOrder_t  = uint32_t *(__fastcall *)(uintptr_t, uint32_t *, uintptr_t *, const int *, bool, bool);
+                reinterpret_cast<SetOrder_t>(gBase + kSetOrderRva)(record, &status, &pending, &reason, true, false);
+                return status == 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool RecordAlive(uintptr_t record) {
+            uintptr_t vtable = 0, handle = 0;
+            return ReadPointer(record, &vtable) && vtable == gBase + kRecordVtableRva && ReadPointer(record + 0x08, &handle) && handle;
+        }
+
+        // Every server tick: each looping NPC whose order ended gets it again.
+        void UpdateActivityLoops() {
+            for (auto it = gActivityLoops.begin(); it != gActivityLoops.end();) {
+                uintptr_t order = 0;
+                if (!RecordAlive(it->first)) {
+                    it = gActivityLoops.erase(it);
+                    continue;
+                }
+                if (ReadPointer(it->first + kRecordOrder, &order) && !order) {
+                    CallOrderAnimationState(it->first, it->second.c_str());
+                }
+                ++it;
+            }
+        }
+    } // namespace
+
+    bool SetNpcActivity(uintptr_t record, const std::string &state) {
+        if (state.empty()) {
+            gActivityLoops.erase(record);
+            return true;
+        }
+        if (state.size() > 14 || !RecordAlive(record)) {
+            return false;
+        }
+        gActivityLoops[record] = state;
+        return CallOrderAnimationState(record, state.c_str());
     }
 
     std::vector<std::string> NpcConfigNames() {
