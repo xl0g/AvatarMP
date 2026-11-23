@@ -1122,7 +1122,13 @@ namespace AvatarMP::Game {
         static uint8_t lastMounted = 0;
         if (mount.mounted != lastMounted) {
             lastMounted = mount.mounted;
-            Core::Trace("mount: we %s (type %u, mount %p)", mount.mounted ? "mounted" : "dismounted", mount.type, reinterpret_cast<void *>(mountAgent));
+            char config[128] {};
+            if (!mountAgent || !ReadAgentConfigName(mountAgent, config, sizeof(config))) {
+                std::snprintf(config, sizeof(config), "?");
+            }
+            // Its config: remote riders get an NPC of a mount config (server_world.h MountConfigOf),
+            // which may not be the model ours is (saddle height).
+            Core::Trace("mount: we %s (type %u, mount %p, config %s)", mount.mounted ? "mounted" : "dismounted", mount.type, reinterpret_cast<void *>(mountAgent), config);
         }
         gLocalMountAgent = mountAgent;
         gLocalRiderAgent = mount.mounted && mountAgent ? agent : 0;
