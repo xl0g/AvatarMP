@@ -1,6 +1,7 @@
 #include <utils/safe_win32.h>
 
 #include "puppet_animation.h"
+#include "player_clone.h"
 
 #include "patterns.h"
 #include "server_world.h"
@@ -244,6 +245,10 @@ namespace AvatarMP::Game {
         void __fastcall ControllerUpdate(uintptr_t controller) {
             ControllerUpdate_original(controller);
             Core::ProfileScope scope(Core::ProfileSlot::NpcHook);
+            // Every NPC the client updates, for the census (player_clone.h).
+            if (uintptr_t agent = 0; ReadPointer(controller + kControllerAgent, &agent) && agent) {
+                NoteAnimatedAgent(agent);
+            }
 
             // Play as human: our puppet's phantoms off, every frame (the game puts them back).
             if (const int version = gPhantomlessVersion.load(std::memory_order_relaxed); version > 0) {

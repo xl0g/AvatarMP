@@ -71,6 +71,8 @@ namespace AvatarMP::Game {
     // Main thread: the agents the animation update ran for in the last 2 s (the client's animated
     // world) within radius of a point, by NPC config (core/live_console.h census).
     std::string AnimatedCensus(const float *around, float radius);
+    // An agent some update ran for (the census's other sources: ClientNPCController::Update).
+    void NoteAnimatedAgent(uintptr_t agent);
     // Any thread: the characters of the last ProcessNativePlayers (core/live_console.h).
     std::vector<NativeCharacter> LastNativeCharacters();
 

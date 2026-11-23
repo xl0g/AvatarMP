@@ -1461,6 +1461,10 @@ namespace AvatarMP::Game {
         std::vector<NativeCharacter> gLastCharacters;
     } // namespace
 
+    void NoteAnimatedAgent(uintptr_t agent) {
+        NoteAnimated(agent);
+    }
+
     std::string AnimatedCensus(const float *around, float radius) {
         std::vector<uintptr_t> agents;
         {
