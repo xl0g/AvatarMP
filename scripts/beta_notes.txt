@@ -1,7 +1,6 @@
 # What's new, shown in the testers' launcher (one line each). Edit before scripts/publish_beta.sh.
-PvP: guns and bows damage other players
-Health bars under player names
-Other players see your outfit
-Starting loadout: six weapons and all ammo
-New tabbed F8 menu
-Fixed a freeze when a player respawns
+Server NPCs move the same way for every player
+Server NPCs can be hurt and killed by any player, and come back after a while
+Harvested plants and opened crates are shared (first try)
+World editor (F7): place, move and remove NPCs
+The server's admin decides the world's population
