@@ -1,6 +1,6 @@
 # World sync
 
-Status: steps 1 and 2 (static NPCs) built, 2026-11-23.
+Status: steps 1 and 2 (static NPCs) built, 2026-11-23. Steps 3 (ownership, health) and 4 (entity states) written, 2026-11-24, not yet run.
 
 ## Inventory
 
@@ -46,6 +46,19 @@ Two players at the same spot see different agents, at different places, doing di
 4. **World objects** (plants, crates) are entity states. The server keeps the bits that differ from the defaults and replays them on every client with `SetBit`.
 5. **Events** (outposts, combats, quests) come later, on top of 1–4.
 
+## Step 3 as built: one client simulates each server NPC
+
+- `WorldNpcEntity::GetDelegationPolicy` opts the entity into the Framework's delegation (`networking/replication/delegation.h`): the nearest player within 100 m becomes its owner, keeps it up to 140 m, no stealing by a nearer player (the NPC's walk lives in the owner's game). Nobody in range: dormant, the server holds its last pose. The server logs every change ("World NPC n: simulated by ...").
+- The owner's game runs the NPC (AI, schedule). `Features::World::WorldService` reads its pose and health every server tick (`Game::ReadNpcPose`, `Game::ReadAgentHealth`) and writes them into the entity on the main thread (position, velocity, rotation, `health`), which travels upstream.
+- The other clients drive their copy to that pose with native move orders (`Game::DriveNpcTo`, the human follow's technique): a lead of 0.4 s on the velocity, the owner's heading only on the stop order, the order unlocked on arrival, a teleport beyond 8 m.
+- `revision` is raised when the server places the NPC anew (the editor's move, a respawn): every client spawns it again there. A pose change alone is the owner moving it.
+- Health: the owner's game decides. A copy hurt elsewhere sends the damage (`Shared::RPC::NpcDamage`) to the server, which forwards it to the owner, or takes it off the entity when nobody simulates it; the copy is set back to the owner's health. Dead for the owner (`health` 0): killed on every copy. A copy killed alone is made again 2 s later unless the owner's died too.
+- Respawn: `health` 0 for `npc_respawn_seconds` (server.json "mod", 60 by default): back where the server placed it, at full health, as a new revision.
+
+## Step 4 as built: entity states
+
+`game/entity_states.cpp` hooks `EntityStates::SetBit` `0x14295B880` on the game's server. Every change our game makes (not ours replayed) goes to the server (`Shared::RPC::EntityStates`), which keeps the last value of each (uid, bit), relays the change to everyone else, and sends all of them to a player joining. Received changes are replayed with `SetBit` on the entity-state manager `*(*(world+0x178)+0xE0)` at the next server tick. The first 200 changes of a session are in the trace, to see what harvesting, crates and pickups set. Not checked yet: whether harvest goes through it at all, and whether uids of dynamic entities are the same on every client (if not, they need filtering).
+
 ## What the admin decides (server.json "mod")
 
 | Key | Values |
@@ -56,6 +69,7 @@ Two players at the same spot see different agents, at different places, doing di
 The client keeps the last `world_population` it was told in `AvatarMP/world_population.txt`, and applies it from its start. The rules come with the connection, in the same second the world starts to load. So on the very first start on a `"server"` server, the world may be peopled once.
 
 | `editors` | Nicknames allowed to use the in-game world editor (F7); empty: everyone |
+| `npc_respawn_seconds` | How long a dead server NPC stays dead (60) |
 
 ### The world editor (F7)
 

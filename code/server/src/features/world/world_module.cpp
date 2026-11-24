@@ -5,6 +5,8 @@
 
 #include "shared/features/player/player_entity.h"
 #include "shared/features/world/world_npc_entity.h"
+#include "shared/rpc/entity_states.h"
+#include "shared/rpc/npc_damage.h"
 #include "shared/rpc/world_edit.h"
 
 #include <logging/logger.h>
@@ -41,6 +43,45 @@ namespace AvatarMP::Features::World {
             return;
         }
         using Framework::Networking::Sender;
+        // World entity states a player's game changed: kept, and to everyone else.
+        net->RegisterRPC<Shared::RPC::EntityStates>([this, net](const Shared::RPC::EntityStates &payload, Sender sender, EntityWorld &) {
+            if (!sender.Avatar() || payload.changes.empty()) {
+                return;
+            }
+            {
+                std::lock_guard lock(_mutex);
+                for (const auto &change : payload.changes) {
+                    _entityStates[{change.uid, change.bit}] = change.on;
+                }
+            }
+            auto relayed = payload;
+            net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, sender.Connection());
+            Framework::Logging::GetLogger("AvatarMP")->debug("{} entity state changes from {}", payload.changes.size(), sender.Avatar());
+        });
+        // Damage a player's game saw on its copy of an NPC: to the NPC's simulator, or off the
+        // entity's health when nobody simulates it.
+        net->RegisterRPC<Shared::RPC::NpcDamage>([this, net](const Shared::RPC::NpcDamage &payload, Sender sender, EntityWorld &) {
+            if (!sender.Avatar() || payload.amount <= 0.0f || payload.amount > 100000.0f) {
+                return;
+            }
+            _server.PostToTick([this, net, payload]() {
+                auto *replication = Replication(_server);
+                if (!replication) {
+                    return;
+                }
+                auto npc = replication->GetWorld().Write<Shared::Entities::WorldNpcEntity>(payload.npcId);
+                if (!npc || npc->health == 0.0f) {
+                    return;
+                }
+                if (npc->ownerGUID != MafiaNet::UNASSIGNED_PEER_GUID) {
+                    auto forwarded = payload;
+                    net->SendRPC(forwarded, MafiaNet::ToGuid(npc->ownerGUID));
+                }
+                else if (npc->health > 0.0f) {
+                    npc->health = std::max(0.0f, npc->health - payload.amount);
+                }
+            });
+        });
         net->RegisterRPC<Shared::RPC::WorldEdit>([this](const Shared::RPC::WorldEdit &edit, Sender sender, EntityWorld &world) {
             std::string nickname;
             if (const auto player = world.Read<Shared::Entities::PlayerEntity>(sender.Avatar())) {
@@ -84,6 +125,9 @@ namespace AvatarMP::Features::World {
                             npc->position = glm::vec3(edit.position[0], edit.position[1], edit.position[2]);
                             npc->heading  = edit.heading;
                             npc->rotation = glm::angleAxis(edit.heading, glm::vec3(0.0f, 1.0f, 0.0f));
+                            npc->velocity = glm::vec3(0.0f);
+                            ++npc->revision;
+                            npc->ForceState(); // its simulator takes the new place
                             std::copy(std::begin(edit.position), std::end(edit.position), std::begin(found->second.position));
                             found->second.heading = edit.heading;
                             found->second.saved   = true; // a moved config NPC is kept where it was moved to
@@ -114,6 +158,72 @@ namespace AvatarMP::Features::World {
         return entity.Id();
     }
 
+    // Dead NPCs back where the server placed them, server.json "npc_respawn_seconds" (60) after
+    // their death: a new revision, which every client spawns afresh.
+    void WorldModule::RespawnDead() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - _checkedAt < std::chrono::seconds(1)) {
+            return;
+        }
+        _checkedAt        = now;
+        auto *replication = Replication(_server);
+        if (!replication) {
+            return;
+        }
+        const auto configured = _server.GetModConfig().Get<nlohmann::json>("npc_respawn_seconds");
+        const double delay    = configured.is_number() ? configured.get<double>() : 60.0;
+        std::lock_guard lock(_mutex);
+        for (auto &[id, placed] : _npcs) {
+            auto npc = replication->GetWorld().Write<Shared::Entities::WorldNpcEntity>(id);
+            if (!npc) {
+                continue;
+            }
+            if (npc->health != 0.0f) {
+                _diedAt.erase(id);
+                continue;
+            }
+            const auto died = _diedAt.try_emplace(id, now).first->second;
+            if (died == now) {
+                Framework::Logging::GetLogger("AvatarMP")->info("World NPC {} ({}) died: back in {:.0f} s", id, placed.config, delay);
+            }
+            if (std::chrono::duration<double>(now - died).count() < delay) {
+                continue;
+            }
+            npc->position = glm::vec3(placed.position[0], placed.position[1], placed.position[2]);
+            npc->heading  = placed.heading;
+            npc->rotation = glm::angleAxis(placed.heading, glm::vec3(0.0f, 1.0f, 0.0f));
+            npc->velocity = glm::vec3(0.0f);
+            npc->health   = -1.0f;
+            ++npc->revision;
+            npc->ForceState();
+            _diedAt.erase(id);
+            Framework::Logging::GetLogger("AvatarMP")->info("World NPC {} ({}) respawned", id, placed.config);
+        }
+    }
+
+    void WorldModule::OnPlayerConnect(MafiaNet::PeerGuid guid) {
+        auto *net = _server.GetNetworkingEngine()->GetNetworkServer();
+        if (!net) {
+            return;
+        }
+        Shared::RPC::EntityStates all;
+        {
+            std::lock_guard lock(_mutex);
+            for (const auto &[key, on] : _entityStates) {
+                all.changes.push_back({key.first, key.second, on});
+            }
+        }
+        // In parts the RPC accepts.
+        for (size_t from = 0; from < all.changes.size(); from += Shared::RPC::EntityStates::kMax) {
+            Shared::RPC::EntityStates part;
+            part.changes.assign(all.changes.begin() + from, all.changes.begin() + std::min(all.changes.size(), from + Shared::RPC::EntityStates::kMax));
+            net->SendRPC(part, MafiaNet::ToGuid(guid));
+        }
+        if (!all.changes.empty()) {
+            Framework::Logging::GetLogger("AvatarMP")->info("World: {} entity states sent to a joining player", all.changes.size());
+        }
+    }
+
     void WorldModule::Save() {
         nlohmann::json npcs = nlohmann::json::array();
         for (const auto &[id, npc] : _npcs) {
@@ -125,6 +235,9 @@ namespace AvatarMP::Features::World {
     }
 
     void WorldModule::Update() {
+        if (_made) {
+            RespawnDead();
+        }
         if (_made || !Replication(_server)) {
             return;
         }

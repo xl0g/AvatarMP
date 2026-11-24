@@ -2,6 +2,8 @@
 
 #include "server_world.h"
 
+#include "entity_states.h"
+
 #include "patterns.h"
 #include "player_clone.h"
 #include "keep_store.h"
@@ -1421,6 +1423,7 @@ namespace AvatarMP::Game {
             DespawnRecordGroups();
             ProcessTestRequests();
             UpdatePuppets();
+            ApplyEntityStateChanges(PlayingWorld());
             static ULONGLONG lastReport = 0;
             const ULONGLONG now         = GetTickCount64();
             if (now - lastReport < 10000) {
@@ -1472,6 +1475,7 @@ namespace AvatarMP::Game {
     }
 
     bool InitServerWorld() {
+        InitEntityStates();
         gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const auto target = FindPattern("48 89 5C 24 18 57 48 83 EC 20 48 8B F9 48 8D 4C");
         if (!target) {
@@ -2112,6 +2116,121 @@ namespace AvatarMP::Game {
         char out[96];
         std::snprintf(out, sizeof(out), "walking to %.1f %.1f %.1f at %.1f m/s", navPos.x, navPos.y, navPos.z, speed);
         return out;
+    }
+
+    namespace {
+        // One copy of a server NPC driven to its owner's pose (DriveNpcTo), server thread only.
+        struct NpcDriver {
+            uintptr_t action = 0, target = 0;
+            bool stoppedFacing = false; // the stop's order (with the owner's heading) given
+            double stuckSince  = 0.0;
+            float last[3] {};
+        };
+        std::map<uint64_t, NpcDriver> gNpcDrivers;
+        constexpr float kNpcLead       = 0.4f; // s ahead of the owner's pose, as the pose is late
+        constexpr float kNpcMaxSpeed   = 10.0f;
+        constexpr float kNpcTeleportAt = 8.0f;
+
+        void DropNpcOrder(NpcDriver &driver, bool unlock) {
+            if (driver.action && unlock) {
+                WriteByte(driver.action + kActionLocked, 0);
+            }
+            if (driver.target) {
+                gRelease(driver.target);
+            }
+            if (driver.action) {
+                gRelease(driver.action);
+            }
+            driver.action = driver.target = 0;
+        }
+    } // namespace
+
+    bool ReadNpcPose(uintptr_t record, NpcPose &pose) {
+        const uintptr_t agent = AgentOf(record);
+        return agent && ReadPosition(agent, pose.position) && ReadFloat(agent + 0xA0, &pose.heading);
+    }
+
+    uintptr_t NpcAgent(uintptr_t record) {
+        return AgentOf(record);
+    }
+
+    void ForgetNpcDriver(uint64_t key) {
+        const auto found = gNpcDrivers.find(key);
+        if (found == gNpcDrivers.end()) {
+            return;
+        }
+        DropNpcOrder(found->second, true);
+        gNpcDrivers.erase(found);
+    }
+
+    void DriveNpcTo(uint64_t key, uintptr_t record, const NpcPose &pose) {
+        const uintptr_t agent = AgentOf(record);
+        float at[3] {};
+        if (!agent || !HasLocomotion() || !ReadPosition(agent, at)) {
+            return;
+        }
+        NpcDriver &d         = gNpcDrivers[key];
+        const float distance = Horizontal(at, pose.position);
+        if (distance > kNpcTeleportAt || std::abs(at[1] - pose.position[1]) > 4.0f) {
+            DropNpcOrder(d, true);
+            d.stoppedFacing = false;
+            CallTeleport(agent, pose.position, pose.heading);
+            return;
+        }
+        const float speed   = std::sqrt(pose.velocity[0] * pose.velocity[0] + pose.velocity[1] * pose.velocity[1]);
+        const bool standing = speed < 0.3f;
+        if (standing && d.stoppedFacing) {
+            if (distance < 1.5f) {
+                // Arrived: the order unlocked and given back, so that it ends and the NPC idles
+                // natively (a locked order on a reached goal leaves it in a T-pose).
+                if (d.action && distance < 0.6f) {
+                    DropNpcOrder(d, true);
+                }
+                return;
+            }
+            d.stoppedFacing = false; // drifted away while standing: walked back
+        }
+        const float goal[3] {pose.position[0] + (standing ? 0.0f : pose.velocity[0] * kNpcLead), pose.position[1], pose.position[2] + (standing ? 0.0f : pose.velocity[1] * kNpcLead)};
+        // A goal under a metre from it would make it step aside: kept on the last one while moving.
+        if (!standing && d.action && Horizontal(at, goal) < 1.0f) {
+            return;
+        }
+        if (standing && !d.action && distance < 0.3f) {
+            d.stoppedFacing = true;
+            return;
+        }
+        NavPos navPos {};
+        if (!ProjectNav(agent, goal, &navPos)) {
+            if (distance > 3.0f) {
+                DropNpcOrder(d, true);
+                CallTeleport(agent, pose.position, pose.heading);
+            }
+            return;
+        }
+        // Moving: no facing (it faces its way, as the game's NPCs do). Stopping: the owner's heading.
+        const float facing[3] {standing ? std::sin(pose.heading) : 0.0f, 0.0f, standing ? std::cos(pose.heading) : 0.0f};
+        d.stoppedFacing    = standing;
+        const float wanted = std::clamp(speed + std::max(0.0f, distance - 0.5f) * 0.8f, 0.8f, kNpcMaxSpeed);
+        // A finished order no longer moves it: given anew when it stood still 0.5 s.
+        const double now = PreciseSeconds();
+        if (Horizontal(at, d.last) < 0.01f) {
+            if (d.stuckSince == 0.0) {
+                d.stuckSince = now;
+            }
+            else if (now - d.stuckSince > 0.5) {
+                DropNpcOrder(d, false);
+                d.stuckSince = 0.0;
+            }
+        }
+        else {
+            d.stuckSince = 0.0;
+        }
+        std::memcpy(d.last, at, sizeof(at));
+        if (d.action && CallRetarget(d.action, d.target, &navPos, wanted, facing)) {
+            return;
+        }
+        DropNpcOrder(d, false);
+        CallPushMoveTo(agent, &navPos, wanted, &d.action, &d.target, facing);
     }
 
     bool SetNpcActivity(uintptr_t record, const std::string &state) {

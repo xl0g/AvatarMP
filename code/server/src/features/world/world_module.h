@@ -1,9 +1,13 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
+
+#include <mafianet/types.h>
 
 namespace AvatarMP {
     class Server;
@@ -25,6 +29,8 @@ namespace AvatarMP::Features::World {
 
         // Tick thread: the NPCs made once the replication world is up.
         void Update();
+        // A player joined: the world's entity states as the players changed them.
+        void OnPlayerConnect(MafiaNet::PeerGuid guid);
 
       private:
         struct Npc {
@@ -34,11 +40,15 @@ namespace AvatarMP::Features::World {
             bool saved    = false; // from world.json or the editor: written back to world.json
         };
         uint64_t Make(const Npc &npc);
+        void RespawnDead();
         void Save();
 
         Server &_server;
         bool _made = false;
         std::mutex _mutex;
         std::map<uint64_t, Npc> _npcs; // by entity id
+        std::map<uint64_t, std::chrono::steady_clock::time_point> _diedAt;
+        std::map<std::pair<uint32_t, int32_t>, uint8_t> _entityStates; // (uid, bit) -> on, under _mutex
+        std::chrono::steady_clock::time_point _checkedAt {};
     };
 } // namespace AvatarMP::Features::World

@@ -84,6 +84,7 @@ namespace AvatarMP {
 
     void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info, EntityWorld &world) {
         _player->OnPlayerConnect(info, world);
+        _world->OnPlayerConnect(info.guid);
     }
 
     void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid, EntityWorld &world) {

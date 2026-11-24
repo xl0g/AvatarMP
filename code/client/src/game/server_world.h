@@ -102,6 +102,21 @@ namespace AvatarMP::Game {
     // Game's server thread: the agent walks there by itself, as the game's own NPCs do (a locked
     // MoveTo order on the nav-mesh, speed in m/s); nothing placed, no animation written.
     std::string WalkNpcTo(uintptr_t agent, const float position[3], float speed);
+    // Server NPCs simulated by one client (WorldNpcEntity, docs/design/world_sync.md), game's server
+    // thread. The owner reads its NPC's pose; every other client drives its copy there with native move
+    // orders (the human follow's technique): it runs and walks as the game's NPCs do, turns to the
+    // owner's heading once stopped, and is teleported when it falls far behind.
+    struct NpcPose {
+        float position[3] {};
+        float heading = 0.0f;
+        float velocity[2] {}; // horizontal (x, z), m/s
+    };
+    bool ReadNpcPose(uintptr_t record, NpcPose &pose);
+    // The agent of a spawn record now (0: not made yet, or gone).
+    uintptr_t NpcAgent(uintptr_t record);
+    // `key` names the copy's driver (its orders and speed estimate) until ForgetNpcDriver.
+    void DriveNpcTo(uint64_t key, uintptr_t record, const NpcPose &pose);
+    void ForgetNpcDriver(uint64_t key);
     // Playing as a human: a human NPC of that config (empty: the last one) walked natively where our
     // hidden Na'vi goes (docs/re/play_as_human.md). HumanPlayerFrame: main thread, every frame (hides
     // our Na'vi, brings the camera down).

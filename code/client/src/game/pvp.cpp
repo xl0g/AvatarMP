@@ -619,6 +619,17 @@ namespace AvatarMP::Game {
         return SetHealth(agent, max, true);
     }
 
+    bool ReadAgentHealth(uintptr_t agent, float &health) {
+        return agent && ReadHealth(agent, &health);
+    }
+
+    bool SetAgentHealth(uintptr_t agent, float health) {
+        if (!agent || !gSetHealth || !gKill) {
+            return false;
+        }
+        return health > 0.0f ? SetHealth(agent, health, true) : Kill(agent);
+    }
+
     bool IsDeadAgent(uintptr_t agent) {
         float health = 0.0f;
         return ReadHealth(agent, &health) && health <= 0.0f;

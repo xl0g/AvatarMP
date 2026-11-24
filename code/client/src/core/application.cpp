@@ -21,6 +21,8 @@
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
+#include "shared/rpc/npc_damage.h"
+#include "shared/rpc/entity_states.h"
 #include "shared/rpc/game_rules.h"
 #include "shared/rpc/player_action.h"
 #include "shared/constants.h"
@@ -38,6 +40,7 @@
 #include "game/puppet_animation.h"
 #include "game/state_probe.h"
 #include "game/server_world.h"
+#include "game/entity_states.h"
 
 #include "shared/features/player/player_entity.h"
 #include "shared/register_entities.h"
@@ -179,6 +182,19 @@ namespace AvatarMP::Core {
                 Game::SetWorldRules(rules.timeHour, rules.timeFrozen != 0, rules.ambient != 0);
                 Game::SetServerSpawn(rules.hasSpawn != 0, rules.spawn);
                 Game::SetWorldPopulation(rules.serverPopulation != 0);
+            });
+            net->RegisterRPC<Shared::RPC::EntityStates>([](const Shared::RPC::EntityStates &payload, MafiaNet::Packet *) {
+                std::vector<Game::EntityStateChange> changes;
+                changes.reserve(payload.changes.size());
+                for (const auto &change : payload.changes) {
+                    changes.push_back({change.uid, change.bit, change.on});
+                }
+                Game::QueueEntityStateChanges(changes);
+            });
+            net->RegisterRPC<Shared::RPC::NpcDamage>([this](const Shared::RPC::NpcDamage &payload, MafiaNet::Packet *) {
+                if (payload.amount > 0.0f) {
+                    _worldService.QueueDamage(payload.npcId, payload.amount);
+                }
             });
             net->RegisterRPC<Shared::RPC::Damage>([](const Shared::RPC::Damage &payload, MafiaNet::Packet *) {
                 if (payload.amount > 0.0f) {
@@ -506,6 +522,27 @@ namespace AvatarMP::Core {
             Shared::RPC::Damage message;
             message.targetId = target;
             message.amount   = amount;
+            net->BroadcastRPC(message);
+        }
+        // The world's entity states our game changed (harvests, crates), for everyone.
+        if (const auto changes = Game::TakeEntityStateChanges(); !changes.empty()) {
+            Shared::RPC::EntityStates message;
+            for (const auto &change : changes) {
+                message.changes.push_back({change.uid, change.bit, change.on});
+                if (message.changes.size() == Shared::RPC::EntityStates::kMax) {
+                    net->BroadcastRPC(message);
+                    message.changes.clear();
+                }
+            }
+            if (!message.changes.empty()) {
+                net->BroadcastRPC(message);
+            }
+        }
+        // Damage our copies of the server's NPCs took, to their simulators through the server.
+        for (const auto &[npc, amount] : _worldService.TakeDamageDealt()) {
+            Shared::RPC::NpcDamage message;
+            message.npcId  = npc;
+            message.amount = amount;
             net->BroadcastRPC(message);
         }
         // Our arrows, as soon as they are launched.

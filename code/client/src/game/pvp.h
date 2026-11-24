@@ -44,6 +44,10 @@ namespace AvatarMP::Game {
     // Game's server thread: health back to the agent's maximum; whether it is dead.
     bool HealFully(uintptr_t agent);
     bool IsDeadAgent(uintptr_t agent);
+    // Game's server thread: an agent's health (false when unreadable), and set (<= 0: killed the
+    // game's way; a dead agent is not brought back).
+    bool ReadAgentHealth(uintptr_t agent, float &health);
+    bool SetAgentHealth(uintptr_t agent, float health);
     // Whether that player's character is dead here (its body is then left where it fell).
     bool IsDeadHere(uint64_t playerId);
     // Damage we take from another player, applied on the next server tick.
