@@ -113,6 +113,9 @@ namespace AvatarMP::Features::Player {
             uint64_t diedAt = 0;
             bool playerDied = false;
             uint64_t leaveWaitSince = 0;
+            // Its player's last pose: a jump far from it (a teleport) replaces the character.
+            float lastPose[3] {};
+            uint64_t lastPoseAt = 0;
         };
         std::unordered_map<uint64_t, Slot> _slots;
 

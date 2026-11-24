@@ -11,6 +11,7 @@
 #include "game/native_mount.h"
 #include "game/player_clone.h"
 #include "game/pvp.h"
+#include "game/server_world.h"
 
 #include <networking/replication/entity_registry.h>
 
@@ -215,6 +216,25 @@ namespace AvatarMP::Features::Player {
     }
 
     void PlayerService::PlanLooksAndDeaths(uint64_t now) {
+        // A player who jumped far in one go (a teleport, which goes through the game's respawn): its
+        // character is replaced. Moved there, the game's client stopped taking its movement block,
+        // and its replica stood idle while it slid along (two-player test, 2026-11-24).
+        for (const auto &pose : Game::GetRemotePlayers()) {
+            const auto found = _slots.find(pose.playerId);
+            if (found == _slots.end()) {
+                continue;
+            }
+            Slot &slot     = found->second;
+            const float dx = pose.position[0] - slot.lastPose[0], dy = pose.position[1] - slot.lastPose[1], dz = pose.position[2] - slot.lastPose[2];
+            const bool jumped = slot.lastPoseAt && now - slot.lastPoseAt < 2000 && dx * dx + dy * dy + dz * dz > 30.0f * 30.0f;
+            std::copy(std::begin(pose.position), std::end(pose.position), std::begin(slot.lastPose));
+            slot.lastPoseAt = now;
+            if (jumped && slot.agent && slot.streamed && !HasJob(JobKind::Despawn, pose.playerId) && now - slot.madeAt > 3000) {
+                Core::Trace("player: %llu jumped %.0f m (a teleport): character %llu replaced", U(pose.playerId), std::sqrt(dx * dx + dy * dy + dz * dz), U(slot.index));
+                CancelJobs(pose.playerId);
+                Queue(JobKind::Despawn, pose.playerId, slot.index, now);
+            }
+        }
         for (auto &[playerId, slot] : _slots) {
             if (!slot.agent || !slot.streamed || HasJob(JobKind::Despawn, playerId)) {
                 continue;

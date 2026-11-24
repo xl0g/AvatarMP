@@ -112,6 +112,8 @@ namespace AvatarMP::Game {
         float velocity[2] {}; // horizontal (x, z), m/s
     };
     bool ReadNpcPose(uintptr_t record, NpcPose &pose);
+    // An entity's position (server agent or client replica), read guarded.
+    bool ReadEntityPosition(uintptr_t entity, float position[3]);
     // The agent of a spawn record now (0: not made yet, or gone).
     uintptr_t NpcAgent(uintptr_t record);
     // `key` names the copy's driver (its orders and speed estimate) until ForgetNpcDriver.

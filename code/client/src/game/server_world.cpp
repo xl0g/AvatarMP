@@ -2150,6 +2150,10 @@ namespace AvatarMP::Game {
         return agent && ReadPosition(agent, pose.position) && ReadFloat(agent + 0xA0, &pose.heading);
     }
 
+    bool ReadEntityPosition(uintptr_t entity, float position[3]) {
+        return entity && ReadPosition(entity, position);
+    }
+
     uintptr_t NpcAgent(uintptr_t record) {
         return AgentOf(record);
     }
