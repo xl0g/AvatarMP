@@ -21,6 +21,11 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kRegistryStates     = 0xE0;
         constexpr size_t kMaxPending            = 4096;
 
+        // Off until the harvest's own changes are told apart: the game changes states of its own all
+        // the time (21:42 test: hundreds a minute, standing still), and a joining player replaying
+        // them during its load never got into the world.
+        constexpr bool kShare = false;
+
         thread_local bool tReplaying = false;
         std::mutex gMutex;
         std::vector<EntityStateChange> gOut; // under gMutex
@@ -54,11 +59,11 @@ namespace AvatarMP::Game {
                 return result;
             }
             std::lock_guard lock(gMutex);
-            if (gOut.size() < kMaxPending) {
+            if (kShare && gOut.size() < kMaxPending) {
                 gOut.push_back({uid, value, static_cast<uint8_t>(on ? 1 : 0)});
             }
             // The first ones in the trace, to see what the game sets (harvest, crates).
-            if (gTraced < 200) {
+            if (gTraced < 2000) {
                 ++gTraced;
                 Core::Trace("entity state: uid %08x bit %d %s (esm %p)", uid, value, on ? "on" : "off", reinterpret_cast<void *>(esm));
             }
@@ -104,7 +109,7 @@ namespace AvatarMP::Game {
 
     void QueueEntityStateChanges(const std::vector<EntityStateChange> &changes) {
         std::lock_guard lock(gMutex);
-        if (gIn.size() + changes.size() <= kMaxPending * 4) {
+        if (kShare && gIn.size() + changes.size() <= kMaxPending * 4) {
             gIn.insert(gIn.end(), changes.begin(), changes.end());
         }
     }
