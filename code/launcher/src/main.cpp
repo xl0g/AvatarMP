@@ -29,6 +29,7 @@
 
 #include "WebView2.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdlib>
@@ -966,16 +967,54 @@ namespace {
             return;
         }
         const std::string wanted = Sha256(baseline);
-        std::vector<fs::path> roots {gGame.parent_path().parent_path() / L"savegames"};
+        // Ubisoft Connect keeps the saves in its own folder (savegames/<account>/<product>), not the
+        // game's: where it is installed (registry), beside games/ for a game installed under it, or
+        // its default folder.
+        std::vector<fs::path> roots;
+        {
+            wchar_t value[MAX_PATH] {};
+            DWORD size = sizeof(value);
+            if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Ubisoft\\Launcher", L"InstallDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY, nullptr, value, &size) == ERROR_SUCCESS) {
+                roots.push_back(fs::path(value) / L"savegames");
+            }
+        }
+        roots.push_back(gGame.parent_path().parent_path() / L"savegames");
         if (const wchar_t *programs = _wgetenv(L"ProgramFiles(x86)")) {
             roots.push_back(fs::path(programs) / L"Ubisoft" / L"Ubisoft Game Launcher" / L"savegames");
         }
-        int installed = 0, already = 0;
+        int installed = 0, already = 0, accounts = 0;
+        std::vector<fs::path> seen;
         for (const fs::path &root : roots) {
-            if (!fs::is_directory(root, error)) {
+            if (!fs::is_directory(root, error) || std::find(seen.begin(), seen.end(), fs::weakly_canonical(root, error)) != seen.end()) {
                 continue;
             }
+            seen.push_back(fs::weakly_canonical(root, error));
             for (const auto &account : fs::directory_iterator(root, error)) {
+                if (!account.is_directory(error)) {
+                    continue;
+                }
+                ++accounts;
+                // An account that never saved this game: its slot made (the game names it after the
+                // account), so the game starts from the baseline instead of having no profile.
+                bool hasSlot = false;
+                for (const wchar_t *product : {L"4740", L"5093"}) {
+                    for (const auto &file : fs::directory_iterator(account.path() / product, error)) {
+                        hasSlot = hasSlot || file.path().extension() == L".save";
+                    }
+                }
+                if (!hasSlot) {
+                    const fs::path folder = account.path() / L"4740";
+                    const fs::path slot   = folder / (account.path().filename().wstring() + L".save");
+                    fs::create_directories(folder, error);
+                    if (fs::copy_file(baseline, slot, fs::copy_options::overwrite_existing, error)) {
+                        ++installed;
+                        Log("baseline save made in " + Narrow(slot.wstring()) + " (the account had no save)");
+                    }
+                    else {
+                        Log("baseline save NOT made in " + Narrow(slot.wstring()) + ": " + error.message());
+                    }
+                    continue;
+                }
                 for (const wchar_t *product : {L"4740", L"5093"}) {
                     const fs::path folder = account.path() / product;
                     if (!fs::is_directory(folder, error)) {
@@ -1005,7 +1044,11 @@ namespace {
             }
         }
         if (!installed && !already) {
-            Log("baseline save: no save slot found (start the game once from Ubisoft Connect to create one)");
+            std::string where;
+            for (const fs::path &root : roots) {
+                where += (where.empty() ? "" : ", ") + Narrow(root.wstring());
+            }
+            Log(accounts ? "baseline save: not installed (see above)" : "baseline save: no Ubisoft account folder in " + where + " (start the game once from Ubisoft Connect)");
         }
     }
 
