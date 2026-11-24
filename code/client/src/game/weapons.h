@@ -45,4 +45,6 @@ namespace AvatarMP::Game {
     void QueueRemoteArrows(uint64_t playerId, const std::string &records);
     // Main thread, once a frame: plays the queued arrows.
     void PlayArrows();
+    // Whether our player fired in the last withinMs (any weapon, a launch seen by the game).
+    bool LocalPlayerFiredLately(uint64_t withinMs);
 } // namespace AvatarMP::Game

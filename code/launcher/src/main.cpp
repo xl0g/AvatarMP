@@ -978,6 +978,25 @@ namespace {
                 roots.push_back(fs::path(value) / L"savegames");
             }
         }
+        // Ubisoft Connect's running program, when it runs: its folder.
+        if (HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); snapshot != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W entry {};
+            entry.dwSize = sizeof(entry);
+            for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+                if (_wcsicmp(entry.szExeFile, L"upc.exe") != 0 && _wcsicmp(entry.szExeFile, L"UbisoftConnect.exe") != 0) {
+                    continue;
+                }
+                if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID)) {
+                    wchar_t image[MAX_PATH] {};
+                    DWORD length = MAX_PATH;
+                    if (QueryFullProcessImageNameW(process, 0, image, &length)) {
+                        roots.push_back(fs::path(image).parent_path() / L"savegames");
+                    }
+                    CloseHandle(process);
+                }
+            }
+            CloseHandle(snapshot);
+        }
         roots.push_back(gGame.parent_path().parent_path() / L"savegames");
         if (const wchar_t *programs = _wgetenv(L"ProgramFiles(x86)")) {
             roots.push_back(fs::path(programs) / L"Ubisoft" / L"Ubisoft Game Launcher" / L"savegames");

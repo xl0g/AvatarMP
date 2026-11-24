@@ -36,6 +36,15 @@ namespace AvatarMP::Shared::Entities {
             fields.Field(health);
         }
 
+        // The server placing it anew (editor, respawn) reaches its simulator too, whose own fields
+        // otherwise win: the new place, revision and health.
+        void SerializeForcedState(Replication::FieldSerializer &fields) override {
+            NetworkEntity::SerializeForcedState(fields);
+            fields.Field(heading);
+            fields.Field(revision);
+            fields.Field(health);
+        }
+
         const Replication::DelegationPolicy *GetDelegationPolicy() const override {
             // No stealing by a nearer player: the NPC's state (its walk, its activity) lives in the
             // simulator's game, which a handover restarts.

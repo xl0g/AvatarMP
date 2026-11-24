@@ -18,6 +18,13 @@
 #include <unordered_map>
 
 namespace AvatarMP::Game {
+    // When our player last fired (any weapon): damage on server NPCs' copies counts as ours only then.
+    std::atomic<ULONGLONG> gLocalShotAt {0};
+    bool LocalPlayerFiredLately(uint64_t withinMs) {
+        const ULONGLONG at = gLocalShotAt.load();
+        return at && GetTickCount64() - at < withinMs;
+    }
+
     namespace {
         uintptr_t gBase = 0;
 
@@ -285,6 +292,7 @@ namespace AvatarMP::Game {
 
         uintptr_t __fastcall LaunchRequest(uintptr_t w, uintptr_t msg, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8) {
             if (gShooter.load() && AgentOf(w) == gShooter.load()) {
+                gLocalShotAt.store(GetTickCount64());
                 static std::atomic<int> traces {0};
                 if (traces.fetch_add(1) < 50) {
                     Core::Trace("weapon: we launched projectiles (msg %p)", reinterpret_cast<void *>(msg));

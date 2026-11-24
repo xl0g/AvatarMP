@@ -49,7 +49,8 @@ namespace AvatarMP::Features::World {
         };
         struct Report {
             Game::NpcPose pose;
-            float health = -1.0f;
+            float health      = -1.0f;
+            uint16_t revision = 0; // of the NPC it was read from: an older one is not sent
         };
         struct Spawned {
             uint64_t group[2] {};

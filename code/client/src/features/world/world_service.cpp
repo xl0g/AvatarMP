@@ -4,6 +4,7 @@
 
 #include "core/trace.h"
 #include "game/pvp.h"
+#include "game/weapons.h"
 
 #include "shared/features/world/world_npc_entity.h"
 
@@ -46,7 +47,7 @@ namespace AvatarMP::Features::World {
                 const uint64_t id = npc->GetNetworkID();
                 const bool ours   = npc->IsSimulating();
                 // Ours: its pose as our game runs it, sent upstream.
-                if (const auto report = reported.find(id); ours && report != reported.end()) {
+                if (const auto report = reported.find(id); ours && report != reported.end() && report->second.revision == npc->revision) {
                     const Game::NpcPose &p = report->second.pose;
                     npc->position          = glm::vec3(p.position[0], p.position[1], p.position[2]);
                     npc->velocity          = glm::vec3(p.velocity[0], 0.0f, p.velocity[1]);
@@ -153,18 +154,24 @@ namespace AvatarMP::Features::World {
                     continue;
                 }
                 if (known && w.health > 0.0f) {
+                    // Hurt here by our player (who just fired): sent to its simulator. Hurt by
+                    // anything else here (a fall, an animal of our world): not real, undone.
+                    const bool byUs = Game::LocalPlayerFiredLately(3000);
                     if (local <= 0.0f) {
-                        // Killed here: the kill goes to its simulator.
                         if (!s.diedAt) {
                             s.diedAt = GetTickCount64();
-                            damageOut.emplace_back(id, w.health);
+                            if (byUs) {
+                                damageOut.emplace_back(id, w.health);
+                            }
+                            Core::Trace("world: server NPC %llu died here%s", static_cast<unsigned long long>(id), byUs ? ": the kill sent" : " (not by us): made again");
                         }
                         continue;
                     }
                     if (local < w.health - 0.5f) {
-                        // Hurt here: sent, and its simulator's health kept (it decides).
-                        damageOut.emplace_back(id, w.health - local);
-                        Game::SetAgentHealth(agent, w.health);
+                        if (byUs) {
+                            damageOut.emplace_back(id, w.health - local);
+                        }
+                        Game::SetAgentHealth(agent, w.health); // its simulator decides
                     }
                     else if (local > w.health + 0.5f) {
                         Game::SetAgentHealth(agent, w.health); // hurt elsewhere
@@ -198,7 +205,7 @@ namespace AvatarMP::Features::World {
             s.lastAt         = now;
             pose.velocity[0] = s.velocity[0];
             pose.velocity[1] = s.velocity[1];
-            reported[id]     = Report {pose, known ? local : -1.0f};
+            reported[id]     = Report {pose, known ? local : -1.0f, s.revision};
         }
         {
             std::lock_guard lock(_mutex);
