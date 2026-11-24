@@ -10,6 +10,7 @@
 #include "core/trace.h"
 #include "game/session_guard.h"
 #include "game/toggles.h"
+#include "game/server_world.h"
 
 #include <MinHook.h>
 
@@ -109,6 +110,7 @@ namespace AvatarMP::Game {
     void PollFrame() {
         Core::TestSwitches::Poll();
         Core::LiveConsole::Poll();
+        HumanPlayerFrame();
     }
 } // namespace AvatarMP::Game
 

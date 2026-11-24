@@ -5,6 +5,8 @@
 #include "patterns.h"
 #include "player_clone.h"
 #include "keep_store.h"
+#include "human_camera.h"
+#include "local_player.h"
 
 #include "core/live_console.h"
 #include "core/test_switches.h"
@@ -759,7 +761,7 @@ namespace AvatarMP::Game {
 
         // Pushes a locked MoveTo action to a projected position. Keeps a reference on the action and
         // on its target; false when the call faulted or the controller refused it.
-        bool CallPushMoveTo(uintptr_t agent, const NavPos *navPos, float speed, uintptr_t *action, uintptr_t *target) {
+        bool CallPushMoveTo(uintptr_t agent, const NavPos *navPos, float speed, uintptr_t *action, uintptr_t *target, const float *facing = nullptr) {
             __try {
                 const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
                 const uintptr_t ctl = npc ? *reinterpret_cast<const uintptr_t *>(npc + kNpcActions) : 0;
@@ -769,7 +771,8 @@ namespace AvatarMP::Game {
                 uint8_t *request = gMoveRequestBuffer;
                 gMoveRequestCtor(request, 0);
                 const float noFacing[3] {0.0f, 0.0f, 0.0f};
-                auto *made = static_cast<uint8_t *>(gMoveTargetCtor(gOperatorNew(0x60), navPos, noFacing));
+                // The direction to end facing (target +0x34; zero: none).
+                auto *made = static_cast<uint8_t *>(gMoveTargetCtor(gOperatorNew(0x60), navPos, facing ? facing : noFacing));
                 SetTargetSpeed(made, speed);
                 // Lets an explicit speed past the motion pattern's walking cap (what the game's own
                 // move orders set for speeds over 0.5).
@@ -797,9 +800,12 @@ namespace AvatarMP::Game {
         }
 
         // Moves a running action's destination; it resubmits on its next update.
-        bool CallRetarget(uintptr_t action, uintptr_t target, const NavPos *navPos, float speed) {
+        bool CallRetarget(uintptr_t action, uintptr_t target, const NavPos *navPos, float speed, const float *facing = nullptr) {
             __try {
                 std::memcpy(reinterpret_cast<void *>(target + kTargetNavPos), navPos, sizeof(NavPos));
+                if (facing) {
+                    std::memcpy(reinterpret_cast<void *>(target + 0x34), facing, 12);
+                }
                 SetTargetSpeed(reinterpret_cast<uint8_t *>(target), speed);
                 // The action resubmits its own copies of the request: they get the uncapped flag too.
                 const auto *requests = *reinterpret_cast<uint8_t *const *>(action + 0x58);
@@ -1406,8 +1412,10 @@ namespace AvatarMP::Game {
         }
 
         void UpdateActivityLoops();
+        void UpdateHumanPlayer(uintptr_t worldOwner);
 
         void OnServerTick(uintptr_t worldOwner) {
+            UpdateHumanPlayer(worldOwner);
             ApplyWorldRules();
             UpdateActivityLoops();
             DespawnRecordGroups();
@@ -1849,6 +1857,241 @@ namespace AvatarMP::Game {
             }
         }
     } // namespace
+
+    // --- Playing as a human (docs/re/play_as_human.md, the human leading): a human NPC on the game's
+    // server walked by one native move order, retargeted every tick to where our hidden Na'vi will be
+    // in half a second, at its speed. The game animates it (walk, run, turns, stops) as its own NPCs:
+    // nothing placed, no animation variable written; the mix of placement, written variables and
+    // orders made the old puppet's animation wrong. Teleported only when it fell 8 m behind. ---
+    namespace {
+        constexpr float kHumanLead       = 0.5f; // s ahead of the Na'vi
+        constexpr float kHumanMaxSpeed   = 6.5f;
+        constexpr float kHumanTeleportAt = 8.0f;
+
+        struct HumanPlayer {
+            std::atomic_bool wanted {false};
+            std::mutex configMutex;
+            std::string config = "human_resistance_mechanic_male1";
+            // Game's server thread only.
+            uintptr_t record = 0;
+            uint64_t group[2] {};
+            uintptr_t action = 0, target = 0; // our references on the running move order
+            float lastNavi[3] {};
+            double lastAt = 0.0;
+            float velocity[2] {}; // the Na'vi's, smoothed (m/s)
+            float lastHuman[3] {};
+            double stuckSince = 0.0;
+            bool stoppedFacing = false; // the stop's order (facing as the Na'vi) given
+        };
+        HumanPlayer gHuman;
+        std::atomic_bool gHumanHidden {false}; // main thread: our Na'vi hidden by us
+        std::atomic_bool gHumanFollowOnly {false}; // test: the Na'vi left shown, the camera as it is
+
+        bool WriteByte(uintptr_t address, uint8_t value) {
+            __try {
+                *reinterpret_cast<uint8_t *>(address) = value;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool ReadFloat(uintptr_t address, float *out) {
+            return ReadU32(address, reinterpret_cast<uint32_t *>(out));
+        }
+
+        double PreciseSeconds() {
+            LARGE_INTEGER f, c;
+            QueryPerformanceFrequency(&f);
+            QueryPerformanceCounter(&c);
+            return static_cast<double>(c.QuadPart) / static_cast<double>(f.QuadPart);
+        }
+
+        void DropHumanOrder() {
+            if (gHuman.target) {
+                gRelease(gHuman.target);
+            }
+            if (gHuman.action) {
+                gRelease(gHuman.action);
+            }
+            gHuman.action = gHuman.target = 0;
+        }
+
+        uintptr_t HumanAgent() {
+            uintptr_t handle = 0, agent = 0;
+            return gHuman.record && ReadPointer(gHuman.record + kRecordAgentHandle, &handle) && handle && ReadPointer(handle + kHandleEntity, &agent) ? agent : 0;
+        }
+
+        void UpdateHumanPlayer(uintptr_t worldOwner) {
+            // A human left by a module before a reload: removed.
+            if (const uint64_t g0 = Keep::Get(Keep::Slot::HumanGroup0), g1 = Keep::Get(Keep::Slot::HumanGroup1); (g0 || g1) && !gHuman.record) {
+                const uint64_t group[2] {g0, g1};
+                DespawnNpcGroup(group);
+                Keep::Set(Keep::Slot::HumanGroup0, 0);
+                Keep::Set(Keep::Slot::HumanGroup1, 0);
+            }
+            if (!gHuman.wanted.load()) {
+                if (gHuman.record) {
+                    DropHumanOrder();
+                    DespawnNpcGroup(gHuman.group);
+                    Keep::Set(Keep::Slot::HumanGroup0, 0);
+                    Keep::Set(Keep::Slot::HumanGroup1, 0);
+                    Core::Trace("human: despawned");
+                    gHuman.record = 0;
+                }
+                return;
+            }
+            uintptr_t me = 0, a = 0, b = 0;
+            float navi[3] {};
+            if (!ReadPointer(worldOwner + 0x60, &a) || !a || !ReadPointer(a + 0x10, &b) || !b || !ReadPointer(b + 0xA0, &me) || !me || !ReadPosition(me, navi)) {
+                return;
+            }
+            const double now = PreciseSeconds();
+            if (!gHuman.record) {
+                std::string config;
+                {
+                    std::lock_guard lock(gHuman.configMutex);
+                    config = gHuman.config;
+                }
+                float heading = 0.0f;
+                ReadFloat(me + 0xA0, &heading);
+                const float at[3] {navi[0] + 1.5f * std::cos(heading), navi[1], navi[2] - 1.5f * std::sin(heading)};
+                uintptr_t record      = 0;
+                const uintptr_t agent = SpawnNpcAt(config.c_str(), at, heading, &record);
+                if (!record || !ReadNpcGroup(record, gHuman.group)) {
+                    Core::Trace("human: %s could not be spawned", config.c_str());
+                    gHuman.wanted = false;
+                    return;
+                }
+                gHuman.record = record;
+                Keep::Set(Keep::Slot::HumanGroup0, gHuman.group[0]);
+                Keep::Set(Keep::Slot::HumanGroup1, gHuman.group[1]);
+                std::memcpy(gHuman.lastNavi, navi, sizeof(navi));
+                gHuman.lastAt      = now;
+                gHuman.velocity[0] = gHuman.velocity[1] = 0.0f;
+                Core::Trace("human: %s spawned (agent %p)", config.c_str(), reinterpret_cast<void *>(agent));
+                return;
+            }
+            const uintptr_t agent = HumanAgent();
+            float human[3] {};
+            if (!agent || !ReadPosition(agent, human)) {
+                Core::Trace("human: its agent is gone: spawned again");
+                DropHumanOrder();
+                gHuman.record = 0;
+                return;
+            }
+            // The Na'vi's velocity, from its positions, smoothed over about 0.15 s.
+            const double dt = now - gHuman.lastAt;
+            if (dt > 0.001) {
+                const float k = static_cast<float>(std::min(1.0, dt / 0.15));
+                for (int i = 0; i < 2; ++i) {
+                    const float measured = (navi[i * 2] - gHuman.lastNavi[i * 2]) / static_cast<float>(dt);
+                    gHuman.velocity[i] += (measured - gHuman.velocity[i]) * k;
+                }
+            }
+            std::memcpy(gHuman.lastNavi, navi, sizeof(navi));
+            gHuman.lastAt = now;
+            const float distance = Horizontal(human, navi);
+            {
+                static double tracedAt = 0.0;
+                if (now - tracedAt >= 1.0) {
+                    tracedAt = now;
+                    Core::Trace("human: Na'vi %.1f %.1f %.1f at %.1f m/s, human %.1f %.1f %.1f, %.1f m apart, order %p", navi[0], navi[1], navi[2],
+                        std::sqrt(gHuman.velocity[0] * gHuman.velocity[0] + gHuman.velocity[1] * gHuman.velocity[1]), human[0], human[1], human[2], distance, reinterpret_cast<void *>(gHuman.action));
+                }
+            }
+            if (distance > kHumanTeleportAt) {
+                DropHumanOrder();
+                float heading = 0.0f;
+                ReadFloat(me + 0xA0, &heading);
+                Core::Trace("human: %.1f m behind: teleported (%s)", distance, CallTeleport(agent, navi, heading) ? "done" : "FAILED");
+                return;
+            }
+            const float speed = std::sqrt(gHuman.velocity[0] * gHuman.velocity[0] + gHuman.velocity[1] * gHuman.velocity[1]);
+            // The Na'vi stands: one last order to where it is, ending facing as it does (given once).
+            const bool standing = speed < 0.3f;
+            if (standing && gHuman.stoppedFacing) {
+                // Arrived after the stop's order: the order unlocked and given back, so that it ends
+                // and the NPC idles natively (left locked on a reached goal, it stood in a T-pose).
+                if (gHuman.action && distance < 1.6f) {
+                    WriteByte(gHuman.action + kActionLocked, 0);
+                    DropHumanOrder();
+                    Core::Trace("human: stopped, its order given back");
+                }
+                return;
+            }
+            // Where the Na'vi will be, kept a metre behind it: on it, the two bodies overlapped and the
+            // order never ended (a T-pose).
+            float naviHeadingNow = 0.0f;
+            ReadFloat(me + 0xA0, &naviHeadingNow);
+            const float goal[3] {navi[0] + gHuman.velocity[0] * kHumanLead - std::sin(naviHeadingNow), navi[1], navi[2] + gHuman.velocity[1] * kHumanLead - std::cos(naviHeadingNow)};
+            // Its speed, and a little more when it is behind.
+            const float wanted = std::clamp(speed + std::max(0.0f, distance - 1.0f) * 0.8f, 0.8f, kHumanMaxSpeed);
+            // A goal under a metre from it would make it step aside or back: kept on the last one
+            // (but for the stop's order, which only turns it).
+            if (!standing && gHuman.action && Horizontal(human, goal) < 1.0f) {
+                return;
+            }
+            NavPos navPos {};
+            if (!ProjectNav(agent, goal, &navPos)) {
+                return;
+            }
+            // Moving: no facing given, it faces its way as the game's NPCs do (a facing made it run
+            // sideways). Stopping: it ends facing where the Na'vi faces.
+            float naviHeading = 0.0f;
+            ReadFloat(me + 0xA0, &naviHeading);
+            const float facing[3] {standing ? std::sin(naviHeading) : 0.0f, 0.0f, standing ? std::cos(naviHeading) : 0.0f};
+            gHuman.stoppedFacing = standing;
+            // A finished order no longer moves it: given anew when it stood still 0.5 s while wanted moving.
+            const float moved = Horizontal(human, gHuman.lastHuman);
+            std::memcpy(gHuman.lastHuman, human, sizeof(human));
+            if (moved < 0.01f) {
+                if (gHuman.stuckSince == 0.0) {
+                    gHuman.stuckSince = now;
+                }
+                else if (now - gHuman.stuckSince > 0.5) {
+                    DropHumanOrder();
+                    gHuman.stuckSince = 0.0;
+                }
+            }
+            else {
+                gHuman.stuckSince = 0.0;
+            }
+            if (gHuman.action && CallRetarget(gHuman.action, gHuman.target, &navPos, wanted, facing)) {
+                return;
+            }
+            DropHumanOrder();
+            CallPushMoveTo(agent, &navPos, wanted, &gHuman.action, &gHuman.target, facing);
+        }
+    } // namespace
+
+    void SetHumanPlayer(bool on, const std::string &config, bool followOnly) {
+        gHumanFollowOnly = followOnly;
+        if (!config.empty()) {
+            std::lock_guard lock(gHuman.configMutex);
+            gHuman.config = config;
+        }
+        gHuman.wanted = on;
+        Core::Trace("human: %s", on ? "playing as a human" : "back to the Na'vi");
+    }
+
+    void HumanPlayerFrame() {
+        const bool wanted = gHuman.wanted.load();
+        LocalPlayerState local;
+        if (!ReadLocalPlayer(local)) {
+            return;
+        }
+        if (wanted && !gHumanFollowOnly.load()) {
+            SetAgentVisible(local.entity, false);
+            SetHumanCamera(true);
+            gHumanHidden = true;
+        }
+        else if (gHumanHidden.exchange(false)) {
+            SetAgentVisible(local.entity, true);
+            SetHumanCamera(false);
+        }
+    }
 
     std::string WalkNpcTo(uintptr_t agent, const float position[3], float speed) {
         NavPos navPos {};

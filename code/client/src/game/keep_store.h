@@ -11,6 +11,8 @@ namespace AvatarMP::Game::Keep {
         SpawnManager,      // server_world.cpp: the last spawn manager built
         SpawnManagerWorld, // and its world
         PropOwner,         // server_world.cpp: the owner our props are spawned under (process heap)
+        HumanGroup0,       // server_world.cpp: the spawn group of the human we play as (removed by
+        HumanGroup1,       // the next module if this one is reloaded meanwhile)
         Count
     };
     uint64_t Get(Slot slot);

@@ -470,6 +470,7 @@ namespace AvatarMP::Core::LiveConsole {
   cfg <agent>                 its NPC config name
   chars                       remote characters: cN server agent, rN replica, pN player id
   census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
+  human on|follow [config] | human off   play as a human walked natively where our hidden Na'vi goes
   s walk <metres> <m/s>       the test NPC walks ahead by itself (native move order)
   pick <config> | canim <state>  the nearest client agent of a config; its graph asked into a state
   s anim [state]              the test NPC plays an animation state in a loop (none: stop)
@@ -781,6 +782,13 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     c.vars["npcr"] = record;
                 }
                 Out("  npca = 0x%llx (agent), npcr = 0x%llx (record)", static_cast<unsigned long long>(agent), static_cast<unsigned long long>(record));
+            }
+            else if (cmd == "human") {
+                // human on [config] | human off: play as a human NPC walked natively where our Na'vi goes.
+                const bool on     = words.size() > 1 && (words[1] == "on" || words[1] == "follow");
+                const bool follow = words.size() > 1 && words[1] == "follow"; // test: Na'vi shown, camera untouched
+                Game::SetHumanPlayer(on, on && words.size() > 2 ? words[2] : std::string(), follow);
+                Out("  %s", on ? "playing as a human" : "back to the Na'vi");
             }
             else if (cmd == "walk") {
                 // s walk <metres> <m/s>: the test NPC (npca) walks that far ahead of where it faces.

@@ -102,6 +102,11 @@ namespace AvatarMP::Game {
     // Game's server thread: the agent walks there by itself, as the game's own NPCs do (a locked
     // MoveTo order on the nav-mesh, speed in m/s); nothing placed, no animation written.
     std::string WalkNpcTo(uintptr_t agent, const float position[3], float speed);
+    // Playing as a human: a human NPC of that config (empty: the last one) walked natively where our
+    // hidden Na'vi goes (docs/re/play_as_human.md). HumanPlayerFrame: main thread, every frame (hides
+    // our Na'vi, brings the camera down).
+    void SetHumanPlayer(bool on, const std::string &config, bool followOnly = false);
+    void HumanPlayerFrame();
     // Every NPC config name in the game's database, sorted (empty until it is read, in the world).
     std::vector<std::string> NpcConfigNames();
 } // namespace AvatarMP::Game
