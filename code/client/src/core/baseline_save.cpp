@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -66,6 +67,44 @@ namespace AvatarMP::Core {
         roots.push_back(project.parent_path().parent_path().parent_path() / "savegames");
         if (const char *programs = std::getenv("ProgramFiles(x86)")) {
             roots.push_back(fs::path(programs) / "Ubisoft" / "Ubisoft Game Launcher" / "savegames");
+        }
+        // A game that does not run through Ubisoft Connect (none running, no registry entry) keeps
+        // its saves elsewhere, in the same <root>/<account>/<4740|5093>/*.save layout: looked for
+        // in the user's usual folders and the game's.
+        {
+            std::vector<fs::path> bases {project.parent_path()};
+            for (const char *variable : {"APPDATA", "LOCALAPPDATA", "PUBLIC", "PROGRAMDATA"}) {
+                if (const char *value = std::getenv(variable)) {
+                    bases.push_back(fs::path(value));
+                }
+            }
+            if (const char *home = std::getenv("USERPROFILE")) {
+                bases.push_back(fs::path(home) / "Documents");
+                bases.push_back(fs::path(home) / "Saved Games");
+            }
+            for (const auto &base : bases) {
+                fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, error), end;
+                for (; !error && it != end; it.increment(error)) {
+                    if (it.depth() > 6) {
+                        it.disable_recursion_pending();
+                        continue;
+                    }
+                    const fs::path &file = it->path();
+                    if (file.extension() != ".save") {
+                        continue;
+                    }
+                    const std::string product = file.parent_path().filename().string();
+                    if (product != "4740" && product != "5093") {
+                        continue;
+                    }
+                    const fs::path root = file.parent_path().parent_path().parent_path();
+                    if (std::find(roots.begin(), roots.end(), root) == roots.end()) {
+                        roots.push_back(root);
+                        Trace("baseline save: the game's saves found in %s", root.string().c_str());
+                    }
+                }
+                error.clear();
+            }
         }
         char stamp[32];
         const std::time_t now = std::time(nullptr);
