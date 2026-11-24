@@ -9,7 +9,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <cstdlib>
 #include <string>
+#include <vector>
 
 namespace AvatarMP::Core {
     namespace {
@@ -30,14 +32,19 @@ namespace AvatarMP::Core {
             Trace("baseline save: no %s", baseline.string().c_str());
             return;
         }
-        // savegames beside games/ (Ubisoft Game Launcher/games/AFOP/AvatarMP -> Ubisoft Game Launcher).
-        const fs::path root = project.parent_path().parent_path().parent_path() / "savegames";
+        // savegames beside games/ (Ubisoft Game Launcher/games/AFOP/AvatarMP -> Ubisoft Game Launcher),
+        // or Ubisoft Connect's own folder when the game is installed elsewhere (as the launcher does).
+        std::vector<fs::path> roots {project.parent_path().parent_path().parent_path() / "savegames"};
+        if (const char *programs = std::getenv("ProgramFiles(x86)")) {
+            roots.push_back(fs::path(programs) / "Ubisoft" / "Ubisoft Game Launcher" / "savegames");
+        }
         char stamp[32];
         const std::time_t now = std::time(nullptr);
         std::tm local {};
         localtime_s(&local, &now);
         std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
         int installed = 0, already = 0;
+        for (const auto &root : roots)
         for (const auto &account : fs::directory_iterator(root, error)) {
             for (const char *product : {"4740", "5093"}) {
                 const fs::path folder = account.path() / product;
@@ -63,6 +70,6 @@ namespace AvatarMP::Core {
                 }
             }
         }
-        Trace("baseline save: %d slot(s) installed, %d already the baseline (in %s)", installed, already, root.string().c_str());
+        Trace("baseline save: %d slot(s) installed, %d already the baseline (in %s)", installed, already, roots.front().string().c_str());
     }
 } // namespace AvatarMP::Core
