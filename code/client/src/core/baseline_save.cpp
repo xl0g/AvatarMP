@@ -34,7 +34,15 @@ namespace AvatarMP::Core {
         }
         // savegames beside games/ (Ubisoft Game Launcher/games/AFOP/AvatarMP -> Ubisoft Game Launcher),
         // or Ubisoft Connect's own folder when the game is installed elsewhere (as the launcher does).
-        std::vector<fs::path> roots {project.parent_path().parent_path().parent_path() / "savegames"};
+        std::vector<fs::path> roots;
+        {
+            char value[MAX_PATH] {};
+            DWORD size = sizeof(value);
+            if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Ubisoft\\Launcher", "InstallDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY, nullptr, value, &size) == ERROR_SUCCESS) {
+                roots.push_back(fs::path(value) / "savegames");
+            }
+        }
+        roots.push_back(project.parent_path().parent_path().parent_path() / "savegames");
         if (const char *programs = std::getenv("ProgramFiles(x86)")) {
             roots.push_back(fs::path(programs) / "Ubisoft" / "Ubisoft Game Launcher" / "savegames");
         }
@@ -71,5 +79,10 @@ namespace AvatarMP::Core {
             }
         }
         Trace("baseline save: %d slot(s) installed, %d already the baseline (in %s)", installed, already, roots.front().string().c_str());
+        if (!installed && !already) {
+            for (const auto &root : roots) {
+                Trace("baseline save: looked in %s", root.string().c_str());
+            }
+        }
     }
 } // namespace AvatarMP::Core
