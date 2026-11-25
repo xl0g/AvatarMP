@@ -39,7 +39,7 @@
       linear-gradient(180deg, rgba(3, 8, 10, 0.7) 0%, rgba(3, 8, 10, 0) 14%);
     transition: background .3s;
   }
-  body.page .scrim { background: rgba(3, 8, 10, 0.72); }
+  body.paged .scrim { background: rgba(3, 8, 10, 0.72); }
 
   .app { position: relative; z-index: 1; height: 100%; display: grid; grid-template-rows: 68px 1fr 46px; }
 
@@ -280,6 +280,8 @@
           <div class="ctl"><input class="input" id="gamePath" readonly><button class="btn" id="chooseFolder">Browse</button></div></div>
         <div class="set"><div class="lbl"><b>Start the game</b><span>Ubisoft Connect is slower</span></div>
           <div class="ctl"><div class="seg"><button id="launchDirect">Directly</button><button id="launchUplay">Ubisoft Connect</button></div></div></div>
+        <div class="set"><div class="lbl"><b>While playing</b><span>Back when the game closes</span></div>
+          <div class="ctl"><div class="seg"><button id="minimizeOn">Minimize the launcher</button><button id="minimizeOff">Keep it open</button></div></div></div>
       </div>
       <div class="panel">
         <div class="set"><div class="lbl"><b>Logs</b><span>When something went wrong</span></div>
@@ -487,7 +489,7 @@
   function show(view) {
     document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x.dataset.view === view));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + view));
-    document.body.classList.toggle("page", view !== "servers");
+    document.body.classList.toggle("paged", view !== "servers");
   }
   document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
   $("me").addEventListener("click", () => show("settings"));
@@ -590,6 +592,9 @@
     const direct = (state.launchMode || "direct") === "direct";
     $("launchDirect").classList.toggle("on", direct);
     $("launchUplay").classList.toggle("on", !direct);
+    const minimize = state.minimizeWhilePlaying !== false;
+    $("minimizeOn").classList.toggle("on", minimize);
+    $("minimizeOff").classList.toggle("on", !minimize);
     $("meName").textContent = state.nickname || "Player";
     $("meInitial").textContent = (state.nickname || "?").trim().charAt(0).toUpperCase() || "?";
 
@@ -626,6 +631,8 @@
   $("cancel").addEventListener("click", () => { send({ type: "back" }); if (!host) { state.phase = "ready"; render(); } });
   $("launchDirect").addEventListener("click", () => { send({ type: "launchMode", value: "direct" }); if (!host) { state.launchMode = "direct"; render(); } });
   $("launchUplay").addEventListener("click", () => { send({ type: "launchMode", value: "uplay" }); if (!host) { state.launchMode = "uplay"; render(); } });
+  $("minimizeOn").addEventListener("click", () => { send({ type: "minimize", value: "on" }); if (!host) { state.minimizeWhilePlaying = true; render(); } });
+  $("minimizeOff").addEventListener("click", () => { send({ type: "minimize", value: "off" }); if (!host) { state.minimizeWhilePlaying = false; render(); } });
   $("nickname").addEventListener("change", () => send({ type: "nickname", value: $("nickname").value.trim() }));
   document.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && document.activeElement.tagName !== "INPUT" && $("view-servers").classList.contains("on")) connect(current());
