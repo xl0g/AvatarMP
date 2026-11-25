@@ -26,8 +26,12 @@ namespace AvatarMP::Game {
         int (*enableHook)(void *target);
         int (*disableHook)(void *target);
         int (*removeHook)(void *target);
+        // Breadcrumbs, the guarded calls' __except filter and strict mode (core/crash.h).
+        void (*crumb)(const char *tag, uintptr_t a, uintptr_t b);
+        int (*exceptFilter)(void *exceptionPointers, const char *file, int line);
+        void (*setStrictMode)(bool on);
     };
-    constexpr uint32_t kCoreServicesVersion = 1;
+    constexpr uint32_t kCoreServicesVersion = 2;
 
     // Exported by the game module. First call after each load, before any other.
     void Attach(const CoreServices *services);

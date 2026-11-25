@@ -6,6 +6,7 @@
 #include "game/player_clone.h"
 #include "game/session_guard.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <intrin.h>
@@ -99,17 +100,18 @@ namespace AvatarMP::Features::Player::Native {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
 
         bool ParkPersistence(uintptr_t pc) {
+            Core::Crumb("park persistence", pc);
             __try {
                 *reinterpret_cast<int *>(pc) = kPersistenceParked;
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -121,7 +123,7 @@ namespace AvatarMP::Features::Player::Native {
                 *agentAfter = *reinterpret_cast<const uintptr_t *>(client + kClientAgent);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -135,7 +137,7 @@ namespace AvatarMP::Features::Player::Native {
                 *index = gFn.findGuid(rogue + kRogueAgentMap, guid);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -150,7 +152,7 @@ namespace AvatarMP::Features::Player::Native {
                 *result = gFn.removeConn(net, pc);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -161,7 +163,7 @@ namespace AvatarMP::Features::Player::Native {
                 gFn.opDelete(reinterpret_cast<void *>(client));
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -178,7 +180,7 @@ namespace AvatarMP::Features::Player::Native {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }

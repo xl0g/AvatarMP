@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -132,7 +133,7 @@ namespace AvatarMP::Game {
                 gOnWeaponState(rw, block);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -302,9 +303,9 @@ namespace AvatarMP::Game {
         }
 
         void *gShotFault = nullptr;
-        int Fault(EXCEPTION_POINTERS *info) {
+        int Fault(EXCEPTION_POINTERS *info, int line) {
             gShotFault = info->ExceptionRecord->ExceptionAddress;
-            return EXCEPTION_EXECUTE_HANDLER;
+            return Core::ExceptFilter(info, __FILE__, line);
         }
 
         bool CallOnShots(uintptr_t rw, void *msg) {
@@ -312,7 +313,7 @@ namespace AvatarMP::Game {
                 gOnShots(rw, 0, msg);
                 return true;
             }
-            __except (Fault(GetExceptionInformation())) {
+            __except (Fault(GetExceptionInformation(), __LINE__)) {
                 return false;
             }
         }
@@ -413,7 +414,7 @@ namespace AvatarMP::Game {
                 gSetWeaponSlot(slot, loadout + 0x10, loadout + 0x18);
                 return *reinterpret_cast<const uintptr_t *>(slot + 0x18) != 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -434,7 +435,7 @@ namespace AvatarMP::Game {
                 *compatible        = item ? reinterpret_cast<Compatible_t>(gBase + 0x244AFF0)(item, record + 0x38) : -1;
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -444,7 +445,7 @@ namespace AvatarMP::Game {
                 OnLaunched_original(context, msg);
                 return true;
             }
-            __except (Fault(GetExceptionInformation())) {
+            __except (Fault(GetExceptionInformation(), __LINE__)) {
                 return false;
             }
         }

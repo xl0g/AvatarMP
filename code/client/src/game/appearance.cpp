@@ -7,6 +7,7 @@
 
 #include "core/project_path.h"
 #include "toggles.h"
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -203,7 +204,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -220,7 +221,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -269,7 +270,7 @@ namespace AvatarMP::Game {
                 equip(inv, item, 1);
                 return 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -3;
             }
         }
@@ -356,7 +357,7 @@ namespace AvatarMP::Game {
                 equip(inv, item, 1);
                 return 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -3;
             }
         }
@@ -383,7 +384,7 @@ namespace AvatarMP::Game {
                 gFn.addCtxInit(ctx, &reason);
                 return gFn.addItem(inv, item, ctx) ? 0 : -2;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -3;
             }
         }
@@ -400,7 +401,7 @@ namespace AvatarMP::Game {
                 gFn.addCtxInit(ctx, &reason);
                 return gFn.removeItem(inv, item, ctx) != 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -439,7 +440,7 @@ namespace AvatarMP::Game {
                 }
                 return 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -3;
             }
         }
@@ -519,7 +520,7 @@ namespace AvatarMP::Game {
                 *now = gGetWallet(ammo, key);
                 return 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -3;
             }
         }
@@ -540,7 +541,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -554,7 +555,7 @@ namespace AvatarMP::Game {
                 gRefillAll(w, 1, 0, 0, 1.0f);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -643,7 +644,7 @@ namespace AvatarMP::Game {
                 const uintptr_t registry = world ? reinterpret_cast<GetRegistry_t>(gBase + 0x38DC890)(world) : 0;
                 return registry ? gFindOrCreateItem(registry, desc) : 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return 0;
             }
         }
@@ -678,7 +679,7 @@ namespace AvatarMP::Game {
                 gDress(dresser, item, 0);
                 return 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -3;
             }
         }
@@ -693,7 +694,7 @@ namespace AvatarMP::Game {
                 }
                 return assembled != 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -794,7 +795,7 @@ namespace AvatarMP::Game {
                 gDress(dresser, worn, 0);
                 return 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -3;
             }
         }
@@ -886,7 +887,7 @@ namespace AvatarMP::Game {
             std::memcpy(iid, reinterpret_cast<const void *>(id + 0x18), 16);
             return item;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             *error = -3;
             return 0;
         }
@@ -917,7 +918,7 @@ namespace AvatarMP::Game {
             std::memcpy(iid, reinterpret_cast<const void *>(*reinterpret_cast<const uintptr_t *>(item + 0x10) + 0x18), 16);
             return true;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return false;
         }
     }
@@ -956,7 +957,7 @@ namespace AvatarMP::Game {
             std::memcpy(iid, reinterpret_cast<const void *>(*reinterpret_cast<const uintptr_t *>(item + 0x10) + 0x18), 16);
             return item;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return 0;
         }
     }
@@ -1124,7 +1125,7 @@ namespace AvatarMP::Game {
             const uintptr_t inv = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
             return inv && gFn.isEquipped(inv, item) != 0;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return false;
         }
     }
@@ -1156,7 +1157,7 @@ namespace AvatarMP::Game {
             const uintptr_t database = *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBC0) + 0x218);
             return gFn.findType(database, guid);
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return 0;
         }
     }
@@ -1443,6 +1444,7 @@ namespace AvatarMP::Game {
     }
 
     std::string ApplyLook(uintptr_t agent, const Look &look, bool remote, bool clone, bool items) {
+        Core::Crumb("look apply", agent, (remote ? 1 : 0) | (clone ? 2 : 0) | (items ? 4 : 0));
         Resolve();
         std::string report;
         Dressed &dressed = gDressed[agent];

@@ -5,6 +5,7 @@
 #include "appearance.h"
 #include "patterns.h"
 #include "toggles.h"
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <cstring>
@@ -115,7 +116,7 @@ namespace AvatarMP::Game {
                 reinterpret_cast<Delete_t>((*reinterpret_cast<void ***>(msg))[0])(msg, 1);
                 return result;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -3;
             }
         }
@@ -152,7 +153,7 @@ namespace AvatarMP::Game {
                 gGrantVanity(s, type);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -172,6 +173,7 @@ namespace AvatarMP::Game {
     } // namespace
 
     std::string RequestGear(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look) {
+        Core::Crumb("guest request gear", agent);
         if (!gToggleLookRequests.load() || !agent || !Resolve()) {
             return {};
         }
@@ -258,6 +260,7 @@ namespace AvatarMP::Game {
     }
 
     std::string RequestFeatures(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look) {
+        Core::Crumb("guest request features", agent);
         if (!gToggleLookRequests.load() || !agent || !Resolve()) {
             return {};
         }
@@ -310,6 +313,7 @@ namespace AvatarMP::Game {
     }
 
     std::string RequestGender(uintptr_t agent, bool isMale) {
+        Core::Crumb("guest request gender", agent);
         if (!gToggleLookRequests.load() || !agent || !Resolve()) {
             return {};
         }
@@ -322,6 +326,7 @@ namespace AvatarMP::Game {
     }
 
     std::string RequestOutfit(uintptr_t agent, const Shared::Entities::PlayerLook &look) {
+        Core::Crumb("guest request outfit", agent);
         if (!gToggleLookRequests.load() || !agent || !Resolve()) {
             return {};
         }
@@ -372,6 +377,7 @@ namespace AvatarMP::Game {
     }
 
     std::string ClearRemovedOutfit(uintptr_t agent, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &look) {
+        Core::Crumb("guest clear outfit", agent);
         if (!gToggleLookRequests.load() || !agent || !Resolve()) {
             return {};
         }

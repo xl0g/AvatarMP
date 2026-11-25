@@ -19,4 +19,8 @@ Python helpers, run on the dump (`python3 tools/re/<tool>.py <dump> ...`):
 - `xref.py <va>` – RIP-relative references to a VA
 - `sigmaker.py <va>...` – the shortest unique byte pattern at a function
 
+Without a dump, `python3 -I tools/re/symbolize.py <trace.log | crash .txt | address...>` names the
+`afop.exe+...` addresses of a trace or crash report from the names already in the repository
+(trace sets, code constants, docs/re): docs/design/crash_diagnostics.md.
+
 Redo the dump after every game update: addresses change, patterns should not.

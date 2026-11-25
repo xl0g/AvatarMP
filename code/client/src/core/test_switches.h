@@ -13,6 +13,9 @@ namespace AvatarMP::Core::TestSwitches {
     // state 2 (docs/re/teleport_controller.md 4). Off unless "instant_teleport 1" (not checked live).
     inline std::atomic_bool gInstantTeleport {false};
     inline std::atomic_bool gWorldSpawning {true}; // the game's own AI and ambient spawning (docs/design/world_sync.md)  // riding/flying blocks resampled every server tick (else the latest, once)
+    // Absent: OFF. A fault in a guarded call into the game writes the crash report and is not
+    // swallowed (core/crash.h, docs/design/crash_diagnostics.md).
+    inline std::atomic_bool gStrict {false};
 
     // Main thread, every frame.
     void Poll();

@@ -9,6 +9,7 @@
 #include "player_clone.h"
 
 #include "core/profile.h"
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -88,7 +89,7 @@ namespace AvatarMP::Game {
                 }
                 return n;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return 0;
             }
         }
@@ -105,7 +106,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -223,7 +224,7 @@ namespace AvatarMP::Game {
                     Core::Trace("boot: reached the menu, boot skipping done");
                 }
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
             }
         }
 

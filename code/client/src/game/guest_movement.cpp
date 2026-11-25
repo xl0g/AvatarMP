@@ -3,6 +3,7 @@
 #include "guest_movement.h"
 
 #include "core/test_switches.h"
+#include "core/crash.h"
 #include "core/trace.h"
 #include "toggles.h"
 
@@ -187,7 +188,7 @@ namespace AvatarMP::Game {
                 }
                 return block;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return 0;
             }
         }
@@ -203,7 +204,7 @@ namespace AvatarMP::Game {
                 }
                 return reinterpret_cast<ContextType_t>((*reinterpret_cast<void ***>(ctx))[0x10 / sizeof(void *)])(ctx);
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -1;
             }
         }
@@ -452,7 +453,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -490,7 +491,7 @@ namespace AvatarMP::Game {
                 }
                 return state;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -1;
             }
         }
@@ -502,7 +503,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -553,7 +554,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -659,7 +660,7 @@ namespace AvatarMP::Game {
                         *reinterpret_cast<const uint8_t *>(tp + 0xD5), to[0], to[1], to[2], pendingA, pendingB);
                 }
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 std::snprintf(line, size, "teleport controller unreadable");
             }
         }
@@ -699,7 +700,7 @@ namespace AvatarMP::Game {
             *ms = clockFn(*reinterpret_cast<const uintptr_t *>(container + 0x58), *reinterpret_cast<const uintptr_t *>(container + 0x10));
             return true;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return false;
         }
     }
@@ -832,7 +833,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }

@@ -14,6 +14,7 @@
 #include "core/test_switches.h"
 #include "core/project_path.h"
 #include "core/profile.h"
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -164,7 +165,7 @@ namespace AvatarMP::Game {
                 out[n] = 0;
                 return n > 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -394,7 +395,7 @@ namespace AvatarMP::Game {
                 *record              = gSpawnNPC(manager, config, position, heading, &reason, nullptr, &mode, &faction, recordId, nullGuid, &zero, nullGuid, &zero);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -411,7 +412,7 @@ namespace AvatarMP::Game {
                 gDespawnGroup(manager, group);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -571,7 +572,7 @@ namespace AvatarMP::Game {
                 gPerceptionOff(perception);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -622,7 +623,7 @@ namespace AvatarMP::Game {
                 gMoveRequestDtor(request);
                 return id ? id : -1;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return 0;
             }
         }
@@ -665,7 +666,7 @@ namespace AvatarMP::Game {
                 const auto project   = reinterpret_cast<NavProject_t>((*reinterpret_cast<void ***>(navq))[0x30 / sizeof(void *)]);
                 return project(navq, out, position, navType, 0, 0, nullptr) && out->navA != 0xFFFFFFFFu;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -703,7 +704,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -720,7 +721,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -745,7 +746,7 @@ namespace AvatarMP::Game {
                 probe.navA           = out.navA;
                 probe.snapped        = out.y;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 probe.result = -3;
             }
             return probe;
@@ -796,7 +797,7 @@ namespace AvatarMP::Game {
                 *target = pushed ? reinterpret_cast<uintptr_t>(made) : 0;
                 return pushed != 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -818,7 +819,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<uint8_t *>(action + kActionResubmit) = 1;
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -839,7 +840,7 @@ namespace AvatarMP::Game {
                     gRelease(target);
                 }
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
             }
         }
 
@@ -886,7 +887,7 @@ namespace AvatarMP::Game {
                 teleport(movement, position, heading);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -1206,7 +1207,7 @@ namespace AvatarMP::Game {
                 reinterpret_cast<SetTime_t>(gBase + 0x1269760)(clock, realMs > 86400000u ? 0u : realMs, frozen, &instant);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -1260,7 +1261,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -1311,7 +1312,7 @@ namespace AvatarMP::Game {
                 }
                 return skipped;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -2;
             }
         }
@@ -1721,7 +1722,7 @@ namespace AvatarMP::Game {
             __try {
                 return reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t, const uint8_t *)>(gBase + kPropSpawnRva)(system, request);
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return 0;
             }
         }
@@ -1744,7 +1745,7 @@ namespace AvatarMP::Game {
                 reinterpret_cast<Get_t>((*reinterpret_cast<void ***>(layers))[0x18 / 8])(layers, &out, none, &zero);
                 return out;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return 0;
             }
         }
@@ -1753,7 +1754,7 @@ namespace AvatarMP::Game {
             __try {
                 reinterpret_cast<void(__fastcall *)(uintptr_t)>(gBase + 0x3261190)(refcounted);
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
             }
         }
 
@@ -1762,7 +1763,7 @@ namespace AvatarMP::Game {
                 reinterpret_cast<void(__fastcall *)(uintptr_t, const uint8_t *)>(gBase + kPropDespawnRva)(system, request);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -1887,7 +1888,7 @@ namespace AvatarMP::Game {
                 reinterpret_cast<SetOrder_t>(gBase + kSetOrderRva)(record, &status, &pending, &reason, true, false);
                 return status == 0;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -1947,7 +1948,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<uint8_t *>(address) = value;
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -2434,7 +2435,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<uint8_t *>(clientAgent + 0xCED) = 1;
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
