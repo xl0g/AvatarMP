@@ -637,41 +637,6 @@ namespace AvatarMP::Game {
         return state;
     }
 
-    namespace {
-        // Guarded reads only (no C++ object here: MSVC refuses __try where one needs unwinding).
-        void ReadTeleportDebug(uintptr_t agent, char *line, size_t size) {
-            __try {
-                const uintptr_t tp = agent ? *reinterpret_cast<const uintptr_t *>(agent + 0x6A8) : 0;
-                if (tp) {
-                    // State 2 waits while the area object's two counts are not both zero: agent vf+0x108,
-                    // then +0x1F8 (0x1413071C0, docs/re/teleport_controller.md 2).
-                    int pendingA = -1, pendingB = -1;
-                    using Getter_t       = uintptr_t(__fastcall *)(uintptr_t);
-                    const auto getter    = reinterpret_cast<Getter_t>((*reinterpret_cast<void ***>(agent))[0x108 / sizeof(void *)]);
-                    const uintptr_t self = getter ? getter(agent) : 0;
-                    const uintptr_t area = self ? *reinterpret_cast<const uintptr_t *>(self + 0x1F8) : 0;
-                    if (area) {
-                        pendingA = *reinterpret_cast<const int *>(area + 0xD8);
-                        pendingB = *reinterpret_cast<const int *>(area + 0xE8);
-                    }
-                    const float *to = reinterpret_cast<const float *>(tp + 0x78);
-                    std::snprintf(line, size, "teleport state %d wait %d done %d skip %d to %.1f %.1f %.1f, area pending %d/%d",
-                        *reinterpret_cast<const int *>(tp + 0xC8), *reinterpret_cast<const int *>(tp + 0xD0), *reinterpret_cast<const uint8_t *>(tp + 0xD4),
-                        *reinterpret_cast<const uint8_t *>(tp + 0xD5), to[0], to[1], to[2], pendingA, pendingB);
-                }
-            }
-            __except (AVATARMP_EXCEPT) {
-                std::snprintf(line, size, "teleport controller unreadable");
-            }
-        }
-    } // namespace
-
-    std::string TeleportDebug(uintptr_t agent) {
-        char line[256] = "no teleport controller";
-        ReadTeleportDebug(agent, line, sizeof(line));
-        return line;
-    }
-
     int TeleportState(uintptr_t agent) {
         __try {
             const uintptr_t tp = agent ? *reinterpret_cast<const uintptr_t *>(agent + 0x6A8) : 0;

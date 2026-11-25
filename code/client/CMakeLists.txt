@@ -19,6 +19,7 @@ set(AVATARMP_GAME_FILES
     src/game/mounts.cpp
     src/game/native_mount.cpp
     src/game/guest_movement.cpp
+    src/game/teleport.cpp
     src/game/guest_requests.cpp
     src/game/pvp.cpp
     src/game/human_camera.cpp

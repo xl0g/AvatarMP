@@ -1,5 +1,6 @@
 #pragma once
 
+#include "character_sync.h"
 #include "player_mount.h"
 
 #include "shared/features/player/player_entity.h"
@@ -113,11 +114,10 @@ namespace AvatarMP::Features::Player {
             uint64_t diedAt = 0;
             bool playerDied = false;
             uint64_t leaveWaitSince = 0;
-            // Since when its character has stood more than DriveOnFoot's 20 m from its player's pose
-            // (0: it has not): past kStrandedMs the character is replaced (a teleport, a respawn).
-            uint64_t farSince = 0;
         };
         std::unordered_map<uint64_t, Slot> _slots;
+        // Every character's sync verdict and repairs (server thread).
+        CharacterSync _sync;
 
         // A character that left the world (enter 13 done) and whose client waits to be freed.
         struct Leaving {

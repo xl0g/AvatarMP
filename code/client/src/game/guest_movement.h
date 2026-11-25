@@ -71,10 +71,6 @@ namespace AvatarMP::Game {
     bool ReadContainerClock(uintptr_t agent, int64_t *ms);
     // Read only: the agent's teleport controller state (tp+0xC8), -1 without one.
     int TeleportState(uintptr_t agent);
-    // Server thread: the teleport controller's state machine as one trace line (docs/re/
-    // teleport_controller.md): state tp+0xC8, the wait tp+0xD0, the client's "done" tp+0xD4, its
-    // target tp+0x78, and the two counts state 2 waits on (world area +0xD8/+0xE8).
-    std::string TeleportDebug(uintptr_t agent);
 
     // An agent's state block of a type (descRva: the RVA of the type's descriptor global, u16 id at
     // +0xD4), from its replicated state container *(agent+0x7A8); 0 if none. Server agents and client
