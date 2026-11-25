@@ -29,7 +29,8 @@ namespace AvatarMP::Features::World {
 
         // Tick thread: the NPCs made once the replication world is up.
         void Update();
-        // A player joined: the world's entity states as the players changed them.
+        // A player joined: the world's entity states as the players changed them, when server.json
+        // "share_entity_states" is on (at most one RPC's worth).
         void OnPlayerConnect(MafiaNet::PeerGuid guid);
 
       private:
@@ -39,6 +40,7 @@ namespace AvatarMP::Features::World {
             float heading = 0.0f;
             bool saved    = false; // from world.json or the editor: written back to world.json
         };
+        bool ShareEntityStates();
         uint64_t Make(const Npc &npc);
         void RespawnDead();
         void Save();

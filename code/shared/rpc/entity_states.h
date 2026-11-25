@@ -8,7 +8,7 @@
 namespace AvatarMP::Shared::RPC {
     // Entity-state changes of the world (docs/re/world.md 4: harvested plants, opened crates):
     // client -> server, those its game made; server -> clients, those others made, and on joining
-    // every change the server keeps.
+    // every change the server keeps (server.json "share_entity_states", off by default).
     struct EntityStates {
         static constexpr auto kIdentifier = FW_RPC_IDENTIFIER("AvatarMP::EntityStates");
         static constexpr uint32_t kMax    = 8192;

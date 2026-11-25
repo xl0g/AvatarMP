@@ -20,6 +20,9 @@
 namespace AvatarMP::Features::World {
     namespace {
         constexpr const char *kWorldFile = "world.json";
+        // Entity states kept for joining players at most: one RPC's worth. Beyond it a new (uid, bit)
+        // is still relayed but not kept.
+        constexpr size_t kMaxKeptStates = Shared::RPC::EntityStates::kMax;
 
         bool ReadNpc(const nlohmann::json &entry, std::string &config, float position[3], float &heading) {
             if (!entry.is_object() || !entry.contains("config") || !entry["config"].is_string() || !entry.contains("position") || !entry["position"].is_array() || entry["position"].size() < 3) {
@@ -37,6 +40,14 @@ namespace AvatarMP::Features::World {
         }
     } // namespace
 
+    // server.json "share_entity_states" (false): the client keeps them local (game/entity_states.cpp
+    // kShare) since its game sets hundreds a minute on its own and a joining player replaying them
+    // never got into the world. Off, the server neither keeps, relays nor sends them.
+    bool WorldModule::ShareEntityStates() {
+        const auto configured = _server.GetModConfig().Get<nlohmann::json>("share_entity_states");
+        return configured.is_boolean() && configured.get<bool>();
+    }
+
     WorldModule::WorldModule(Server &server): _server(server) {
         auto *net = _server.GetNetworkingEngine()->GetNetworkServer();
         if (!net) {
@@ -48,10 +59,21 @@ namespace AvatarMP::Features::World {
             if (!sender.Avatar() || payload.changes.empty()) {
                 return;
             }
+            if (!ShareEntityStates()) {
+                std::lock_guard lock(_mutex);
+                _entityStates.clear();
+                return;
+            }
             {
                 std::lock_guard lock(_mutex);
                 for (const auto &change : payload.changes) {
-                    _entityStates[{change.uid, change.bit}] = change.on;
+                    const std::pair<uint32_t, int32_t> key {change.uid, change.bit};
+                    if (const auto kept = _entityStates.find(key); kept != _entityStates.end()) {
+                        kept->second = change.on;
+                    }
+                    else if (_entityStates.size() < kMaxKeptStates) {
+                        _entityStates.emplace(key, change.on);
+                    }
                 }
             }
             auto relayed = payload;
@@ -209,17 +231,19 @@ namespace AvatarMP::Features::World {
         Shared::RPC::EntityStates all;
         {
             std::lock_guard lock(_mutex);
+            if (!ShareEntityStates()) {
+                _entityStates.clear(); // sharing turned off since they were kept
+                return;
+            }
             for (const auto &[key, on] : _entityStates) {
+                if (all.changes.size() >= kMaxKeptStates) {
+                    break;
+                }
                 all.changes.push_back({key.first, key.second, on});
             }
         }
-        // In parts the RPC accepts.
-        for (size_t from = 0; from < all.changes.size(); from += Shared::RPC::EntityStates::kMax) {
-            Shared::RPC::EntityStates part;
-            part.changes.assign(all.changes.begin() + from, all.changes.begin() + std::min(all.changes.size(), from + Shared::RPC::EntityStates::kMax));
-            net->SendRPC(part, MafiaNet::ToGuid(guid));
-        }
         if (!all.changes.empty()) {
+            net->SendRPC(all, MafiaNet::ToGuid(guid));
             Framework::Logging::GetLogger("AvatarMP")->info("World: {} entity states sent to a joining player", all.changes.size());
         }
     }

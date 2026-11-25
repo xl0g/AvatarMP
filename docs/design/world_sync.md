@@ -57,7 +57,7 @@ Two players at the same spot see different agents, at different places, doing di
 
 ## Step 4 as built: entity states
 
-`game/entity_states.cpp` hooks `EntityStates::SetBit` `0x14295B880` on the game's server. Every change our game makes (not ours replayed) goes to the server (`Shared::RPC::EntityStates`), which keeps the last value of each (uid, bit), relays the change to everyone else, and sends all of them to a player joining. Received changes are replayed with `SetBit` on the entity-state manager `*(*(world+0x178)+0xE0)` at the next server tick. The first 200 changes of a session are in the trace, to see what harvesting, crates and pickups set. Not checked yet: whether harvest goes through it at all, and whether uids of dynamic entities are the same on every client (if not, they need filtering).
+`game/entity_states.cpp` hooks `EntityStates::SetBit` `0x14295B880` on the game's server. Every change our game makes (not ours replayed) goes to the server (`Shared::RPC::EntityStates`), which keeps the last value of each (uid, bit), relays the change to everyone else, and sends them to a player joining (only with `share_entity_states` on, at most 8192). Off for now on both sides: the game sets hundreds of bits a minute on its own, and a joining player replaying them never got into the world. Received changes are replayed with `SetBit` on the entity-state manager `*(*(world+0x178)+0xE0)` at the next server tick. The first 200 changes of a session are in the trace, to see what harvesting, crates and pickups set. Not checked yet: whether harvest goes through it at all, and whether uids of dynamic entities are the same on every client (if not, they need filtering).
 
 ## What the admin decides (server.json "mod")
 
@@ -70,6 +70,7 @@ The client keeps the last `world_population` it was told in `AvatarMP/world_popu
 
 | `editors` | Nicknames allowed to use the in-game world editor (F7); empty: everyone |
 | `npc_respawn_seconds` | How long a dead server NPC stays dead (60) |
+| `share_entity_states` | `false` (default): entity-state changes from players are dropped, not kept, relayed or sent to joiners. `true`: kept (at most 8192 (uid, bit), in memory only, never in `world.json`), relayed, and sent to each joining player. Clients do not send them for now (`kShare` in `game/entity_states.cpp`) |
 
 ### The world editor (F7)
 
