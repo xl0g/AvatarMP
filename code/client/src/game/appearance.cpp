@@ -7,6 +7,7 @@
 
 #include "core/project_path.h"
 #include "toggles.h"
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -1443,6 +1444,7 @@ namespace AvatarMP::Game {
     }
 
     std::string ApplyLook(uintptr_t agent, const Look &look, bool remote, bool clone, bool items) {
+        Core::Crumb("look apply", agent, (remote ? 1 : 0) | (clone ? 2 : 0) | (items ? 4 : 0));
         Resolve();
         std::string report;
         Dressed &dressed = gDressed[agent];

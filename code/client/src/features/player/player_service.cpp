@@ -6,6 +6,7 @@
 #include "player_native.h"
 
 #include "core/checks.h"
+#include "core/crash.h"
 #include "core/trace.h"
 #include "game/guest_movement.h"
 #include "game/native_mount.h"
@@ -346,6 +347,7 @@ namespace AvatarMP::Features::Player {
             std::copy(std::begin(slot.position), std::end(slot.position), std::begin(pose.position));
         }
         const uint64_t index = _nextIndex;
+        Core::Crumb("job spawn", job.playerId, index);
         Game::MadeCharacter made;
         const auto result = Game::MakeCharacter(worldOwner, index, pose.position, pose.heading, &slot.look, made);
         if (result == Game::MakeResult::NotReady) {
@@ -375,6 +377,7 @@ namespace AvatarMP::Features::Player {
         slot.leaveWaitSince = 0;
         _realClient       = made.realClient;
         Game::SetCharacterPlayer(index, job.playerId);
+        Core::Crumb("job spawned", job.playerId, made.agent);
         Core::Trace("player: %llu (%s) shown by character %llu: agent %p, client %p, %s, at %.1f %.1f %.1f", U(job.playerId), slot.nickname.c_str(), U(index), P(made.agent), P(made.client),
             made.shared ? "SHARED character data" : "its own character data", pose.position[0], pose.position[1], pose.position[2]);
         return true;
@@ -409,6 +412,7 @@ namespace AvatarMP::Features::Player {
         }
         used = true;
         const uint64_t index = slot.index;
+        Core::Crumb("job despawn", job.playerId, slot.agent);
         // a. Its mount first (off it, slot released, despawned), then everything that names the
         // character or its replica, on both sides, before the agent goes.
         Core::Trace("player: despawn of %llu, character %llu: a. mount: %s", U(job.playerId), U(index), _mounts.Release(job.playerId, slot.agent, true).c_str());
@@ -425,6 +429,7 @@ namespace AvatarMP::Features::Player {
         if (gate == Native::Gate::Ready || gate == Native::Gate::Wait) {
             // c. The game's own close: the world removes the agent, observers get its destroy event.
             std::string closeTrace;
+            Core::Crumb("job despawn close", index, slot.client);
             const bool closed = Native::Close(slot.client, closeTrace);
             Core::Trace("player: despawn of character %llu: c. %s", U(index), closeTrace.c_str());
             if (closed) {
@@ -465,6 +470,7 @@ namespace AvatarMP::Features::Player {
         used       = true;
         const Look previous = slot.given;
         Look given;
+        Core::Crumb("job look", job.playerId, slot.agent);
         Game::ChangeLook(slot.index, job.playerId, slot.agent, !slot.shared, previous, slot.look, given);
         slot.given   = given;
         slot.lookAt  = now;
@@ -487,6 +493,7 @@ namespace AvatarMP::Features::Player {
         }
         else {
             // f. Off the drain list first (it is erased below, before the next drain).
+            Core::Crumb("job free", it->index, it->client);
             result = Native::Free(worldOwner, it->client, it->ownLogin, trace);
         }
         Core::Trace("player: free of character %llu's client %p (%llu ms after its close, %s): %s", U(it->index), P(it->client), U(now - it->closedAt), it->shared ? "shared data" : "own data", trace.c_str());
@@ -507,6 +514,7 @@ namespace AvatarMP::Features::Player {
             return true; // its character went (its mount with it)
         }
         Slot &slot = it->second;
+        Core::Crumb(job.kind == JobKind::MountUp ? "job mount-up" : "job dismount", job.playerId, slot.agent);
         if (job.kind == JobKind::MountUp) {
             return _mounts.RunMountUp(job.playerId, slot.agent, slot.mount, now, used);
         }

@@ -4,6 +4,7 @@
 
 #include "server_world.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <atomic>
@@ -278,6 +279,7 @@ namespace AvatarMP::Game::NativeMount {
         if (!gUsable || !McOf(agent) || !mount) {
             return false;
         }
+        Core::Crumb("native mount up", agent, mount);
         __try {
             Fn<MountUp_t>(kMountUpRva)(agent, mount, &upType);
             return true;
@@ -292,6 +294,7 @@ namespace AvatarMP::Game::NativeMount {
         if (!mc || !gUsable) {
             return false;
         }
+        Core::Crumb("native dismount", agent, mc);
         __try {
             Fn<ByMc_t>(kDismountRequestRva)(mc);
             return true;

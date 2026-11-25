@@ -6,6 +6,7 @@
 #include "game/player_clone.h"
 #include "game/session_guard.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <intrin.h>
@@ -105,6 +106,7 @@ namespace AvatarMP::Features::Player::Native {
         }
 
         bool ParkPersistence(uintptr_t pc) {
+            Core::Crumb("park persistence", pc);
             __try {
                 *reinterpret_cast<int *>(pc) = kPersistenceParked;
                 return true;

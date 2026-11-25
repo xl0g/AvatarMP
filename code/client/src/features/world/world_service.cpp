@@ -2,6 +2,7 @@
 
 #include "world_service.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 #include "game/pvp.h"
 #include "game/weapons.h"
@@ -121,6 +122,7 @@ namespace AvatarMP::Features::World {
                 ++it;
                 continue;
             }
+            Core::Crumb("server npc despawn", it->first, it->second.record);
             Game::ForgetNpcDriver(it->first);
             if (!it->second.failed) {
                 Game::DespawnNpcGroup(it->second.group);
@@ -220,6 +222,7 @@ namespace AvatarMP::Features::World {
                 continue;
             }
             uintptr_t record      = 0;
+            Core::Crumb("server npc spawn", id);
             const uintptr_t agent = Game::SpawnNpcAt(w.config.c_str(), w.pose.position, w.pose.heading, &record);
             Spawned &s            = _spawned[id];
             s                     = Spawned {};

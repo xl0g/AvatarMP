@@ -11,6 +11,7 @@
 #include "player_clone.h"
 #include "toggles.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -347,6 +348,7 @@ namespace AvatarMP::Game {
         std::vector<Ridden> gRidden; // server thread only
 
         uintptr_t SpawnFor(uintptr_t rider, const Mount &state, bool cancelOrder = true) {
+            Core::Crumb("mount spawn", rider, static_cast<uintptr_t>(state.type));
             __try {
                 const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(rider + 0x278);
                 if (!mc || !*reinterpret_cast<const uintptr_t *>(mc + 0x210)) {
@@ -374,6 +376,7 @@ namespace AvatarMP::Game {
         // Mount-up kinds: 0 instant (works for the direhorse); the ikran was left alone with it, 3
         // is a direct mount-up of the order-completion path (docs/re/mounts.md section 2.4).
         bool Link(uintptr_t rider, uintptr_t mount, int type) {
+            Core::Crumb("mount up", rider, mount);
             __try {
                 const int up = 0; // (3 for the ikran kept the local player from flying, mounts_v3.md B)
                 gMountUp(rider, mount, &up);
@@ -387,6 +390,7 @@ namespace AvatarMP::Game {
         // The bare link (docs/re/mounts.md section 2.1): each side's mounting component names the
         // other, replicated to the clients; nothing else (no stats, no mount events).
         bool BareLink(uintptr_t rider, uintptr_t mount, int type, bool link) {
+            Core::Crumb(link ? "mount bare link" : "mount bare unlink", rider, mount);
             __try {
                 const uintptr_t riderMc = *reinterpret_cast<const uintptr_t *>(rider + 0x278);
                 const uintptr_t mountMc = *reinterpret_cast<const uintptr_t *>(mount + 0x278);
@@ -425,6 +429,7 @@ namespace AvatarMP::Game {
         }
 
         bool Unlink(uintptr_t rider) {
+            Core::Crumb("dismount", rider);
             __try {
                 gDismount(*reinterpret_cast<const uintptr_t *>(rider + 0x278));
                 return true;
@@ -1027,6 +1032,7 @@ namespace AvatarMP::Game {
     }
 
     std::string ReleaseMountOf(uint64_t playerId, uintptr_t agent, bool native) {
+        Core::Crumb("mount release", playerId, agent);
         std::string report = "no puppet mount";
         for (auto it = gRidden.begin(); it != gRidden.end();) {
             if (it->playerId != playerId && it->rider != agent) {

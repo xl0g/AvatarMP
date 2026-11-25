@@ -17,6 +17,7 @@
 #include "core/checks.h"
 #include "core/test_switches.h"
 #include "core/profile.h"
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -545,6 +546,7 @@ namespace AvatarMP::Game {
                 return 0;
             }
             uintptr_t client = 0;
+            Core::Crumb("clone build client", index, real);
             const bool built = BuildClient(gCreateInfo, &client);
             DestroySaveCopy(gCreateInfo);
             // Its persistence runs as the game's own does: stopping it kept the loading screen up
@@ -561,6 +563,7 @@ namespace AvatarMP::Game {
                 const auto notif  = FindPattern("4C 8D 49 28 88 91 21 02 00 00 4C 8D");
                 gSetNotifications = notif == gBase + 0xC06100 ? reinterpret_cast<SetNotifications_t>(notif) : nullptr;
             }
+            Core::Crumb("clone create agent", index, client);
             const bool created      = CallClientFn(gFn.createAgent, client);
             uintptr_t agent         = 0;
             ReadPointer(client + kClientAgent, &agent);
@@ -585,6 +588,7 @@ namespace AvatarMP::Game {
                 Core::Trace("native: character %llu dressed before entering the world: %s", static_cast<unsigned long long>(index), ApplyLook(agent, *look, shared, true, !shared).c_str());
             }
             uintptr_t world = 0;
+            Core::Crumb("clone add to world", index, agent);
             if (!AddToWorld(rogueServer, real, client, agent, &world)) {
                 Core::Trace("native: adding agent %p to the world CRASHED (caught)", reinterpret_cast<void *>(agent));
                 *broken = true;
@@ -624,6 +628,7 @@ namespace AvatarMP::Game {
             if (!gRespawnAt || (!kGameRespawn && agent != gLocalForRespawn)) {
                 return false;
             }
+            Core::Crumb("respawn", agent);
             __try {
                 const int style = 0;
                 return gRespawnAt(agent, position, heading, &style);
@@ -1302,6 +1307,7 @@ namespace AvatarMP::Game {
     }
 
     std::string ForgetCharacter(uint64_t playerId, uint64_t index, uintptr_t agent, bool native) {
+        Core::Crumb("clone forget", index, agent);
         // Client side first: from here on no frame recognises its replica (PlayerOfReplica), so
         // nothing is placed, armed or animated on it until the game destroys it.
         {
@@ -1344,6 +1350,7 @@ namespace AvatarMP::Game {
     }
 
     std::string ChangeLook(uint64_t index, uint64_t playerId, uintptr_t agent, bool ownData, const Shared::Entities::PlayerLook &previous, const Shared::Entities::PlayerLook &asked, Shared::Entities::PlayerLook &given) {
+        Core::Crumb("look change", index, agent);
         const Shared::Entities::PlayerLook wanted = BackOverrides(asked);
         given = wanted;
         // A new gender first, with the face, alone: given in the same tick as every item, the game
