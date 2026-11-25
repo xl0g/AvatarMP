@@ -222,6 +222,25 @@ or campfire; build a `PropSpawnReq` 3 m in front of the player with a fake owner
 
 ---
 
+### 2d. Why our spawn faulted: the prop's world is the thread's current world [code]
+
+Static analysis of `afop_dump.exe`, 2026-11-25. Not yet checked live.
+
+- `SpawnDynamic` makes the prop with `0x1408B4B50` (vtable **`0x1458E29F8`**, base ctor
+  `0x141AC2940`); the world it passes is `propSys+0x50`, and `Register` fills `owner+0x28` from it
+  when 0. So neither our owner nor the prop system lacks a world.
+- The prop's `GetWorld` (`vf+0x108`, `0x140963100`) does not read the object: it returns
+  **`TLS[+0x18]`**, the thread's current world (`*(*(TEB+0x58) + __tls_index*8) + 0x18`, the
+  index from afop.exe's TLS directory). The game sets it around its own world code
+  (`guest_disconnect.md`: `TLS[+0x18] = world … = 0`).
+- The faulting `0x14097E8F0` is the prop's `vf+0xA0` (also slot `+0xA0` of vtable `0x145AA7F98`):
+  it calls `vf+0x108` and reads `world+0xD0`, then `+0x178` deeper. Our console command runs after
+  the server tick, where `TLS[+0x18]` is 0.
+- Fix (branch `props-current-world`): `SpawnProp`/`DespawnProp` set `TLS[+0x18] = world` around the
+  game calls and put the previous value back (`CurrentWorld` in `server_world.cpp`).
+- Entities the server ticks later get the slot from the game; anything else we call on an entity
+  outside the tick (agents too: their `vf+0x108` is a different function) may need the same.
+
 ## 3. Time of day and weather
 
 Fully covered in `world.md` §1 (all [code]); summary for the MP server:
