@@ -243,7 +243,8 @@ namespace AvatarMP::Features::Player {
                 continue;
             }
             if (now - slot.farSince >= kStrandedMs) {
-                Core::Trace("player: %llu's character %llu stranded %.0f m from its player for %llu ms (a teleport): replaced", U(playerId), U(slot.index), gap, U(now - slot.farSince));
+                Core::Trace("player: %llu's character %llu stranded %.0f m from its player for %llu ms (%s): replaced", U(playerId), U(slot.index), gap, U(now - slot.farSince),
+                    Game::TeleportDebug(slot.agent).c_str());
                 slot.farSince = 0;
                 CancelJobs(playerId);
                 Queue(JobKind::Despawn, playerId, slot.index, now);
