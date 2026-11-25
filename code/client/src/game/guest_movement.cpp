@@ -480,6 +480,12 @@ namespace AvatarMP::Game {
                     return -1;
                 }
                 const int state = *reinterpret_cast<const int *>(tp + 0xC8);
+                // Instant: before state 2 runs, the controller skips the client round trip (states 3
+                // and 5) and goes 2 -> 6 -> 0 by itself; the controller never clears the flag
+                // (0x140D7BA90, docs/re/teleport_controller.md 4).
+                if (state <= 2 && Core::TestSwitches::gInstantTeleport.load(std::memory_order_relaxed)) {
+                    *reinterpret_cast<uint8_t *>(tp + 0xD5) = 1;
+                }
                 if (state == 5) {
                     *reinterpret_cast<uint8_t *>(tp + 0xD4) = 1;
                 }
