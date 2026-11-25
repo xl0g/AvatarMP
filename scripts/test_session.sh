@@ -24,6 +24,7 @@
 # AVATARMP_NICK      the nickname replays are placed beside (default Player)
 # AVATARMP_REPO      the checkout tested, when this script runs from a copy (scripts/bisect_step.sh)
 # AVATARMP_RESULTS   the folder for this session's results (default builds/test-sessions/<stamp>)
+# AVATARMP_TRACE_FROM  wait for a game start after this byte of trace.log (default: its size now)
 set -euo pipefail
 repo=${AVATARMP_REPO:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
 prefix=${AVATARMP_PREFIX:-$HOME/Games/Heroic/Prefixes/default/Title}
@@ -94,7 +95,7 @@ curl -s --max-time 5 -o /dev/null "$api/" || { echo "the server does not answer 
 # 1. The game in the world: a client start then the item catalog (written once the world is up), in
 # what the trace gained since this script began; with --now, after the latest start in the file.
 # trace.log is only appended to; a game not started yet may not have made it.
-from=$(stat -c %s "$trace" 2>/dev/null || echo 0)
+from=${AVATARMP_TRACE_FROM:-$(stat -c %s "$trace" 2>/dev/null || echo 0)}
 (( wait_now )) && from=0 && say "checking the game is in the world" || say "waiting for the game to start and enter the world..."
 waited=0
 until [[ -f "$trace" ]] && tail -c +"$((from + 1))" "$trace" | python3 -I -c '
