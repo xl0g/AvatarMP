@@ -1387,13 +1387,13 @@ namespace AvatarMP::Game {
 
     void CheckWorn(uint64_t index, uint64_t playerId, uintptr_t agent, const Shared::Entities::PlayerLook &wanted) {
         // What it wears on our server and what our client's replica of it wears, slot by slot, in the
-        // trace (where a change got lost, without guessing).
-        uintptr_t replica = 0;
-        {
-            std::lock_guard lock(gLookMutex);
-            if (const auto found = gReplicaOfPlayer.find(playerId); found != gReplicaOfPlayer.end()) {
-                replica = found->second;
-            }
+        // trace (where a change got lost, without guessing). Only a replica drawn within the last
+        // second: one not drawn since may be gone (streamed out, replaced after a teleport), and
+        // StateBlockOf calls the game on it.
+        uint64_t replicaAge = 0;
+        uintptr_t replica   = ReplicaOfPlayer(playerId, &replicaAge);
+        if (replica && replicaAge >= 1000) {
+            replica = 0;
         }
         uint64_t server[32][2] {}, shown[32][2] {};
         const bool serverOk = ReadWorn(agent, server), shownOk = replica && ReadWorn(replica, shown);
@@ -1451,7 +1451,7 @@ namespace AvatarMP::Game {
         }
         Core::Trace("native: character %llu wears on our server: %s", static_cast<unsigned long long>(index), DescribeWorn(agent).c_str());
         Core::Trace("native: character %llu wears on its replica: %s", static_cast<unsigned long long>(index), replica ? DescribeWorn(replica).c_str() : "no replica");
-        Core::Trace("native: we wear on our server: %s", DescribeWorn(gLocalForRespawn).c_str());
+        Core::Trace("native: we wear on our server: %s", DescribeWorn(gLocalInWorld.load() ? gLocalForRespawn : 0).c_str());
         Core::Checks::Record("look.outfit", replica && serverOverrides == replicaOverrides, 1.0f, "player %llu: outfit server [%s], replica [%s]", static_cast<unsigned long long>(playerId), serverOverrides.c_str(),
             replicaOverrides.c_str());
     }

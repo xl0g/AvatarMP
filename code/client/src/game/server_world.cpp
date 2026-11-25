@@ -2145,8 +2145,10 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    // The record is checked first (RecordAlive: still a spawn record, with an agent): the callers
+    // keep it across ticks, and the game may have freed it since (despawned, a new world).
     bool ReadNpcPose(uintptr_t record, NpcPose &pose) {
-        const uintptr_t agent = AgentOf(record);
+        const uintptr_t agent = RecordAlive(record) ? AgentOf(record) : 0;
         return agent && ReadPosition(agent, pose.position) && ReadFloat(agent + 0xA0, &pose.heading);
     }
 
@@ -2155,7 +2157,7 @@ namespace AvatarMP::Game {
     }
 
     uintptr_t NpcAgent(uintptr_t record) {
-        return AgentOf(record);
+        return RecordAlive(record) ? AgentOf(record) : 0;
     }
 
     void ForgetNpcDriver(uint64_t key) {
@@ -2168,7 +2170,7 @@ namespace AvatarMP::Game {
     }
 
     void DriveNpcTo(uint64_t key, uintptr_t record, const NpcPose &pose) {
-        const uintptr_t agent = AgentOf(record);
+        const uintptr_t agent = RecordAlive(record) ? AgentOf(record) : 0;
         float at[3] {};
         if (!agent || !HasLocomotion() || !ReadPosition(agent, at)) {
             return;
