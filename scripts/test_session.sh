@@ -1,17 +1,31 @@
 #!/usr/bin/env bash
-# Usage: scripts/test_session.sh [--now] [phase...]
+# Usage: scripts/test_session.sh [--now] [--timeout SECS] [--baseline DIR|FILE | --no-baseline]
+#                                [--save-baseline] [phase...]
 # One game launch tests every remote-player feature, with no one at the keyboard: waits until the
 # game is in the world (trace.log), drives the server's test endpoint through the phases below,
-# then prints the observer-side checks (AvatarMP/checks.log, core/checks.h) per phase.
+# then prints the observer-side checks (AvatarMP/checks.log, core/checks.h) per phase, and what
+# regressed against a known-good session (docs/design/regression_testing.md).
 #
-# --now          do not wait for a new game start (the game is already in the world)
-# phase...       run only these phases (default: all, in order)
+# --now             do not wait for a new game start (the game is already in the world)
+# --timeout SECS    give up (exit 3) when the game is not in the world after SECS (default: wait)
+# --baseline X      compare with this summary.json, or the one in folder X
+#                   (default: tests/baseline/summary.json when there is one)
+# --no-baseline     do not compare
+# --save-baseline   copy this session's summary.json to tests/baseline/ (the new known-good)
+# phase...          run only these phases (default: all, in order)
+#
+# Writes builds/test-sessions/<stamp>/: summary.txt (the table, the commit tested, the regressions)
+# and summary.json (commit, phase -> check -> pass, fail, worst; exceptions per phase).
+# Exit: 0 no regression (or no baseline), 1 regressions, 2 not set up (server, game folder,
+# baseline), 3 the game never reached the world (--timeout).
 #
 # AVATARMP_GAME_DIR  the folder holding afop.exe (as scripts/deploy_game.sh)
 # AVATARMP_API       the server's HTTP API (default http://127.0.0.1:27015)
 # AVATARMP_NICK      the nickname replays are placed beside (default Player)
+# AVATARMP_REPO      the checkout tested, when this script runs from a copy (scripts/bisect_step.sh)
+# AVATARMP_RESULTS   the folder for this session's results (default builds/test-sessions/<stamp>)
 set -euo pipefail
-repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+repo=${AVATARMP_REPO:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
 prefix=${AVATARMP_PREFIX:-$HOME/Games/Heroic/Prefixes/default/Title}
 game=${AVATARMP_GAME_DIR:-$prefix/drive_c/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/AFOP}
 api=${AVATARMP_API:-http://127.0.0.1:27015}
@@ -19,17 +33,40 @@ nick=${AVATARMP_NICK:-Player}
 trace="$game/AvatarMP/trace.log"
 checks="$game/AvatarMP/checks.log"
 recordings="$repo/builds/linux/bin/recordings"
-results="$repo/builds/test-sessions/$(date +%Y%m%d-%H%M%S)"
+results=${AVATARMP_RESULTS:-$repo/builds/test-sessions/$(date +%Y%m%d-%H%M%S)}
 
 wait_now=0
+timeout=0
+baseline=
+use_baseline=1
+save_baseline=0
 phases=()
-for arg in "$@"; do
-    case "$arg" in
+while (( $# )); do
+    case "$1" in
         --now) wait_now=1 ;;
-        -h|--help) sed -n 2,13p "$0"; exit 0 ;;
-        *) phases+=("$arg") ;;
+        --timeout) timeout=${2:?--timeout needs seconds}; shift ;;
+        --baseline) baseline=${2:?--baseline needs a folder or a summary.json}; shift ;;
+        --no-baseline) use_baseline=0 ;;
+        --save-baseline) save_baseline=1 ;;
+        -h|--help) sed -n 2,27p "$0"; exit 0 ;;
+        -*) echo "unknown option $1 (--help)" >&2; exit 2 ;;
+        *) phases+=("$1") ;;
     esac
+    shift
 done
+[[ "$timeout" =~ ^[0-9]+$ ]] || { echo "--timeout takes whole seconds" >&2; exit 2; }
+if (( use_baseline )); then
+    [[ -z $baseline && -f "$repo/tests/baseline/summary.json" ]] && baseline=$repo/tests/baseline/summary.json
+    [[ -n $baseline && -d $baseline ]] && baseline=$baseline/summary.json
+    [[ -z $baseline || -f $baseline ]] || { echo "no baseline at $baseline" >&2; exit 2; }
+else
+    baseline=
+fi
+# The commit tested: what was built and deployed, when it was built from this checkout.
+commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo unknown)
+if [[ $commit != unknown ]] && ! git -C "$repo" diff --quiet HEAD -- 2>/dev/null; then
+    commit+=-dirty
+fi
 
 # Looks for the bot (item GUIDs as item_catalog.txt prints them).
 look_a=(9E5631E95FAE5FFD00000EC024907071 1F5D8B0A6388E4AF000141A4B03CEACB 9E5631E95FB2374800000ECD6DAF0B39 9E5631E9619BBD85000042A87CCC2336
@@ -46,33 +83,43 @@ look_c=(9E5631E9619BBAD1000041E01017166F 9E5631E9619BBA3D000041C8A4231218 1F5D8B
 say() { printf '%s %s\n' "$(date +%T)" "$*"; }
 send() {
     local reply
-    reply=$(curl -s --max-time 5 -X POST --data "$1" "$api/avatarmp/test") || { say "server unreachable at $api"; exit 1; }
+    reply=$(curl -s --max-time 5 -X POST --data "$1" "$api/avatarmp/test") || { say "server unreachable at $api"; exit 2; }
     [[ "$reply" == ok* ]] || say "server answered '$reply' to '$1'"
 }
 hold() { sleep "$1"; }
 
-[[ -f "$trace" ]] || { echo "no trace.log in $game/AvatarMP" >&2; exit 1; }
-curl -s --max-time 5 -o /dev/null "$api/" || { echo "the server does not answer at $api (scripts/run_server.sh)" >&2; exit 1; }
+[[ -d "$game/AvatarMP" ]] || { echo "no AvatarMP folder in $game (scripts/deploy_game.sh)" >&2; exit 2; }
+curl -s --max-time 5 -o /dev/null "$api/" || { echo "the server does not answer at $api (scripts/run_server.sh)" >&2; exit 2; }
 
 # 1. The game in the world: a client start then the item catalog (written once the world is up), in
 # what the trace gained since this script began; with --now, after the latest start in the file.
-from=$(stat -c %s "$trace")
+# trace.log is only appended to; a game not started yet may not have made it.
+from=$(stat -c %s "$trace" 2>/dev/null || echo 0)
 (( wait_now )) && from=0 && say "checking the game is in the world" || say "waiting for the game to start and enter the world..."
-until tail -c +"$((from + 1))" "$trace" | python3 -I -c '
+waited=0
+until [[ -f "$trace" ]] && tail -c +"$((from + 1))" "$trace" | python3 -I -c '
 import sys
 lines = sys.stdin.buffer.read().decode("utf-8", "replace").splitlines()
 start = max((i for i, l in enumerate(lines) if "Framework client started" in l), default=-1)
 sys.exit(0 if start >= 0 and any("look: catalog of" in l for l in lines[start:]) else 1)'
 do
-    (( wait_now )) && { echo "the game is not in the world" >&2; exit 1; }
+    (( wait_now )) && { echo "the game is not in the world" >&2; exit 3; }
+    (( timeout && waited >= timeout )) && { say "the game did not reach the world in $timeout s"; exit 3; }
     sleep 3
+    waited=$((waited + 3))
 done
 say "game in the world; settling 10 s"
 sleep 10
 
 mkdir -p "$results" "$recordings"
-cp -f "$repo/tests/recordings/ride_direhorse.rec" "$recordings/scenario_ride.rec"
-cp -f "$repo/tests/recordings/ride_ikran.rec" "$recordings/scenario_ikran.rec"
+# An older checkout (git bisect) may lack a recording: its phase then shows no checks.
+for rec in ride_direhorse:scenario_ride ride_ikran:scenario_ikran; do
+    if [[ -f "$repo/tests/recordings/${rec%%:*}.rec" ]]; then
+        cp -f "$repo/tests/recordings/${rec%%:*}.rec" "$recordings/${rec#*:}.rec"
+    else
+        say "no tests/recordings/${rec%%:*}.rec in $repo"
+    fi
+done
 marks="$results/phases.tsv"
 calltrace_cmd="$game/AvatarMP/calltrace.cmd"
 : > "$marks"
@@ -136,47 +183,117 @@ sleep 6 # the last 5 s window of checks
 # The call trace of this session (its part of calltrace.log).
 [[ -f "$game/AvatarMP/calltrace.log" ]] && tail -c +"$((calltrace_from + 1))" "$game/AvatarMP/calltrace.log" > "$results/calltrace.log"
 
-# 2. The table: each phase's checks (lines of checks.log written during it), summed.
+# 2. The table: each phase's checks (lines of checks.log written during it), summed, then what
+# regressed against the baseline (tests/baseline/summary.json, a session of a known-good commit).
 tail -c +"$((checks_from + 1))" "$checks" > "$results/checks.log" 2>/dev/null || true
-python3 -I - "$results/checks.log" "$marks" <<'PY' | tee "$results/summary.txt"
-import re, sys
+status=0
+python3 -I - "$results/checks.log" "$marks" "$commit" "$results/summary.json" "$results/regressions.txt" "$baseline" <<'PY' | tee "$results/summary.txt" || status=$?
+import json, re, sys, time
 from collections import OrderedDict
-lines = open(sys.argv[1], encoding='utf-8', errors='replace').read().splitlines()
-phases = [l.split('\t') for l in open(sys.argv[2]).read().splitlines() if l]
-pat = re.compile(r'^\[(\d\d:\d\d:\d\d)\.\d+\] (\S+) (?:PASS (\d+)(?: FAIL (\d+) \(worst: (.*)\))?|(\d+))$')
-def secs(t):
-    h, m, s = map(int, t.split(':')); return h * 3600 + m * 60 + s
-rows = []
-for name, begin, end in phases:
-    b, e = secs(begin), secs(end) + 5
-    agg = OrderedDict()
-    for l in lines:
-        m = pat.match(l)
-        if not m or not (b <= secs(m.group(1)) <= e):
+
+# A failure count "grew a lot": at least FAIL_FACTOR times the baseline's and FAIL_SLACK more.
+FAIL_FACTOR, FAIL_SLACK = 2, 10
+# Exceptions are counted, not judged (the game raises a few by itself): new ones are more than
+# EXC_SLACK above the baseline's in a phase.
+EXC_SLACK = 2
+
+def main():
+    checks_log, marks, commit, json_out, regressions_out, baseline_path = sys.argv[1:7]
+    lines = open(checks_log, encoding='utf-8', errors='replace').read().splitlines()
+    phases = [l.split('\t') for l in open(marks).read().splitlines() if l]
+    pat = re.compile(r'^\[(\d\d:\d\d:\d\d)\.\d+\] (\S+) (?:PASS (\d+)(?: FAIL (\d+) \(worst: (.*)\))?|(\d+))$')
+    def secs(t):
+        h, m, s = map(int, t.split(':')); return h * 3600 + m * 60 + s
+    summary = OrderedDict(commit=commit, date=time.strftime('%Y-%m-%d %H:%M:%S'),
+                          phases=OrderedDict(), exceptions=OrderedDict())
+    for name, begin, end in phases:
+        b, e = secs(begin), secs(end) + 5
+        agg, exc = OrderedDict(), 0
+        for l in lines:
+            m = pat.match(l)
+            if not m or not (b <= secs(m.group(1)) <= e):
+                continue
+            check = m.group(2)
+            if check == 'exceptions':
+                exc += int(m.group(6) or 0)
+                continue
+            a = agg.setdefault(check, {'pass': 0, 'fail': 0, 'worst': ''})
+            a['pass'] += int(m.group(3) or 0)
+            a['fail'] += int(m.group(4) or 0)
+            if m.group(5):
+                a['worst'] = m.group(5)
+        summary['phases'][name] = OrderedDict(sorted(agg.items()))
+        summary['exceptions'][name] = exc
+
+    print(f'commit {commit}')
+    verdict_ok = True
+    for name, agg in summary['phases'].items():
+        print(f'== {name}')
+        if not agg:
+            print('   (no checks ran)')
+        print(f'   {"exceptions":16} {summary["exceptions"][name]}')
+        for check, c in agg.items():
+            state = 'PASS' if c['fail'] == 0 else 'FAIL'
+            verdict_ok &= c['fail'] == 0
+            print(f'   {check:16} {state}  pass {c["pass"]:5} fail {c["fail"]:5}' + (f'  worst: {c["worst"]}' if c['fail'] else ''))
+    print('ALL PASS' if verdict_ok else 'SOME CHECKS FAILED')
+
+    regressions, out = [], []
+    if baseline_path:
+        base = json.load(open(baseline_path, encoding='utf-8'))
+        regressions = compare(base, summary)
+        out.append(f'== REGRESSIONS against {base.get("commit", "?")} ({baseline_path})')
+        skipped = [p for p in base.get('phases', {}) if p not in summary['phases']]
+        new = [p for p in summary['phases'] if p not in base.get('phases', {})]
+        if new:
+            out.append(f'   not in the baseline (not compared): {" ".join(new)}')
+        if skipped:
+            out.append(f'   not run this time: {" ".join(skipped)}')
+        out += [f'   {r}' for r in regressions] or ['   none']
+        summary['baseline'] = OrderedDict(commit=base.get('commit'), path=baseline_path)
+    else:
+        out.append('== REGRESSIONS: no baseline (scripts/test_session.sh --save-baseline on a good commit)')
+    summary['regressions'] = regressions
+    with open(json_out, 'w', encoding='utf-8') as f:
+        json.dump(summary, f, indent=1)
+        f.write('\n')
+    with open(regressions_out, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(out) + '\n')
+    return 1 if regressions else 0
+
+def compare(base, now):
+    """What got worse, for the phases both sessions ran."""
+    found = []
+    for phase, now_checks in now['phases'].items():
+        if phase not in base.get('phases', {}):
             continue
-        check = m.group(2)
-        a = agg.setdefault(check, [0, 0, ''])
-        if check == 'exceptions':
-            a[0] += int(m.group(6) or 0)
-            continue
-        a[0] += int(m.group(3) or 0)
-        a[1] += int(m.group(4) or 0)
-        if m.group(5):
-            a[2] = m.group(5)
-    rows.append((name, agg))
-verdict_ok = True
-for name, agg in rows:
-    print(f'== {name}')
-    if not agg:
-        print('   (no checks ran)')
-    for check, (p, f, worst) in sorted(agg.items()):
-        if check == 'exceptions':
-            print(f'   {"exceptions":16} {p}')
-            continue
-        state = 'PASS' if f == 0 else 'FAIL'
-        verdict_ok &= f == 0
-        print(f'   {check:16} {state}  pass {p:5} fail {f:5}' + (f'  worst: {worst}' if f else ''))
-print('ALL PASS' if verdict_ok else 'SOME CHECKS FAILED')
+        base_checks = base['phases'][phase]
+        for check, b in base_checks.items():
+            b_pass, b_fail = b.get('pass', 0), b.get('fail', 0)
+            n = now_checks.get(check)
+            if n is None:
+                if b_pass + b_fail:
+                    found.append(f'{phase} {check}: ran in the baseline (pass {b_pass} fail {b_fail}), did not run')
+                continue
+            n_fail = n['fail']
+            worst = f'  worst: {n["worst"]}' if n['worst'] else ''
+            if b_fail == 0 and b_pass and n_fail:
+                found.append(f'{phase} {check}: passed in the baseline (pass {b_pass}), fails now: pass {n["pass"]} fail {n_fail}{worst}')
+            elif b_fail and n_fail >= max(b_fail * FAIL_FACTOR, b_fail + FAIL_SLACK):
+                found.append(f'{phase} {check}: failures grew from {b_fail} to {n_fail} (pass {n["pass"]}){worst}')
+        b_exc = base.get('exceptions', {}).get(phase, 0)
+        n_exc = now['exceptions'].get(phase, 0)
+        if n_exc > b_exc + EXC_SLACK:
+            found.append(f'{phase} exceptions: {n_exc}, baseline {b_exc}')
+    return found
+
+try:
+    sys.exit(main())
+except SystemExit:
+    raise
+except Exception as e:
+    print(f'summary failed: {e!r}', file=sys.stderr)
+    sys.exit(2)
 PY
 say "results in $results"
 
@@ -185,4 +302,18 @@ say "results in $results"
 {
     echo "== calibration"
     tail -c +"$((from + 1))" "$trace" | grep -a -E "calib: |server blocks: " | sed -E 's/^\[[^]]*\] \[tid [0-9]+\] /   /' | cut -c1-260 | tail -n 12
-} | tee -a "$results/summary.txt"
+} | tee -a "$results/summary.txt" || true
+
+# 4. The regressions last, where a bisect log ends.
+if [[ -f "$results/regressions.txt" ]]; then
+    tee -a "$results/summary.txt" < "$results/regressions.txt"
+fi
+if (( save_baseline )) && [[ -f "$results/summary.json" ]]; then
+    mkdir -p "$repo/tests/baseline"
+    cp -f "$results/summary.json" "$repo/tests/baseline/summary.json"
+    say "baseline saved: tests/baseline/summary.json (commit $commit)"
+    if [[ $commit == *-dirty ]]; then
+        say "the tree is dirty: a baseline is best taken from a clean checkout of a good commit"
+    fi
+fi
+exit "$status"
