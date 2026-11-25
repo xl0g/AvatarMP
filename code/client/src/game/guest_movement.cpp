@@ -446,14 +446,10 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
-                // The container's clock, as the server stamps what it sends (replication.md 6.1:
-                // (*(C+0x50))(*(C+0x58), *(C+0x10)), 0x140FA5080 here; measured live: +500 per
-                // 500 ms, while C+0x320, used before, is the last receipt and stood still).
-                const uintptr_t container = *reinterpret_cast<const uintptr_t *>(agent + 0x7A8);
-                using Clock_t             = int64_t(__fastcall *)(uintptr_t, uintptr_t);
-                const auto clockFn        = container ? *reinterpret_cast<const Clock_t *>(container + 0x50) : nullptr;
-                *clock = clockFn ? clockFn(*reinterpret_cast<const uintptr_t *>(container + 0x58), *reinterpret_cast<const uintptr_t *>(container + 0x10))
-                                 : gServerClockMs.load(std::memory_order_relaxed);
+                // The agent's own container clock; without one, our own agent's (SetServerClock).
+                if (!ReadContainerClock(agent, clock)) {
+                    *clock = gServerClockMs.load(std::memory_order_relaxed);
+                }
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -646,6 +642,25 @@ namespace AvatarMP::Game {
 
     void SetServerClock(int64_t ms) {
         gServerClockMs.store(ms, std::memory_order_relaxed);
+    }
+
+    bool ReadContainerClock(uintptr_t agent, int64_t *ms) {
+        // The container's clock, as the server stamps what it sends (replication.md 6.1:
+        // (*(C+0x50))(*(C+0x58), *(C+0x10)), 0x140FA5080 here; measured live: +500 per 500 ms,
+        // while C+0x320, used before, is the last receipt and stood still).
+        using Clock_t = int64_t(__fastcall *)(uintptr_t, uintptr_t);
+        __try {
+            const uintptr_t container = agent ? *reinterpret_cast<const uintptr_t *>(agent + 0x7A8) : 0;
+            const auto clockFn        = container ? *reinterpret_cast<const Clock_t *>(container + 0x50) : nullptr;
+            if (!clockFn) {
+                return false;
+            }
+            *ms = clockFn(*reinterpret_cast<const uintptr_t *>(container + 0x58), *reinterpret_cast<const uintptr_t *>(container + 0x10));
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
     }
 
     uintptr_t StateBlockOf(uintptr_t agent, uintptr_t descRva) {

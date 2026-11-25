@@ -1584,10 +1584,10 @@ namespace AvatarMP::Game {
                 ReadPointer(real + kClientAgent, &agent);
                 ReadInt(real + kClientState, &state);
             }
-            // The server's time (ms), as its network layer stamps what our own client sends: the
-            // time our characters' blocks are handed over at (game/guest_movement.h SetServerClock).
-            if (uintptr_t container = 0, clock = 0; agent && ReadPointer(agent + 0x7A8, &container) && container && ReadPointer(container + 0x320, &clock)) {
-                SetServerClock(static_cast<int64_t>(clock));
+            // The server's time (ms), our own agent's container clock: the time our characters'
+            // blocks are handed over at when theirs has none (game/guest_movement.h SetServerClock).
+            if (int64_t clock = 0; agent && ReadContainerClock(agent, &clock)) {
+                SetServerClock(clock);
             }
             const ULONGLONG at = GetTickCount64();
             gLocalInWorld = agent && state == 11;
