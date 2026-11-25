@@ -399,6 +399,7 @@ namespace {
     ComPtr<ICoreWebView2> gWebView;
     constexpr UINT kRefresh = WM_APP + 1;
     constexpr UINT kRestart = WM_APP + 2;
+    constexpr UINT kShow    = WM_APP + 3; // wparam: SW_MINIMIZE or SW_RESTORE
 
     fs::path gGame;
     fs::path gIni;
@@ -438,6 +439,13 @@ namespace {
         }
     }
 
+    // Minimizes or restores the window from its own thread.
+    void ShowLauncher(int command) {
+        if (gWindow) {
+            PostMessageW(gWindow, kShow, static_cast<WPARAM>(command), 0);
+        }
+    }
+
     void Set(const std::string &phase, const std::string &status, double progress = -1.0) {
         {
             std::lock_guard lock(gState.mutex);
@@ -456,6 +464,7 @@ namespace {
     std::string StateJson() {
         const std::string nickname   = Setting("nickname");
         const std::string launchMode = Setting("launch") == "uplay" ? "uplay" : "direct";
+        const bool minimize          = Setting("minimize") != "off";
         std::lock_guard lock(gState.mutex);
         std::string json = "{";
         json += "\"phase\":" + JsonString(gState.phase);
@@ -467,6 +476,7 @@ namespace {
         json += ",\"available\":" + JsonString(gState.available);
         json += ",\"nickname\":" + JsonString(nickname);
         json += ",\"launchMode\":" + JsonString(launchMode);
+        json += std::string(",\"minimizeWhilePlaying\":") + (minimize ? "true" : "false");
         json += ",\"game\":" + JsonString(Narrow(gGame.wstring()));
         json += ",\"joining\":" + JsonString(gState.joining);
         json += std::string(",\"gameStarted\":") + (gState.gameStarted ? "true" : "false");
@@ -926,6 +936,9 @@ namespace {
                     gState.gameStarted = true;
                 }
                 Set("launching", "The game is starting...");
+                if (Setting("minimize") != "off") {
+                    ShowLauncher(SW_MINIMIZE);
+                }
                 // The mod joins on its own; give it time before calling it "in game".
                 std::thread([] {
                     Sleep(25000);
@@ -942,10 +955,7 @@ namespace {
             if (seen && !running) {
                 std::thread([] { SendReport(); }).detach();
                 Set("ready", "Welcome back.", 1.0);
-                if (gWindow) {
-                    ShowWindow(gWindow, SW_RESTORE);
-                    SetForegroundWindow(gWindow);
-                }
+                ShowLauncher(SW_RESTORE);
                 return;
             }
             if (!seen && second > 120) {
@@ -1219,6 +1229,11 @@ namespace {
             SetSetting("launch", JsonField(json, "value") == "uplay" ? "uplay" : "direct");
             Refresh();
         }
+        else if (type == "minimize") {
+            // minimize=on (the default): the window gets out of the way while the game runs.
+            SetSetting("minimize", JsonField(json, "value") == "off" ? "off" : "on");
+            Refresh();
+        }
         else if (type == "back") {
             Set("ready", "Ready to play.", 1.0);
         }
@@ -1320,6 +1335,17 @@ namespace {
         case kRefresh:
             if (gWebView) {
                 gWebView->PostWebMessageAsString(Wide(StateJson()).c_str());
+            }
+            return 0;
+        case kShow:
+            if (wparam == SW_RESTORE) {
+                if (IsIconic(window)) {
+                    ShowWindow(window, SW_RESTORE);
+                }
+                SetForegroundWindow(window);
+            }
+            else {
+                ShowWindow(window, static_cast<int>(wparam));
             }
             return 0;
         case kRestart: {
