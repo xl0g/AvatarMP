@@ -1622,6 +1622,54 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kInvalidEntityRva = 0x8DFB388; // u32: a new entity id is made
         constexpr uintptr_t kIdentityRowsRva  = 0x57C4230; // 3 rows of 16 B (+0x00, +0x10, +0x30)
 
+        // The game's per-thread "current world": its TLS block + 0x18 (TEB+0x58 array, slot
+        // *AddressOfIndex of afop.exe's TLS directory). Entities without a world of their own, props
+        // among them (vtable 0x1458E29F8, GetWorld vf+0x108 = 0x140963100), read it, and the game
+        // sets it around its own world code (guest_disconnect.md: TLS[+0x18] = world ... = 0). Our
+        // console commands run after the server tick, where it is 0: the prop's vf+0xA0
+        // (0x14097E8F0) then read world+0x178 from null (docs/re/world_control.md 2d). Null when
+        // the image has no TLS directory.
+        uintptr_t *GameTlsWorldSlot() {
+            static const uint32_t *index = [] {
+                const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(gBase);
+                const auto *nt  = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(gBase + dos->e_lfanew);
+                const auto &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
+                if (!dir.VirtualAddress) {
+                    return static_cast<const uint32_t *>(nullptr);
+                }
+                const auto *tls = reinterpret_cast<const IMAGE_TLS_DIRECTORY64 *>(gBase + dir.VirtualAddress);
+                return reinterpret_cast<const uint32_t *>(tls->AddressOfIndex);
+            }();
+            if (!index) {
+                return nullptr;
+            }
+            const auto *blocks = reinterpret_cast<const uintptr_t *>(__readgsqword(0x58));
+            const uintptr_t block = blocks ? blocks[*index] : 0;
+            return block ? reinterpret_cast<uintptr_t *>(block + 0x18) : nullptr;
+        }
+
+        // Sets the thread's current world for the game calls in between (the previous one back
+        // after): construct, call, Restore.
+        struct CurrentWorld {
+            uintptr_t *slot   = nullptr;
+            uintptr_t before  = 0;
+            explicit CurrentWorld(uintptr_t world) : slot(GameTlsWorldSlot()) {
+                if (slot) {
+                    before = *slot;
+                    *slot  = world;
+                }
+            }
+            void Restore() {
+                if (slot) {
+                    *slot = before;
+                    slot  = nullptr;
+                }
+            }
+            ~CurrentWorld() {
+                Restore();
+            }
+        };
+
         // The owner a prop must belong to (it keys the owner's prop list by +0x18, reads the world at
         // +0x28), zeroed: on the process heap, kept across module reloads (game/keep_store.h).
         uintptr_t PropOwner(uintptr_t world) {
@@ -1773,12 +1821,14 @@ namespace AvatarMP::Game {
         std::memcpy(request + 0x70, &info, 8);
         std::memcpy(request + 0x78, &owner, 8);
         request[0x80]         = 1;
+        CurrentWorld current(world);
         const uintptr_t layer = CallLayerHandle(world);
         std::memcpy(request + 0x88, &layer, 8);
         const uintptr_t prop  = CallPropSpawn(system, request);
         if (layer) {
             CallRelease(layer);
         }
+        current.Restore();
         uintptr_t handle      = 0;
         if (!prop || !ReadPointer(prop + 0x28, &handle) || !handle) {
             return std::string(prop ? "spawned, no handle" : "the game refused it (or crashed, caught)") + (layer ? "" : "; no layer handle");
@@ -1800,6 +1850,7 @@ namespace AvatarMP::Game {
         std::memcpy(request, uid, 16);
         const uintptr_t owner = PropOwner(world);
         std::memcpy(request + 0x10, &owner, 8);
+        CurrentWorld current(world);
         return CallPropDespawn(system, request);
     }
 
