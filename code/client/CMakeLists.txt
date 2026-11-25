@@ -47,6 +47,7 @@ set(AVATARMP_CLIENT_FILES
     ../shared/register_entities.cpp
     src/core/dump.cpp
     src/core/trace.cpp
+    src/core/crash.cpp
     src/core/checks.cpp
     src/core/call_trace.cpp
     src/core/watchdog.cpp

@@ -10,6 +10,9 @@ namespace AvatarMP::Core::TestSwitches {
     inline std::atomic_bool gExtraBlocks {true};   // the owner's extra state blocks (14, 82) into remote characters' blocks
     inline std::atomic_bool gRideResample {true};
     inline std::atomic_bool gWorldSpawning {true}; // the game's own AI and ambient spawning (docs/design/world_sync.md)  // riding/flying blocks resampled every server tick (else the latest, once)
+    // Absent: OFF. A fault in a guarded call into the game writes the crash report and is not
+    // swallowed (core/crash.h, docs/design/crash_diagnostics.md).
+    inline std::atomic_bool gStrict {false};
 
     // Main thread, every frame.
     void Poll();

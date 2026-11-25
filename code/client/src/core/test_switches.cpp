@@ -2,6 +2,7 @@
 
 #include "test_switches.h"
 
+#include "crash.h"
 #include "project_path.h"
 #include "trace.h"
 
@@ -36,7 +37,7 @@ namespace AvatarMP::Core::TestSwitches {
             return;
         }
         gLast = text.str();
-        bool mountCopy = true, riderCopy = true, extraBlocks = true, rideResample = true, worldSpawning = true;
+        bool mountCopy = true, riderCopy = true, extraBlocks = true, rideResample = true, worldSpawning = true, strict = false;
         std::istringstream lines(gLast);
         std::string name;
         int value = 1;
@@ -56,11 +57,16 @@ namespace AvatarMP::Core::TestSwitches {
             else if (name == "world_spawning") {
                 worldSpawning = value != 0;
             }
+            else if (name == "strict") {
+                strict = value != 0;
+            }
         }
         Set(gMountAnimCopy, "mount_anim_copy", mountCopy);
         Set(gRiderAnimCopy, "rider_anim_copy", riderCopy);
         Set(gExtraBlocks, "extra_blocks", extraBlocks);
         Set(gRideResample, "ride_resample", rideResample);
         Set(gWorldSpawning, "world_spawning", worldSpawning);
+        Set(gStrict, "strict", strict);
+        SetStrictMode(strict); // the filter is the core's (each load of the game module reads the file anew)
     }
 } // namespace AvatarMP::Core::TestSwitches

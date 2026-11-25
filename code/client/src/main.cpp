@@ -2,6 +2,7 @@
 
 #include "core/application.h"
 #include "core/baseline_save.h"
+#include "core/crash.h"
 #include "core/game_module.h"
 #include "core/trace.h"
 #include "game/session_start.h"
@@ -18,6 +19,8 @@ extern "C" void __declspec(dllexport) InitClient(const wchar_t *projectPath) {
     AvatarMP::Core::gProjectPath = Framework::Utils::StringUtils::WideToNormal(projectPath);
     AvatarMP::Core::InstallExceptionTrace();
     Trace("InitClient: %s", AvatarMP::Core::gProjectPath.c_str());
+    // Minidumps and breadcrumbs (docs/design/crash_diagnostics.md).
+    AvatarMP::Core::Crash::Install();
     // Before the game reads its save, however it was started (core/baseline_save.h).
     AvatarMP::Core::InstallBaselineSave();
 

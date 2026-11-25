@@ -7,6 +7,7 @@
 #include "call_trace.h"
 #include "game_module.h"
 #include "checks.h"
+#include "crash.h"
 #include "watchdog.h"
 #include "trace.h"
 
@@ -814,6 +815,7 @@ namespace AvatarMP::Core {
         SyncPlayers();
         _worldService.Sync();
         Checks::Flush();
+        Crash::Poll();
         Watchdog::Start();
         Watchdog::Beat();
         CallTrace::Poll();

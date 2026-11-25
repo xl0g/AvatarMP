@@ -5,6 +5,7 @@
 #include "application.h"
 #include "call_trace.h"
 #include "checks.h"
+#include "crash.h"
 #include "profile.h"
 #include "trace.h"
 
@@ -102,6 +103,9 @@ namespace AvatarMP::Core::GameModule {
             gServices.enableHook           = &EnableHook;
             gServices.disableHook          = &DisableHook;
             gServices.removeHook           = &RemoveHook;
+            gServices.crumb                = &Crumb;
+            gServices.exceptFilter         = &ExceptFilter;
+            gServices.setStrictMode        = &SetStrictMode;
             return &gServices;
         }
 

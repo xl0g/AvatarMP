@@ -3,6 +3,7 @@
 #include "core_services.h"
 
 #include "core/checks.h"
+#include "core/crash.h"
 #include "core/live_console.h"
 #include "core/profile.h"
 #include "core/project_path.h"
@@ -52,6 +53,24 @@ namespace AvatarMP::Core {
             return;
         }
         std::snprintf(out, size, "%p", address);
+    }
+
+    void Crumb(const char *tag, uintptr_t a, uintptr_t b) {
+        if (const auto *s = Services()) {
+            s->crumb(tag, a, b);
+        }
+    }
+
+    // Before Attach: handled, as every guarded call was before strict mode.
+    int ExceptFilter(void *exceptionPointers, const char *file, int line) {
+        const auto *s = Services();
+        return s ? s->exceptFilter(exceptionPointers, file, line) : EXCEPTION_EXECUTE_HANDLER;
+    }
+
+    void SetStrictMode(bool on) {
+        if (const auto *s = Services()) {
+            s->setStrictMode(on);
+        }
     }
 
     void ProfileAdd(ProfileSlot slot, int64_t ticks) {
