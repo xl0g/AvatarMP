@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -374,7 +375,7 @@ namespace AvatarMP::Game {
                 gSetHealth(hc, value, force ? 1 : 0);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -384,7 +385,7 @@ namespace AvatarMP::Game {
                 gKill(agent);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -403,7 +404,7 @@ namespace AvatarMP::Game {
                 gSetHealth(hc, value, 1);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -414,7 +415,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<uint8_t *>(agent + 0x4D9) = 1;
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }

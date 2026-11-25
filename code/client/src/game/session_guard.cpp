@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -51,7 +52,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<volatile int *>(object + 0x08) = 1;
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -79,7 +80,7 @@ namespace AvatarMP::Game {
             __try {
                 *reinterpret_cast<int *>(pc) = 4;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
             }
         }
 

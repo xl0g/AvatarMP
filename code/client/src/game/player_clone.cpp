@@ -188,7 +188,7 @@ namespace AvatarMP::Game {
                 gFn.saveCopy(ci + 0x1D0, reinterpret_cast<const void *>(real + 0x3C0));
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -204,7 +204,7 @@ namespace AvatarMP::Game {
                 *client = reinterpret_cast<uintptr_t>(memory);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -214,7 +214,7 @@ namespace AvatarMP::Game {
                 gFn.saveDtor(ci + 0x1D0);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -286,7 +286,7 @@ namespace AvatarMP::Game {
                 Core::Trace("native: new character %p made (%s), nothing copied from our save", reinterpret_cast<void *>(created), isMale ? "male" : "female");
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 Core::Trace("native: new character CRASHED (caught)");
                 return false;
             }
@@ -331,7 +331,7 @@ namespace AvatarMP::Game {
                     reinterpret_cast<void *>(copy), reinterpret_cast<void *>(realChar), records, entries, realLeft);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 Core::Trace("native: character copy CRASHED (caught)");
                 return false;
             }
@@ -374,7 +374,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<int *>(client + 0x654)                    = *reinterpret_cast<const int *>(real + 0x654);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -391,7 +391,7 @@ namespace AvatarMP::Game {
                 gFn.registerConnection(net, connection);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -401,7 +401,7 @@ namespace AvatarMP::Game {
                 fn(client);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -417,7 +417,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<int *>(client + kClientState) = *reinterpret_cast<const int *>(real + kClientState);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -441,7 +441,7 @@ namespace AvatarMP::Game {
                 }
                 update(ctrl);
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 if (traces < 6) {
                     ++traces;
                     Core::Trace("native: hitbox update of %p CRASHED (caught)", reinterpret_cast<void *>(agent));
@@ -461,7 +461,7 @@ namespace AvatarMP::Game {
                 UpdateHitboxes(agent);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -481,7 +481,7 @@ namespace AvatarMP::Game {
                 gSetNotifications(inv, 0);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -499,7 +499,7 @@ namespace AvatarMP::Game {
                 *capacity = *reinterpret_cast<const int *>(pouch + 0x40);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -633,7 +633,7 @@ namespace AvatarMP::Game {
                 const int style = 0;
                 return gRespawnAt(agent, position, heading, &style);
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -863,7 +863,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -883,7 +883,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -1513,7 +1513,7 @@ namespace AvatarMP::Game {
                 LeaveCriticalSection(lock);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }

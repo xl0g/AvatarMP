@@ -116,7 +116,7 @@ namespace AvatarMP::Game {
                 reinterpret_cast<Delete_t>((*reinterpret_cast<void ***>(msg))[0])(msg, 1);
                 return result;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return -3;
             }
         }
@@ -153,7 +153,7 @@ namespace AvatarMP::Game {
                 gGrantVanity(s, type);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }

@@ -7,6 +7,7 @@
 #include "server_world.h"
 
 #include "core/profile.h"
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -168,7 +169,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<float *>(vars + kRateOfTurn)      = degrees;
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -198,7 +199,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<uint8_t *>(vars + kNpcIsCrouching) = crouched ? 1 : 0;
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -212,7 +213,7 @@ namespace AvatarMP::Game {
                 reinterpret_cast<RequestAnimState_t>(gBase + kRequestAnimStateRva)(manager, name);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -237,7 +238,7 @@ namespace AvatarMP::Game {
                 reinterpret_cast<Enable_t>(gBase + 0x3DC1430)(comp, false);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }

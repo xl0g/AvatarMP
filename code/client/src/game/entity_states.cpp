@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -76,7 +77,7 @@ namespace AvatarMP::Game {
                 gSetBit(esm, &mask, uid, &bit, on);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }

@@ -4,6 +4,7 @@
 
 #include "patterns.h"
 
+#include "core/crash.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
@@ -88,7 +89,7 @@ namespace AvatarMP::Game {
                 Write(cam, gOurs);
                 gWritten = true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 gCamera  = 0;
                 gWritten = false;
             }

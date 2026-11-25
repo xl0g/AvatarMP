@@ -154,7 +154,7 @@ namespace AvatarMP::Game::NativeMount {
             __try {
                 return Fn<IsMounted_t>(kIsMountedRva)(mc);
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -208,7 +208,7 @@ namespace AvatarMP::Game::NativeMount {
         __try {
             return Fn<ToRecord_t>(kAgentToRecordRva)(mount);
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return 0;
         }
     }
@@ -222,7 +222,7 @@ namespace AvatarMP::Game::NativeMount {
             Fn<Assign_t>(kAssignRva)(mc, record);
             return true;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return false;
         }
     }
@@ -246,7 +246,7 @@ namespace AvatarMP::Game::NativeMount {
             Fn<Release_t>(kReleaseRva)(mc, &which);
             return Release::Released;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return Release::Crashed;
         }
     }
@@ -270,7 +270,7 @@ namespace AvatarMP::Game::NativeMount {
             Fn<ByMc_t>(kMountUpRequestRva)(mc);
             return true;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return false;
         }
     }
@@ -284,7 +284,7 @@ namespace AvatarMP::Game::NativeMount {
             Fn<MountUp_t>(kMountUpRva)(agent, mount, &upType);
             return true;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return false;
         }
     }
@@ -299,7 +299,7 @@ namespace AvatarMP::Game::NativeMount {
             Fn<ByMc_t>(kDismountRequestRva)(mc);
             return true;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
+        __except (AVATARMP_EXCEPT) {
             return false;
         }
     }

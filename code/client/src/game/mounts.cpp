@@ -216,7 +216,7 @@ namespace AvatarMP::Game {
                 }
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -269,7 +269,7 @@ namespace AvatarMP::Game {
                 std::memcpy(reinterpret_cast<void *>(rs + 0x80), in, 0x50);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -305,7 +305,7 @@ namespace AvatarMP::Game {
                 gSetRotation(agent, euler);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -368,7 +368,7 @@ namespace AvatarMP::Game {
                 }
                 return mount;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return 0;
             }
         }
@@ -382,7 +382,7 @@ namespace AvatarMP::Game {
                 gMountUp(rider, mount, &up);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -410,7 +410,7 @@ namespace AvatarMP::Game {
                 gSetMountState(mountMc, riderGuid, &none, &up);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -423,7 +423,7 @@ namespace AvatarMP::Game {
                 gBansheeCall(*reinterpret_cast<const uintptr_t *>(rider + 0x278), position, reinterpret_cast<const float *>(target));
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -434,7 +434,7 @@ namespace AvatarMP::Game {
                 gDismount(*reinterpret_cast<const uintptr_t *>(rider + 0x278));
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -450,7 +450,7 @@ namespace AvatarMP::Game {
                 teleport(movement, position, heading);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -550,7 +550,7 @@ namespace AvatarMP::Game {
                 gCallRequest(mc, request);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -671,7 +671,7 @@ namespace AvatarMP::Game {
                 gSetMountType(mc, &value);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
@@ -687,7 +687,7 @@ namespace AvatarMP::Game {
                 std::memcpy(reinterpret_cast<void *>(rs + 0x90), reinterpret_cast<const void *>(mount + 0x40), 0x40);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
+            __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
