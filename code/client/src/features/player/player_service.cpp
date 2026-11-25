@@ -8,6 +8,7 @@
 #include "core/checks.h"
 #include "core/trace.h"
 #include "game/guest_movement.h"
+#include "game/mounts.h"
 #include "game/native_mount.h"
 #include "game/player_clone.h"
 #include "game/pvp.h"
@@ -216,23 +217,37 @@ namespace AvatarMP::Features::Player {
     }
 
     void PlayerService::PlanLooksAndDeaths(uint64_t now) {
-        // A player who jumped far in one go (a teleport, which goes through the game's respawn): its
-        // character is replaced. Moved there, the game's client stopped taking its movement block,
-        // and its replica stood idle while it slid along (two-player test, 2026-11-24).
-        for (const auto &pose : Game::GetRemotePlayers()) {
-            const auto found = _slots.find(pose.playerId);
-            if (found == _slots.end()) {
+        // A character stranded far from its player (a teleport, which goes through the game's
+        // respawn): replaced. Past 20 m DriveOnFoot hands it no movement block, and once its
+        // teleport controller pins it, placing it does not bring it back: its client replica stood
+        // idle while it slid along (two-player tests, 2026-11-24). Measured on the character itself
+        // against the native pose (PoseOfPlayer): GetRemotePlayers is empty with native characters.
+        constexpr uint64_t kStrandedMs = 1500;
+        constexpr float kStrandedM     = 20.0f;
+        for (auto &[playerId, slot] : _slots) {
+            Game::RemotePlayerPose pose;
+            float at[3] {};
+            if (!slot.agent || !slot.streamed || HasJob(JobKind::Despawn, playerId) || now - slot.madeAt < 3000 || Game::IsDeadHere(playerId) || Game::RemoteMounted(playerId)
+                || !Game::PoseOfPlayer(playerId, pose) || !Game::ReadEntityPosition(slot.agent, at)) {
+                slot.farSince = 0;
                 continue;
             }
-            Slot &slot     = found->second;
-            const float dx = pose.position[0] - slot.lastPose[0], dy = pose.position[1] - slot.lastPose[1], dz = pose.position[2] - slot.lastPose[2];
-            const bool jumped = slot.lastPoseAt && now - slot.lastPoseAt < 2000 && dx * dx + dy * dy + dz * dz > 30.0f * 30.0f;
-            std::copy(std::begin(pose.position), std::end(pose.position), std::begin(slot.lastPose));
-            slot.lastPoseAt = now;
-            if (jumped && slot.agent && slot.streamed && !HasJob(JobKind::Despawn, pose.playerId) && now - slot.madeAt > 3000) {
-                Core::Trace("player: %llu jumped %.0f m (a teleport): character %llu replaced", U(pose.playerId), std::sqrt(dx * dx + dy * dy + dz * dz), U(slot.index));
-                CancelJobs(pose.playerId);
-                Queue(JobKind::Despawn, pose.playerId, slot.index, now);
+            const float dx = pose.position[0] - at[0], dy = pose.position[1] - at[1], dz = pose.position[2] - at[2];
+            const float gap = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(gap > kStrandedM)) {
+                slot.farSince = 0;
+                continue;
+            }
+            if (!slot.farSince) {
+                slot.farSince = now;
+                continue;
+            }
+            if (now - slot.farSince >= kStrandedMs) {
+                Core::Trace("player: %llu's character %llu stranded %.0f m from its player for %llu ms (%s): replaced", U(playerId), U(slot.index), gap, U(now - slot.farSince),
+                    Game::TeleportDebug(slot.agent).c_str());
+                slot.farSince = 0;
+                CancelJobs(playerId);
+                Queue(JobKind::Despawn, playerId, slot.index, now);
             }
         }
         for (auto &[playerId, slot] : _slots) {
