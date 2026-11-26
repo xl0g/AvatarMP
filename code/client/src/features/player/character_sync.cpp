@@ -54,9 +54,9 @@ namespace AvatarMP::Features::Player {
             return Action::None;
         }
         const float gap  = Gap(seen);
-        const bool far   = !(gap <= kFarM); // NaN counts as far
+        const bool outOfReach = !(gap <= kFarM); // NaN counts as far
         const bool busy  = Game::TeleportBusy(seen.teleport);
-        track.farSince   = far ? (track.farSince ? track.farSince : now) : 0;
+        track.farSince   = outOfReach ? (track.farSince ? track.farSince : now) : 0;
         track.busySince  = busy ? (track.busySince ? track.busySince : now) : 0;
         const uint64_t farFor  = track.farSince ? now - track.farSince : 0;
         const uint64_t busyFor = track.busySince ? now - track.busySince : 0;
@@ -76,7 +76,7 @@ namespace AvatarMP::Features::Player {
         };
         const bool repairDue = track.repairAt && now - track.repairAt >= kRepairMs;
 
-        if (!far && !busy) {
+        if (!outOfReach && !busy) {
             Enter(track, State::Synced, now, seen, "within reach, controller idle");
             track.settled = track.teleported = false;
             track.repairAt = 0;
@@ -123,7 +123,7 @@ namespace AvatarMP::Features::Player {
 
         // One verdict per tick: in sync, or why not and since when.
         const bool ok = track.state == State::Synced || (track.state != State::Stuck && now - track.since < kFarMs);
-        Core::Checks::Record("sync.character", ok, far ? gap : static_cast<float>(busyFor) / 1000.0f, "player %llu %s for %llu ms, gap %.1f m, teleport state %d",
+        Core::Checks::Record("sync.character", ok, outOfReach ? gap : static_cast<float>(busyFor) / 1000.0f, "player %llu %s for %llu ms, gap %.1f m, teleport state %d",
             U(seen.playerId), StateName(track.state), U(now - track.since), gap, seen.teleport.state);
         return action;
     }
