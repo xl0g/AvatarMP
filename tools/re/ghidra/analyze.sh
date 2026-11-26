@@ -28,6 +28,9 @@ release=$(sed -n 's/^application.release.name=//p' "$ghidra/Ghidra/application.p
 settings="$HOME/.config/ghidra/ghidra_${version}_${release}"
 mkdir -p "$settings"
 printf '%s\n' "$jdk" > "$settings/java_home.save"
+# Scripts compiled by another JDK (27: class file version 70) do not load on 21: the
+# WindowsResourceReference analyzer aborted the whole run after 1h30 on them (2026-11-27).
+rm -rf "$settings/osgi/compiled-bundles"
 
 export JAVA_HOME=$jdk PATH=$jdk/bin:$PATH GHIDRA_HEADLESS_MAXMEM=6G
 exec systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 \
