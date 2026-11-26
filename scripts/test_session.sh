@@ -17,7 +17,9 @@
 # Writes builds/test-sessions/<stamp>/: summary.txt (the table, the commit tested, the regressions)
 # and summary.json (commit, phase -> check -> pass, fail, worst; exceptions per phase).
 # Exit: 0 no regression (or no baseline), 1 regressions, 2 not set up (server, game folder,
-# baseline), 3 the game never reached the world (--timeout).
+# baseline, an unknown phase), 3 the game never reached the world (--timeout), 4 this commit cannot
+# run the test (a phase the baseline has checks for ran none here, or the server refused a test
+# command: an older commit without the checks, the recordings or the endpoint).
 #
 # AVATARMP_GAME_DIR  the folder holding afop.exe (as scripts/deploy_game.sh)
 # AVATARMP_API       the server's HTTP API (default http://127.0.0.1:27015)
@@ -56,6 +58,12 @@ while (( $# )); do
     shift
 done
 [[ "$timeout" =~ ^[0-9]+$ ]] || { echo "--timeout takes whole seconds" >&2; exit 2; }
+# The phases, in order (each a phase_<name> function below). A name not in it is a mistake: run
+# silently as nothing, it would make every commit look good.
+all_phases=(spawn gender_female gender_male items outfit_remove respawn ride ride_nocopy ikran)
+for phase in "${phases[@]}"; do
+    [[ " ${all_phases[*]} " == *" $phase "* ]] || { echo "unknown phase '$phase' (phases: ${all_phases[*]})" >&2; exit 2; }
+done
 if (( use_baseline )); then
     [[ -z $baseline && -f "$repo/tests/baseline/summary.json" ]] && baseline=$repo/tests/baseline/summary.json
     [[ -n $baseline && -d $baseline ]] && baseline=$baseline/summary.json
@@ -85,7 +93,10 @@ say() { printf '%s %s\n' "$(date +%T)" "$*"; }
 send() {
     local reply
     reply=$(curl -s --max-time 5 -X POST --data "$1" "$api/avatarmp/test") || { say "server unreachable at $api"; exit 2; }
-    [[ "$reply" == ok* ]] || say "server answered '$reply' to '$1'"
+    if [[ "$reply" != ok* ]]; then
+        say "server answered '$reply' to '$1'"
+        printf '%s\t%s\n' "$1" "$reply" >> "$results/refused.txt"
+    fi
 }
 hold() { sleep "$1"; }
 
@@ -113,6 +124,7 @@ say "game in the world; settling 10 s"
 sleep 10
 
 mkdir -p "$results" "$recordings"
+rm -f "$results/refused.txt"
 # An older checkout (git bisect) may lack a recording: its phase then shows no checks.
 for rec in ride_direhorse:scenario_ride ride_ikran:scenario_ikran; do
     if [[ -f "$repo/tests/recordings/${rec%%:*}.rec" ]]; then
@@ -161,8 +173,18 @@ phase_ride() {
 
 # The same ride with our animation copies off (mount and rider): A/B of who should animate a native
 # rider (core/test_switches.h).
+# The user's own switches.txt is put aside for the session and put back after it, whatever ends it;
+# a calltrace started by a phase is stopped.
 switches="$game/AvatarMP/switches.txt"
-rm -f "$switches"
+switches_kept="$results/switches.txt.user"
+[[ -f "$switches" ]] && mv -f "$switches" "$switches_kept"
+cleanup() {
+    rm -f "$switches"
+    [[ -f "$switches_kept" ]] && mv -f "$switches_kept" "$switches"
+    [[ -f "$calltrace_cmd" ]] && printf 'stop\n' > "$calltrace_cmd"
+    return 0
+}
+trap cleanup EXIT
 phase_ride_nocopy() {
     printf 'mount_anim_copy 0\nrider_anim_copy 0\n' > "$switches"; hold 2
     send "bot off"; hold 2
@@ -174,7 +196,7 @@ phase_ride_nocopy() {
 # The ikran: take-off, flight, landing (native flying: banshee mount config, flying block).
 phase_ikran() { send "bot off"; hold 2; send "rec play scenario_ikran.rec $nick here"; hold 34; send "rec stop"; hold 4; }
 
-for phase in spawn gender_female gender_male items outfit_remove respawn ride ride_nocopy ikran; do
+for phase in "${all_phases[@]}"; do
     run_phase "$phase"
 done
 send "bot off"
@@ -207,12 +229,28 @@ def main():
         h, m, s = map(int, t.split(':')); return h * 3600 + m * 60 + s
     summary = OrderedDict(commit=commit, date=time.strftime('%Y-%m-%d %H:%M:%S'),
                           phases=OrderedDict(), exceptions=OrderedDict())
-    for name, begin, end in phases:
+    # Each phase takes the check lines up to 5 s after its end (a line covers the 5 s before it), but
+    # not past the next phase's start: a line is counted once. Times past midnight wrap.
+    starts = [secs(p[1]) for p in phases]
+    prev_e = -1
+    for i, (name, begin, end) in enumerate(phases):
         b, e = secs(begin), secs(end) + 5
+        if e < b:
+            e += 86400
+        if i + 1 < len(phases):
+            nb = starts[i + 1] + (86400 if starts[i + 1] < b else 0)
+            e = min(e, nb - 1)
+        b = max(b, prev_e + 1)
+        prev_e = e
         agg, exc = OrderedDict(), 0
         for l in lines:
             m = pat.match(l)
-            if not m or not (b <= secs(m.group(1)) <= e):
+            if not m:
+                continue
+            t = secs(m.group(1))
+            if t < b - 43200:
+                t += 86400
+            if not (b <= t <= e):
                 continue
             check = m.group(2)
             if check == 'exceptions':
@@ -239,10 +277,10 @@ def main():
             print(f'   {check:16} {state}  pass {c["pass"]:5} fail {c["fail"]:5}' + (f'  worst: {c["worst"]}' if c['fail'] else ''))
     print('ALL PASS' if verdict_ok else 'SOME CHECKS FAILED')
 
-    regressions, out = [], []
+    regressions, untestable, out = [], [], []
     if baseline_path:
         base = json.load(open(baseline_path, encoding='utf-8'))
-        regressions = compare(base, summary)
+        regressions, untestable = compare(base, summary)
         out.append(f'== REGRESSIONS against {base.get("commit", "?")} ({baseline_path})')
         skipped = [p for p in base.get('phases', {}) if p not in summary['phases']]
         new = [p for p in summary['phases'] if p not in base.get('phases', {})]
@@ -251,24 +289,31 @@ def main():
         if skipped:
             out.append(f'   not run this time: {" ".join(skipped)}')
         out += [f'   {r}' for r in regressions] or ['   none']
+        if untestable:
+            out.append('   cannot be compared (no checks ran in them here): ' + ' '.join(untestable))
         summary['baseline'] = OrderedDict(commit=base.get('commit'), path=baseline_path)
     else:
         out.append('== REGRESSIONS: no baseline (scripts/test_session.sh --save-baseline on a good commit)')
     summary['regressions'] = regressions
+    summary['untestable'] = untestable
     with open(json_out, 'w', encoding='utf-8') as f:
         json.dump(summary, f, indent=1)
         f.write('\n')
     with open(regressions_out, 'w', encoding='utf-8') as f:
         f.write('\n'.join(out) + '\n')
-    return 1 if regressions else 0
+    return 1 if regressions else (4 if untestable else 0)
 
 def compare(base, now):
-    """What got worse, for the phases both sessions ran."""
-    found = []
+    """What got worse, for the phases both sessions ran; and the phases this commit could not run
+    (the baseline has checks there, this session none: no checks.log, recording or endpoint yet)."""
+    found, untestable = [], []
     for phase, now_checks in now['phases'].items():
         if phase not in base.get('phases', {}):
             continue
         base_checks = base['phases'][phase]
+        if not now_checks and any(c.get('pass', 0) + c.get('fail', 0) for c in base_checks.values()):
+            untestable.append(phase)
+            continue
         for check, b in base_checks.items():
             b_pass, b_fail = b.get('pass', 0), b.get('fail', 0)
             n = now_checks.get(check)
@@ -286,7 +331,7 @@ def compare(base, now):
         n_exc = now['exceptions'].get(phase, 0)
         if n_exc > b_exc + EXC_SLACK:
             found.append(f'{phase} exceptions: {n_exc}, baseline {b_exc}')
-    return found
+    return found, untestable
 
 try:
     sys.exit(main())
@@ -296,6 +341,12 @@ except Exception as e:
     print(f'summary failed: {e!r}', file=sys.stderr)
     sys.exit(2)
 PY
+# A test command the server refused (an older server without it): the session did not test what
+# it says, unless it already found a regression.
+if [[ -f "$results/refused.txt" && $status == 0 ]]; then
+    say "the server refused test commands (refused.txt): this commit cannot run the test"
+    status=4
+fi
 say "results in $results"
 
 # 3. Calibration lines of this session: our own rider against our own mount (the reference for

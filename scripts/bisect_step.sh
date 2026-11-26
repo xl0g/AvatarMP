@@ -53,6 +53,10 @@ fi
 case ${1:-} in -h|--help) sed -n 2,30p "$0"; exit 0 ;; esac
 phases=("$@")
 
+# deploy_game.sh deploys builds/build-prod-64, which only Release builds into: another configuration
+# would test whatever Release build was there before, every step.
+[[ $config == Release ]] || { echo "AVATARMP_BUILD_CONFIG=$config: only Release is deployed (scripts/deploy_game.sh)" >&2; exit 128; }
+
 # The copy --prepare made wins over the checkout's, so every step runs the same test.
 test_session=$here/test_session.sh
 [[ -f $test_session ]] || test_session=$repo/scripts/test_session.sh
@@ -61,6 +65,10 @@ baseline=${AVATARMP_BASELINE:-}
 [[ -z $baseline && -f $repo/tests/baseline/summary.json ]] && baseline=$repo/tests/baseline/summary.json
 [[ -n $baseline && -f $baseline ]] || { echo "no baseline: scripts/test_session.sh --save-baseline on a good commit, then scripts/bisect_step.sh --prepare" >&2; exit 128; }
 grep -q -- --save-baseline "$test_session" 2>/dev/null || { echo "$test_session cannot compare with a baseline: scripts/bisect_step.sh --prepare from a recent checkout" >&2; exit 128; }
+# A misspelt phase would run nothing and make every commit good: stop the bisect instead.
+for phase in "${phases[@]}"; do
+    grep -q "^phase_$phase()" "$test_session" || { echo "unknown phase '$phase' in $test_session" >&2; exit 128; }
+done
 
 commit=$(git -C "$repo" rev-parse --short HEAD)
 logs=$repo/builds/bisect/$commit-$(date +%Y%m%d-%H%M%S)
@@ -172,5 +180,6 @@ case "$status:$regressions" in
     1:none|1:0) skip "the session ended badly (exit 1) without a summary" ;;
     1:*) say "BAD: $regressions regressions"; exit 1 ;;
     3:*) skip "the game never reached the world in $world_timeout s (game.log, trace.log)" ;;
+    4:*) skip "this commit cannot run the test (phases without checks, or test commands refused: $results)" ;;
     *) skip "the session ended with $status (results in $results)" ;;
 esac
