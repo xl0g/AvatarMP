@@ -32,6 +32,11 @@ printf '%s\n' "$jdk" > "$settings/java_home.save"
 # WindowsResourceReference analyzer aborted the whole run after 1h30 on them (2026-11-27).
 rm -rf "$settings/osgi/compiled-bundles"
 
+# Ghidra's working copy of the database goes to its temp directory: on disk, not /tmp. /tmp is a
+# tmpfs here, its files count against the memory cap and never leave it (no swap): 2.5 GB after
+# 35 min of analysis and growing (2026-11-27).
+mkdir -p "$project_dir/tmp"
+export JAVA_TOOL_OPTIONS="-Dapplication.tempdir=$project_dir/tmp"
 export JAVA_HOME=$jdk PATH=$jdk/bin:$PATH GHIDRA_HEADLESS_MAXMEM=6G
 exec systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 \
     "$ghidra/support/analyzeHeadless" "$project_dir" avatar -process afop_dump.exe -max-cpu 3 \
