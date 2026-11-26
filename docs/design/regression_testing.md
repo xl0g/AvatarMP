@@ -23,7 +23,7 @@ Against the baseline (`--baseline DIR|FILE`, by default `tests/baseline/summary.
 | A check stopped running | it ran in the baseline, it did not now (the feature is off, or the game crashed) |
 | New exceptions | more than 2 above the baseline's in a phase |
 
-The thresholds are at the top of the comparison in `test_session.sh`. The script exits 1 on regressions, 0 otherwise (also without a baseline), 2 when something is not set up (server, game folder, baseline) and 3 when the game did not reach the world within `--timeout`.
+The thresholds are at the top of the comparison in `test_session.sh`. The script exits 1 on regressions, 0 otherwise (also without a baseline), 2 when something is not set up (server, game folder, baseline, an unknown phase), 3 when the game did not reach the world within `--timeout`, and 4 when the commit cannot run the test: a phase the baseline has checks for ran none, or the server refused a test command (an older commit without checks.log, a recording or the test endpoint).
 
 ## Saving a baseline
 
@@ -45,8 +45,8 @@ git add tests/baseline/summary.json                 # commit it on the branch yo
 |---|---|
 | 0 | good: no regression |
 | 1 | bad: regressions |
-| 125 | skip: the client or server did not build, the deploy failed, the server did not answer, the game did not reach the world within `AVATARMP_WORLD_TIMEOUT` (300 s), the session broke |
-| 128 | stop the bisect: no baseline, Ubisoft Connect is not running, the game could not be started |
+| 125 | skip: the client or server did not build, the deploy failed, the server did not answer, the game did not reach the world within `AVATARMP_WORLD_TIMEOUT` (300 s), the commit cannot run the test (session exit 4), the session broke |
+| 128 | stop the bisect: no baseline, an unknown phase, a build configuration other than Release, Ubisoft Connect is not running, the game could not be started |
 
 Older commits have neither these scripts nor the baseline, so copy them out of the checkouts the bisect makes first. Then bisect from that copy:
 
