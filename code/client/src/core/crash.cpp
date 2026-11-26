@@ -65,10 +65,23 @@ namespace AvatarMP::Core {
         constexpr DWORD kDumpWaitMs          = 120000;
         constexpr DWORD kTraceWaitMs         = 5000;
 
+        // A report is final (the unhandled filter: the process goes down) or provisional (a fatal
+        // code seen first-chance, a fault in strict mode: some handler may still take it). One
+        // final report per process; a few provisional ones, so that one taken by a handler does not
+        // leave the real crash without a report.
+        constexpr int kMaxProvisional = 3;
         std::atomic_bool gStrict {false};
-        std::atomic_bool gReported {false};
+        std::atomic_bool gReportedFinal {false};
+        std::atomic<int> gProvisional {0};
+        std::atomic_bool gReportBusy {false}; // one report written at a time
+        // The filter that was there before ours (Install), and one set after ours that Poll found
+        // in front of us: called in that order, each once (UnhandledFilter).
         std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> gPrevious {nullptr};
+        std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> gLater {nullptr};
         thread_local bool tInUnhandled = false;
+        // AvatarMP/crashes (or %TEMP%\avatarmp_crashes), made at Install: nothing to build on the
+        // faulting thread, which after a stack overflow has almost no stack left.
+        char gCrashDir[MAX_PATH] {};
 
         using MiniDumpWriteDump_t = BOOL(WINAPI *)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION, PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
         MiniDumpWriteDump_t gWriteDump = nullptr;
@@ -77,10 +90,19 @@ namespace AvatarMP::Core {
         // made at Install, writes it. One made at the crash could wait forever for the loader lock
         // the faulting thread may hold; after a stack overflow the faulting thread has almost no
         // stack left; and dbghelp documents that the calling thread's own stack comes out wrong.
+        // The exception record and context are copied in: after a timed-out wait the faulting
+        // thread goes on, and a provisional fault's frame may be reused while the report thread still
+        // reads it.
         struct Report {
             EXCEPTION_POINTERS *info;
+            EXCEPTION_RECORD record;
+            CONTEXT context;
+            EXCEPTION_POINTERS pointers;
             DWORD thread;
             ULONGLONG tick;
+            SYSTEMTIME time;
+            bool final;
+            int number;
             char why[128];
             char txt[MAX_PATH];
             char dmp[MAX_PATH];
@@ -89,8 +111,8 @@ namespace AvatarMP::Core {
         };
         Report gReport {};
         HANDLE gReportAsk    = nullptr;
-        HANDLE gReportDumped = nullptr; // the .dmp and the .txt written
-        HANDLE gReportTraced = nullptr; // and the trace lines
+        HANDLE gReportDumped = nullptr; // the .dmp written
+        HANDLE gReportTraced = nullptr; // and the .txt and the trace lines
         bool gReportThread   = false;
 
         const char *BaseName(const char *path) {
@@ -232,19 +254,6 @@ namespace AvatarMP::Core {
             }
         }
 
-        // The dump first: it matters most, and only it can be written while another thread holds
-        // the loader lock (the module names of the stack need it). A fault while writing ends the
-        // report there.
-        void WriteFiles(Report &report, Fault &fault) {
-            __try {
-                WriteDump(report);
-                ReadFault(report, fault);
-                WriteText(report, fault);
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-            }
-        }
-
         void WriteTrace(const Report &report, const Fault &fault) {
             __try {
                 TraceReport(report, fault);
@@ -253,52 +262,111 @@ namespace AvatarMP::Core {
             }
         }
 
+        // <dir>\<stamp>-<pid>[-<n>].txt/.dmp: two clients in one folder never share a name.
+        void NameFiles(Report &report) {
+            const SYSTEMTIME &t = report.time;
+            char suffix[24] {};
+            if (!report.final) {
+                std::snprintf(suffix, sizeof(suffix), "-p%d", report.number);
+            }
+            const unsigned long pid = GetCurrentProcessId();
+            std::snprintf(report.txt, sizeof(report.txt), "%s\\%04u%02u%02u-%02u%02u%02u-%lu%s.txt", gCrashDir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, pid, suffix);
+            std::snprintf(report.dmp, sizeof(report.dmp), "%s\\%04u%02u%02u-%02u%02u%02u-%lu%s.dmp", gCrashDir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, pid, suffix);
+        }
+
+        void WriteDumpGuarded(Report &report) {
+            __try {
+                WriteDump(report);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
+        // The rest after the dump: ReadFault and WriteText name modules (the loader lock), which
+        // a faulting thread inside a DllMain holds; the dump does not wait for them.
+        void WriteTextGuarded(Report &report, Fault &fault) {
+            __try {
+                ReadFault(report, fault);
+                WriteText(report, fault);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
+        void WriteAll(Report &report, HANDLE dumped, HANDLE traced) {
+            NameFiles(report);
+            WriteDumpGuarded(report);
+            if (dumped) {
+                SetEvent(dumped);
+            }
+            Fault fault {};
+            WriteTextGuarded(report, fault);
+            WriteTrace(report, fault);
+            if (traced) {
+                SetEvent(traced);
+            }
+        }
+
         DWORD WINAPI ReportThread(void *) {
             for (;;) {
                 if (WaitForSingleObject(gReportAsk, INFINITE) != WAIT_OBJECT_0) {
                     return 0;
                 }
-                Fault fault {};
-                WriteFiles(gReport, fault);
-                SetEvent(gReportDumped);
-                WriteTrace(gReport, fault);
-                SetEvent(gReportTraced);
+                WriteAll(gReport, gReportDumped, gReportTraced);
+                gReportBusy.store(false);
             }
         }
 
-        // Once per process; the faulting thread waits for the report thread (inline without one).
-        void WriteReport(EXCEPTION_POINTERS *info, const char *why) {
-            if (gReported.exchange(true)) {
+        // One final report per process, up to kMaxProvisional provisional ones. The faulting thread
+        // only copies (no formatting: little stack after an overflow) and waits for the report
+        // thread (inline without one).
+        void WriteReport(EXCEPTION_POINTERS *info, const char *why, bool final) {
+            if (final ? gReportedFinal.load() : gProvisional.load() >= kMaxProvisional) {
                 return;
             }
-            SYSTEMTIME now;
-            GetLocalTime(&now);
-            gReport.info   = info;
+            // Another report being written (two threads faulting at once): this one is left out.
+            if (gReportBusy.exchange(true)) {
+                return;
+            }
+            if (final) {
+                gReportedFinal.store(true);
+            }
+            const int number = final ? 0 : gProvisional.fetch_add(1) + 1;
+            gReport.info     = nullptr;
+            if (info && info->ExceptionRecord) {
+                gReport.record = *info->ExceptionRecord;
+                gReport.record.ExceptionRecord = nullptr; // a chained record is not copied
+                gReport.pointers.ExceptionRecord = &gReport.record;
+                gReport.pointers.ContextRecord   = nullptr;
+                if (info->ContextRecord) {
+                    gReport.context                = *info->ContextRecord;
+                    gReport.pointers.ContextRecord = &gReport.context;
+                }
+                gReport.info = &gReport.pointers;
+            }
             gReport.thread = GetCurrentThreadId();
             gReport.tick   = GetTickCount64();
-            std::snprintf(gReport.why, sizeof(gReport.why), "%s", why);
-            char dir[MAX_PATH];
-            if (!gProjectPath.empty()) {
-                std::snprintf(dir, sizeof(dir), "%s\\crashes", gProjectPath.c_str());
+            gReport.final  = final;
+            gReport.number = number;
+            GetLocalTime(&gReport.time);
+            size_t i = 0;
+            for (; why && why[i] && i + 1 < sizeof(gReport.why); ++i) {
+                gReport.why[i] = why[i];
             }
-            else {
-                char temp[MAX_PATH] {};
-                GetTempPathA(MAX_PATH, temp);
-                std::snprintf(dir, sizeof(dir), "%savatarmp_crashes", temp);
-            }
-            CreateDirectoryA(dir, nullptr);
-            std::snprintf(gReport.txt, sizeof(gReport.txt), "%s\\%04u%02u%02u-%02u%02u%02u.txt", dir, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-            std::snprintf(gReport.dmp, sizeof(gReport.dmp), "%s\\%04u%02u%02u-%02u%02u%02u.dmp", dir, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+            gReport.why[i] = 0;
             if (gReportThread) {
+                // Signals left by the last report's thread after its waiter gave up.
+                ResetEvent(gReportDumped);
+                ResetEvent(gReportTraced);
                 SetEvent(gReportAsk);
                 if (WaitForSingleObject(gReportDumped, kDumpWaitMs) == WAIT_OBJECT_0) {
                     WaitForSingleObject(gReportTraced, kTraceWaitMs);
                 }
+                // On a timeout gReportBusy stays set: the report thread still owns gReport.
                 return;
             }
-            Fault fault {};
-            WriteFiles(gReport, fault);
-            WriteTrace(gReport, fault);
+            WriteAll(gReport, nullptr, nullptr);
+            gReportBusy.store(false);
         }
 
         // Fatal whether or not a handler takes it: the process is going down (or should, after a
@@ -318,21 +386,24 @@ namespace AvatarMP::Core {
 
         LONG CALLBACK FatalVectored(EXCEPTION_POINTERS *info) {
             if (info && info->ExceptionRecord && IsFatal(info->ExceptionRecord)) {
-                WriteReport(info, "fatal exception");
+                WriteReport(info, "fatal exception (first chance: a handler may still take it)", false);
             }
             return EXCEPTION_CONTINUE_SEARCH;
         }
 
+        // Ours, then the one set after ours (gLater), then the one before ours (gPrevious). A later
+        // filter that chains back to us (it saved ours when it was set) re-enters here: then the
+        // one before ours runs, so the chain ends where it would have without us.
         LONG WINAPI UnhandledFilter(EXCEPTION_POINTERS *info) {
-            // A filter set after ours that chains back to ours: once is enough.
+            const LPTOP_LEVEL_EXCEPTION_FILTER previous = gPrevious.load();
             if (tInUnhandled) {
-                return EXCEPTION_CONTINUE_SEARCH;
+                return previous ? previous(info) : EXCEPTION_CONTINUE_SEARCH;
             }
             tInUnhandled = true;
-            WriteReport(info, "unhandled exception");
-            const LPTOP_LEVEL_EXCEPTION_FILTER previous = gPrevious.load();
-            const LONG result                           = previous ? previous(info) : EXCEPTION_CONTINUE_SEARCH;
-            tInUnhandled                                = false;
+            WriteReport(info, "unhandled exception", true);
+            const LPTOP_LEVEL_EXCEPTION_FILTER later = gLater.load();
+            const LONG result                        = later ? later(info) : (previous ? previous(info) : EXCEPTION_CONTINUE_SEARCH);
+            tInUnhandled                             = false;
             return result;
         }
     } // namespace
@@ -365,7 +436,7 @@ namespace AvatarMP::Core {
         }
         char why[128];
         std::snprintf(why, sizeof(why), "strict mode: fault in a guarded call (%s:%d)", BaseName(file), line);
-        WriteReport(info, why);
+        WriteReport(info, why, false);
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
@@ -380,6 +451,15 @@ namespace AvatarMP::Core {
                 return;
             }
             installed = true;
+            if (!gProjectPath.empty()) {
+                std::snprintf(gCrashDir, sizeof(gCrashDir), "%s\\crashes", gProjectPath.c_str());
+            }
+            else {
+                char temp[MAX_PATH] {};
+                GetTempPathA(MAX_PATH, temp);
+                std::snprintf(gCrashDir, sizeof(gCrashDir), "%savatarmp_crashes", temp);
+            }
+            CreateDirectoryA(gCrashDir, nullptr);
             // By name: the game ships its own beside afop.exe, found first (Wine's builtin otherwise).
             // Loaded now, not at the crash: LoadLibrary takes the loader lock.
             char dbghelpPath[MAX_PATH] {"NOT loaded"};
@@ -399,7 +479,7 @@ namespace AvatarMP::Core {
             // Last in the chain: the exception trace (trace.cpp) writes its line first.
             AddVectoredExceptionHandler(0, &FatalVectored);
             gPrevious.store(SetUnhandledExceptionFilter(&UnhandledFilter));
-            Trace("crash: reports to %s\\crashes; dbghelp %s, MiniDumpWriteDump %s, report thread %s", gProjectPath.c_str(), dbghelpPath, gWriteDump ? "found" : "NOT found", gReportThread ? "up" : "NOT up");
+            Trace("crash: reports to %s; dbghelp %s, MiniDumpWriteDump %s, report thread %s", gCrashDir, dbghelpPath, gWriteDump ? "found" : "NOT found", gReportThread ? "up" : "NOT up");
         }
 
         void Poll() {
@@ -413,7 +493,8 @@ namespace AvatarMP::Core {
             if (previous == &UnhandledFilter) {
                 return;
             }
-            gPrevious.store(previous);
+            // Set after ours: it runs after ours; the one before ours (gPrevious) keeps its place.
+            gLater.store(previous);
             static int traced = 0;
             if (traced < 4) {
                 ++traced;

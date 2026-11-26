@@ -6,15 +6,15 @@ A crash rarely happens where we broke the game. A guarded call into the game (`_
 
 ## What is written
 
-On the first fatal exception of the process, once:
+On a fatal exception (one final report per process, the unhandled one; up to three provisional ones before it, see below):
 
 | File | What |
 |---|---|
-| `AvatarMP/crashes/<yyyymmdd-hhmmss>.dmp` | the minidump: every thread's stack and registers, the memory they point to, the module lists (`MiniDumpWithIndirectlyReferencedMemory \| MiniDumpWithThreadInfo \| MiniDumpWithUnloadedModules`; no full memory) |
-| `AvatarMP/crashes/<yyyymmdd-hhmmss>.txt` | the exception, the registers, the faulting thread's stack (`afop.exe+offset`), where afop.exe was loaded, and the breadcrumbs, oldest first |
+| `AvatarMP/crashes/<yyyymmdd-hhmmss>-<pid>[-p<n>].dmp` | the minidump: every thread's stack and registers, the memory they point to, the module lists (`MiniDumpWithIndirectlyReferencedMemory \| MiniDumpWithThreadInfo \| MiniDumpWithUnloadedModules`; no full memory) |
+| `AvatarMP/crashes/<yyyymmdd-hhmmss>-<pid>[-p<n>].txt` | the exception, the registers, the faulting thread's stack (`afop.exe+offset`), where afop.exe was loaded, and the breadcrumbs, oldest first |
 | `AvatarMP/trace.log` | the same, as `crash:` lines |
 
-Fatal means: unhandled (our `SetUnhandledExceptionFilter`; a filter set after ours, by the game or its crash reporter, is put behind ours within a second and still runs), or seen by the vectored handler as a heap corruption, a stack overflow, a fail fast (`/GS`, invalid CRT parameter) or a non-continuable error; or a guarded call's fault in strict mode.
+Fatal means: unhandled (our `SetUnhandledExceptionFilter`; a filter set after ours, by the game or its crash reporter, is put behind ours within a second and still runs), or seen by the vectored handler as a heap corruption, a stack overflow, a fail fast (`/GS`, invalid CRT parameter) or a non-continuable error; or a guarded call's fault in strict mode. The vectored handler and strict mode see an exception before any handler has had its say, so their reports are provisional (`-p<n>`, at most three): one a handler takes does not use up the final report of the real crash. On Windows 8 and later a fail fast (`__fastfail`: `/GS` 0xC0000409, the CRT's invalid parameter 0xC0000417) ends the process without user-mode exception dispatch: no report for those there (Wine may still dispatch them).
 
 The minidump comes from the game's own `dbghelp.dll` (beside `afop.exe`, loaded by name at start; under Wine its builtin otherwise). A thread made at start writes the report, while the faulting thread waits: the faulting thread may hold the loader lock or have no stack left. If the trace says `MiniDumpWriteDump NOT found` at start, there will be a .txt and no .dmp.
 
