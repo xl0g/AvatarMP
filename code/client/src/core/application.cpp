@@ -730,18 +730,7 @@ namespace AvatarMP::Core {
             weapons.emplace_back(pose.playerId, player->weapon);
             mounts.emplace_back(pose.playerId, player->mount);
             healths.emplace_back(pose.playerId, player->health);
-            // Over the body our game shows (its replica), not the network's pose: the tag stays on
-            // the character even when the character lags behind.
-            glm::vec3 tagAt = shown.position;
-            {
-                uint64_t age          = 0;
-                const uintptr_t body  = Game::ReplicaOfPlayer(pose.playerId, &age);
-                float at[3] {};
-                if (body && age < 1000 && Game::ReadEntityPosition(body, at)) {
-                    tagAt = glm::vec3(at[0], at[1], at[2]);
-                }
-            }
-            _nametags.push_back({player->nickname, tagAt, player->health >= 0.0f && player->maxHealth > 0.0f ? 100.0f * player->health / player->maxHealth : -1.0f});
+            _nametags.push_back({player->nickname, shown.position, player->health >= 0.0f && player->maxHealth > 0.0f ? 100.0f * player->health / player->maxHealth : -1.0f});
             std::string sync = "no character";
             Game::PuppetStats stats;
             if (Game::GetPuppetStats(player->GetNetworkID(), stats)) {
