@@ -12,6 +12,8 @@ public class LeanAnalysisOptions extends GhidraScript {
         "Decompiler Parameter ID",
         "Aggressive Instruction Finder",
         "Create Address Tables",
+        // Runs the decompiler on every function with an indirect jump, in parallel: the memory.
+        "Decompiler Switch Analysis",
     };
 
     @Override

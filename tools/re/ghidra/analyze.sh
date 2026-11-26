@@ -3,7 +3,9 @@
 # Auto-analysis of afop_dump.exe in the Ghidra project _external/ghidra/avatar, headless: saved when
 # it ends (a crash of the GUI's analysis loses everything not saved, 2026-11-26), on Java 21 (JDK 27
 # crashed the JVM in the middle of it), without the analyzers that take hours
-# (LeanAnalysisOptions.java), under a 10 GB memory cap (8 GB heap).
+# (LeanAnalysisOptions.java), under a 10 GB memory cap: a 6 GB heap and 3 analysis threads. With
+# all 24 cores the decompiler processes it starts took the rest and the run was OOM-killed at 10 GB
+# after 50 min (2026-11-26).
 # Log: _external/ghidra/analyze.log. Follow it with: tail -f _external/ghidra/analyze.log
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
@@ -27,7 +29,7 @@ settings="$HOME/.config/ghidra/ghidra_${version}_${release}"
 mkdir -p "$settings"
 printf '%s\n' "$jdk" > "$settings/java_home.save"
 
-export JAVA_HOME=$jdk PATH=$jdk/bin:$PATH GHIDRA_HEADLESS_MAXMEM=8G
+export JAVA_HOME=$jdk PATH=$jdk/bin:$PATH GHIDRA_HEADLESS_MAXMEM=6G
 exec systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 \
-    "$ghidra/support/analyzeHeadless" "$project_dir" avatar -process afop_dump.exe \
+    "$ghidra/support/analyzeHeadless" "$project_dir" avatar -process afop_dump.exe -max-cpu 3 \
     -scriptPath "$repo/tools/re/ghidra" -preScript LeanAnalysisOptions.java -log "$log"
