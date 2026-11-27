@@ -352,3 +352,20 @@ with the same animations).
 - Next: the dresser's re-dress (gear_assembly.md §3/§7: the worn items' gear graph strings
   `item+0x180/+0x190`, then re-dress) with `cus_09_npc` as a graph, the Na'vi body and head hidden;
   then the scale (where the Solek/young bodies get theirs).
+
+### 10.1 Second look (2026-11-27, read only) [live]
+
+- NPC config `+0x108` is the NPC's body-and-outfit gear graph for Na'vi too: `navi_rainforest_hunter_male1`
+  → `blue/graph objects/gear/rnf_hunter_1_m_npc.mgraphobject`, `human_resistance_male` →
+  `.../gear/cus_09_npc.mgraphobject`. Same mechanism for both races.
+- **NPC config `+0x1A0`: `metrics_navi` / `metrics_human`** (a named metrics set): the candidate for the
+  body proportions and size, i.e. the "shrink" a human needs on the Na'vi skeleton. Not read yet.
+- The player agent has no NPC config (`*(serverAgent+0x690)` = 0): its body comes from the character
+  table entry and the display only.
+- Live tries that went wrong (reverted by restarting the game): the client rebuild `0x14381B510` and the
+  Solek/Adult switch left our own character moving in idle; `0x1515445F0(display, "p_body_01_m")`
+  returned 1 and removed nothing visible; `cus_09_npc` dressed on the bracelet slot (override +
+  `Dress`) drew nothing visible. Do not repeat them blind: find what draws the visible body first.
+- Reflected struct with `myGear` (+0), `myCustomizationItems` (+0x10), `myMainGraphObject` (+0x20),
+  `myBodyGraphObject` (+0x30), `myAnimationState`, `myFlyingAnimationState`, `myMTXKnifeItemType`,
+  `myIsMale` (+0x70): registration `0x143B76BB0` (character creation menus, probably the preview).
