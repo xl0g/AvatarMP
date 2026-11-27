@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <chrono>
+#include <thread>
 #include <vector>
 
 namespace AvatarMP::Core {
@@ -26,15 +28,12 @@ namespace AvatarMP::Core {
         }
     } // namespace
 
-    void InstallBaselineSave() {
+    namespace {
+        // The folders the game's saves can be in (<root>/<account>/<4740|5093>/*.save). Slow (it
+        // searches the user's folders): found once.
+        std::vector<fs::path> FindSaveRoots() {
         std::error_code error;
         const fs::path project  = fs::path(gProjectPath);
-        const fs::path baseline = project / "baseline.save";
-        const std::string wanted = ReadAll(baseline);
-        if (wanted.empty()) {
-            Trace("baseline save: no %s", baseline.string().c_str());
-            return;
-        }
         // savegames beside games/ (Ubisoft Game Launcher/games/AFOP/AvatarMP -> Ubisoft Game Launcher),
         // or Ubisoft Connect's own folder when the game is installed elsewhere (as the launcher does).
         std::vector<fs::path> roots;
@@ -106,6 +105,16 @@ namespace AvatarMP::Core {
                 error.clear();
             }
         }
+        return roots;
+        }
+
+        // Every slot under the roots made the baseline; a slot that differs is kept in save-backups
+        // first. Quiet: nothing traced unless a slot was installed. Returns the slots installed, or
+        // -1 if `check` only (none changed) found some that differ.
+        int InstallInto(const std::vector<fs::path> &roots, const std::string &wanted, bool quiet, bool check) {
+        std::error_code error;
+        const fs::path project  = fs::path(gProjectPath);
+        const fs::path baseline = project / "baseline.save";
         char stamp[32];
         const std::time_t now = std::time(nullptr);
         std::tm local {};
@@ -124,6 +133,11 @@ namespace AvatarMP::Core {
                         ++already;
                         continue;
                     }
+                    if (check) {
+                        Trace("baseline save: %s is NOT the baseline when the world starts (left as it is: replaced now, after the game read it, the load never ended)", file.path().string().c_str());
+                        ++installed;
+                        continue;
+                    }
                     const fs::path backups = project / "save-backups";
                     fs::create_directories(backups, error);
                     const fs::path kept = backups / (file.path().stem().string() + "." + stamp + ".save");
@@ -138,11 +152,50 @@ namespace AvatarMP::Core {
                 }
             }
         }
-        Trace("baseline save: %d slot(s) installed, %d already the baseline (in %s)", installed, already, roots.front().string().c_str());
-        if (!installed && !already) {
+        if (check) {
+            return installed ? -1 : 0;
+        }
+        if (!quiet || installed) {
+            Trace("baseline save: %d slot(s) installed, %d already the baseline (in %s)", installed, already, roots.empty() ? "?" : roots.front().string().c_str());
+        }
+        if (!quiet && !installed && !already) {
             for (const auto &root : roots) {
                 Trace("baseline save: looked in %s", root.string().c_str());
             }
         }
+        return installed;
+        }
+
+        std::vector<fs::path> gRoots;
+        std::string gWanted;
+    } // namespace
+
+    void InstallBaselineSave() {
+        const fs::path baseline = fs::path(gProjectPath) / "baseline.save";
+        gWanted                 = ReadAll(baseline);
+        if (gWanted.empty()) {
+            Trace("baseline save: no %s", baseline.string().c_str());
+            return;
+        }
+        gRoots = FindSaveRoots();
+        InstallInto(gRoots, gWanted, false, false);
+        // Ubisoft Connect's save sync writes the cloud copy over a slot some seconds into the game's
+        // start (6 s on 2026-11-23): put back at once, for a minute, before the game reads its
+        // profiles. Replaced after that read, the load stopped in persistence state 11 forever.
+        std::thread([roots = gRoots, wanted = gWanted]() {
+            for (int i = 0; i < 120; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                if (const int installed = InstallInto(roots, wanted, true, false); installed > 0) {
+                    Trace("baseline save: a slot was written over %.1f s into the start (the save sync): put back", (i + 1) * 0.5);
+                }
+            }
+        }).detach();
+    }
+
+    bool BaselineSaveInPlace() {
+        if (gWanted.empty()) {
+            return true;
+        }
+        return InstallInto(gRoots, gWanted, true, true) == 0;
     }
 } // namespace AvatarMP::Core

@@ -157,13 +157,16 @@ namespace AvatarMP::Game {
                     Core::Trace("start: profile %d, last used %llu%s", order[i], static_cast<unsigned long long>(times[i]), i == 0 ? " (Continue)" : "");
                 }
             }
-            // The baseline save again, now: the game's Ubisoft save sync wrote the cloud copy over it
-            // 6 s after the client's start, before our save guard was up (13:56:40, 2026-11-23); the
-            // profile is read from the file when selected.
-            static bool baselineAgain = false;
-            if (!baselineAgain) {
-                baselineAgain = true;
-                Core::InstallBaselineSave();
+            // The baseline save checked, not written: the game has read its profiles by now, and a slot
+            // replaced here made the load stop in persistence state 11 forever (21:55 and 22:14,
+            // 2026-11-27). The save sync is undone earlier, while the client starts
+            // (core/baseline_save.h).
+            static bool baselineChecked = false;
+            if (!baselineChecked) {
+                baselineChecked = true;
+                if (!Core::BaselineSaveInPlace()) {
+                    Core::Trace("start: a save slot is not the baseline: the game plays it as it is");
+                }
             }
             const int index = order[candidate % count];
             if (Select(f, index)) {
