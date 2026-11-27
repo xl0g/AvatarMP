@@ -320,6 +320,19 @@ namespace AvatarMP::Game {
         // the source holds its weapon. With its own, the NPC's rifle hung from the hip to the knee
         // (docs/re/play_as_human.md 11.4).
         std::vector<int> gEvalWeaponBones;
+        // Target bones with one more parent than in the source (the human's thumb hangs from a thumb
+        // base, the Na'vi's from the hand): {bone, the extra parent}. The copied rotation is taken
+        // back through that parent's own, so the bone points as the source's from the same grand-
+        // parent; copied as is, the human's thumbs were 100-130 degrees off (play_as_human.md 11.5).
+        struct ExtraParent {
+            int bone;
+            int parent;
+        };
+        std::vector<ExtraParent> gEvalExtraParents;
+        // The legs' bones in each skeleton (lower leg, foot): the root and pelvis translations are
+        // scaled by the legs' length ratio, read from the live poses (0.623 for the human against the
+        // Na'vi). The skeleton rest offsets gave 1.0 and the human's feet hung 55 cm above the ground.
+        int gEvalSourceLeg[2] = {-1, -1}, gEvalTargetLeg[2] = {-1, -1};
         float gEvalWeaponScale = 0.72f;
         // 0: the source's local rotation as it is; 1: its motion from its rest pose onto the target's.
         // Switched live (console: wi <traced address> 0|1).
@@ -428,6 +441,18 @@ namespace AvatarMP::Game {
                     tq[2] = result.y;
                     tq[3] = result.z;
                 }
+                for (const ExtraParent &extra : gEvalExtraParents) {
+                    if (extra.bone >= static_cast<int>(count) || extra.parent >= static_cast<int>(count)) {
+                        continue;
+                    }
+                    float *bq       = rotations + extra.bone * 4; // w, x, y, z
+                    const float *pq = rotations + extra.parent * 4;
+                    const Quat result = Mul(Conj(Quat {pq[1], pq[2], pq[3], pq[0]}), Quat {bq[1], bq[2], bq[3], bq[0]});
+                    bq[0] = result.w;
+                    bq[1] = result.x;
+                    bq[2] = result.y;
+                    bq[3] = result.z;
+                }
                 // Translations: the root and the pelvis carry the source's motion (climbing, jumping,
                 // crouching move the body off the agent's place), at the human's size; every other shared
                 // bone keeps its rest offset (the human's own bone lengths, not its own animation's,
@@ -435,6 +460,22 @@ namespace AvatarMP::Game {
                 float *translations = nullptr;
                 uint32_t translationCount = 0;
                 if (TranslationsOf(instance, &translations, &translationCount)) {
+                    float heightRatio = gEvalHeightRatio;
+                    const auto legLength = [](const float *t, size_t count, const int *bones) {
+                        float length = 0.0f;
+                        for (int i = 0; i < 2; ++i) {
+                            if (bones[i] < 0 || static_cast<size_t>(bones[i]) >= count) {
+                                return 0.0f;
+                            }
+                            length += Length3(t + bones[i] * 4 + 1);
+                        }
+                        return length;
+                    };
+                    const float sourceLeg = legLength(gSourceTranslations.data(), gSourceTranslations.size() / 4, gEvalSourceLeg);
+                    const float targetLeg = legLength(translations, translationCount, gEvalTargetLeg);
+                    if (sourceLeg > 0.1f && targetLeg > 0.1f) {
+                        heightRatio = targetLeg / sourceLeg;
+                    }
                     for (const Pair &pair : gEvalPairs) {
                         if (pair.target >= static_cast<int>(translationCount)) {
                             continue;
@@ -451,9 +492,9 @@ namespace AvatarMP::Game {
                         }
                         if ((pair.target == gEvalTargetPelvis || pair.source == gEvalSourceRoot) && pair.source * 4 + 3 < static_cast<int>(gSourceTranslations.size())) {
                             const float *st = gSourceTranslations.data() + pair.source * 4;
-                            t[1] = st[1] * gEvalHeightRatio;
-                            t[2] = st[2] * gEvalHeightRatio;
-                            t[3] = st[3] * gEvalHeightRatio;
+                            t[1] = st[1] * heightRatio;
+                            t[2] = st[2] * heightRatio;
+                            t[3] = st[3] * heightRatio;
                         }
                         // (The other bones keep their own: the skeleton resource's "rest" rows written
                         // there scrambled the body, 2026-11-27: not local translations as they are.)
@@ -652,7 +693,15 @@ namespace AvatarMP::Game {
             BuildPairs(target, source);
         }
         std::vector<int> excluded, weaponBones;
+        std::vector<ExtraParent> extraParents;
         if (target) {
+            static const char *const kExtraParents[][2] = {{"L_fingerThumb_01", "L_fingerThumbBase_01"}, {"R_fingerThumb_01", "R_fingerThumbBase_01"}};
+            for (const auto &names : kExtraParents) {
+                const int bone = BoneIndex(target, names[0]), parent = BoneIndex(target, names[1]);
+                if (bone >= 0 && parent >= 0 && BoneIndex(source, names[1]) < 0) {
+                    extraParents.push_back({bone, parent});
+                }
+            }
             static const char *const kWeaponBones[] = {"C_weaponMain", "C_weaponAttachmentChest", "L_handWeapon", "R_handWeapon", "L_weaponAttachmentHand", "R_weaponAttachmentHand"};
             for (const char *name : kWeaponBones) {
                 if (const int bone = BoneIndex(target, name); bone >= 0) {
@@ -691,6 +740,11 @@ namespace AvatarMP::Game {
             gEvalHeightRatio            = gHeightRatio;
             gEvalTargetPelvis           = gTargetPelvis;
             gEvalWeaponBones            = weaponBones;
+            gEvalExtraParents           = extraParents;
+            gEvalSourceLeg[0]           = source ? BoneIndex(source, "L_lowerLeg") : -1;
+            gEvalSourceLeg[1]           = source ? BoneIndex(source, "L_foot") : -1;
+            gEvalTargetLeg[0]           = target ? BoneIndex(target, "L_lowerLeg") : -1;
+            gEvalTargetLeg[1]           = target ? BoneIndex(target, "L_foot") : -1;
             gEvalWeaponScale            = gScale;
             gEvalSourceRoot             = gPairs.empty() ? -1 : gPairs.front().source; // the root marker
             gSourceTranslations.clear();
