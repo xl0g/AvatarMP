@@ -462,6 +462,10 @@ namespace AvatarMP::Core {
             _worldEditorVisible = !_worldEditorVisible;
             return;
         }
+        if (down && vk == VK_F6 && _webViewId < 0) {
+            _webWanted = true; // started on the next frame, shown once its view exists
+            return;
+        }
         if (down && vk == VK_F6 && _webViewId >= 0) {
             _webUiVisible = !_webUiVisible;
             if (auto *view = GetWebManager()->GetView(_webViewId)) {
@@ -890,7 +894,31 @@ namespace AvatarMP::Core {
                 }
             }
             if (_webStarted && !_webFailed) {
-                GetWebManager()->SubmitImGuiDraws();
+                // A new overlay size (the game's window resized): the views made again at it, and
+                // not drawn for a few frames, their old textures being gone with the old size.
+                const ImVec2 size = ImGui::GetIO().DisplaySize;
+                if (size.x >= 1.0f && size.y >= 1.0f && (size.x != _webSize[0] || size.y != _webSize[1])) {
+                    if (_webSize[0] > 0.0f) {
+                        GetWebManager()->Resize(static_cast<int>(size.x), static_cast<int>(size.y));
+                        Trace("web ui: overlay %.0fx%.0f -> %.0fx%.0f, views resized", _webSize[0], _webSize[1], size.x, size.y);
+                    }
+                    _webSize[0]      = size.x;
+                    _webSize[1]      = size.y;
+                    _webSettleFrames = 3;
+                }
+                if (_webSettleFrames > 0) {
+                    --_webSettleFrames;
+                }
+                else {
+                    GetWebManager()->SubmitImGuiDraws();
+                }
+                if (_webUiVisible && GetTickCount64() - _webTraceAt >= 5000) {
+                    _webTraceAt = GetTickCount64();
+                    if (auto *view = GetWebManager()->GetView(_webViewId)) {
+                        Trace("web ui: shown %d, on screen %d, focus %d, texture %p, suppressed %d", view->ShouldDisplay(), view->IsOnScreen(), view->HasFocus(), view->GetNativeTexture(),
+                            GetWebManager()->IsCompositingSuppressed());
+                    }
+                }
             }
             if (_lookEditorVisible) {
                 DrawLookEditor();
@@ -1341,7 +1369,9 @@ namespace AvatarMP::Core {
     // Main thread, every frame: CEF started once the D3D12 overlay is up, the panel's view made, and
     // while shown its state sent twice a second.
     void Application::UpdateWebUi() {
-        if (!_webStarted && !_webFailed && GetWebManager() && GetRenderer() && GetRenderer()->GetD3D12Backend()) {
+        // Not before it is asked for (F6): the D3D12 web view is new here, and froze the game once
+        // on a window resize (2026-11-27).
+        if (_webWanted && !_webStarted && !_webFailed && GetWebManager() && GetRenderer() && GetRenderer()->GetD3D12Backend()) {
             _webStarted       = true;
             const ImVec2 size = ImGui::GetIO().DisplaySize;
             const Framework::GUI::ViewportConfiguration viewport {static_cast<int>(size.x), static_cast<int>(size.y)};
