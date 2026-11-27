@@ -68,6 +68,8 @@ namespace AvatarMP::Game {
             return q;
         }
         std::vector<Quat> gSourceRest, gTargetRest; // each skeleton's rest local rotations, by bone
+        std::vector<float> gTargetRestTranslations;  // the target's rest local translations, 3 a bone
+        float gHeightRatio = 0.72f;                  // target pelvis rest offset / source's
 
         std::mutex gMutex;
         uintptr_t gTarget = 0, gSource = 0;
@@ -158,15 +160,25 @@ namespace AvatarMP::Game {
             return true;
         }
 
-        void ReadRest(uintptr_t agent, uint32_t count, std::vector<Quat> &out) {
+        void ReadRest(uintptr_t agent, uint32_t count, std::vector<Quat> &out, std::vector<float> *translations = nullptr) {
             std::vector<float> matrices;
             out.clear();
+            if (translations) {
+                translations->clear();
+            }
             if (!count || !ReadRestMatrices(agent, matrices, count)) {
                 return;
             }
             for (uint32_t i = 0; i < count; ++i) {
                 out.push_back(FromRows(matrices.data() + i * 16));
+                if (translations) {
+                    translations->insert(translations->end(), matrices.data() + i * 16 + 12, matrices.data() + i * 16 + 15);
+                }
             }
+        }
+
+        float Length3(const float *v) {
+            return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
         }
 
         void BuildPairs(uintptr_t target, uintptr_t source) {
@@ -191,11 +203,21 @@ namespace AvatarMP::Game {
             std::sort(gPairs.begin(), gPairs.end(), [](const Pair &a, const Pair &b) {
                 return a.source < b.source;
             });
-            ReadRest(source, static_cast<uint32_t>(sourceMap.size()), gSourceRest);
-            ReadRest(target, static_cast<uint32_t>(targetMap.size()), gTargetRest);
+            std::vector<float> sourceRestTranslations;
+            ReadRest(source, static_cast<uint32_t>(sourceMap.size()), gSourceRest, &sourceRestTranslations);
+            ReadRest(target, static_cast<uint32_t>(targetMap.size()), gTargetRest, &gTargetRestTranslations);
             Core::Trace("retarget: rest poses read: source %zu, target %zu", gSourceRest.size(), gTargetRest.size());
             gSourcePelvis = BoneIndex(source, "C_pelvis");
             gTargetPelvis = BoneIndex(target, "C_pelvis");
+            // The human's size against the Na'vi's: their pelvis' rest offsets from the root.
+            if (gSourcePelvis >= 0 && gTargetPelvis >= 0 && static_cast<size_t>(gSourcePelvis * 3 + 2) < sourceRestTranslations.size()
+                && static_cast<size_t>(gTargetPelvis * 3 + 2) < gTargetRestTranslations.size()) {
+                const float source = Length3(sourceRestTranslations.data() + gSourcePelvis * 3), target = Length3(gTargetRestTranslations.data() + gTargetPelvis * 3);
+                if (source > 0.1f && target > 0.1f) {
+                    gHeightRatio = target / source;
+                }
+            }
+            Core::Trace("retarget: height ratio %.3f (pelvis rest offsets)", gHeightRatio);
             Core::Trace("retarget: %zu shared bones of %zu (source) and %zu (target); pelvis %d -> %d", gPairs.size(), sourceMap.size(), targetMap.size(), gSourcePelvis, gTargetPelvis);
         }
 
@@ -288,10 +310,25 @@ namespace AvatarMP::Game {
         std::vector<float> gSourceRotations; // the source's last local rotations, 4 floats a bone
         std::vector<Pair> gEvalPairs;        // gPairs as of the last SetRetargetTest, under gEvalMutex
         std::vector<Quat> gEvalSourceRest, gEvalTargetRest;
+        std::vector<float> gSourceTranslations;          // the source's last local translations, 4 a bone
+        std::vector<float> gEvalTargetRestTranslations;  // as gTargetRestTranslations
+        float gEvalHeightRatio = 0.72f;
+        int gEvalTargetPelvis = -1, gEvalSourceRoot = -1;
         uint32_t gEvalApplied = 0;
         // 0: the source's local rotation as it is; 1: its motion from its rest pose onto the target's.
         // Switched live (console: wi <traced address> 0|1).
         uint32_t gRetargetMode = 0;
+
+        bool TranslationsOf(uintptr_t instance, float **data, uint32_t *count) {
+            __try {
+                *data  = *reinterpret_cast<float *const *>(instance + 0x1410);
+                *count = *reinterpret_cast<const uint32_t *>(instance + 0x1418);
+                return *data && *count && *count < 2048;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
 
         bool RotationsOf(uintptr_t instance, float **data, uint32_t *count) {
             __try {
@@ -323,6 +360,11 @@ namespace AvatarMP::Game {
             }
             float *rotations = nullptr;
             uint32_t count   = 0;
+            float *sourceTranslations = nullptr;
+            uint32_t sourceTranslationCount = 0;
+            if (instance == gSourceInstance && TranslationsOf(instance, &sourceTranslations, &sourceTranslationCount)) {
+                gSourceTranslations.assign(sourceTranslations, sourceTranslations + sourceTranslationCount * 4);
+            }
             if (instance == gSourceInstance && RotationsOf(instance, &rotations, &count)) {
                 // Moving? the source's rotations against the last ones (traced now and then).
                 static uint32_t evaluations = 0, changed = 0;
@@ -355,6 +397,30 @@ namespace AvatarMP::Game {
                     tq[1] = result.x;
                     tq[2] = result.y;
                     tq[3] = result.z;
+                }
+                // Translations: the root and the pelvis carry the source's motion (climbing, jumping,
+                // crouching move the body off the agent's place), at the human's size; every other shared
+                // bone keeps its rest offset (the human's own bone lengths, not its own animation's,
+                // which pulled the bones about while it was moved).
+                float *translations = nullptr;
+                uint32_t translationCount = 0;
+                if (TranslationsOf(instance, &translations, &translationCount)) {
+                    for (const Pair &pair : gEvalPairs) {
+                        if (pair.target >= static_cast<int>(translationCount)) {
+                            continue;
+                        }
+                        float *t = translations + pair.target * 4;
+                        // Laid out as the rotations: an unused first float, then x, y (up), z (read live).
+                        if ((pair.target == gEvalTargetPelvis || pair.source == gEvalSourceRoot) && pair.source * 4 + 3 < static_cast<int>(gSourceTranslations.size())) {
+                            const float *st = gSourceTranslations.data() + pair.source * 4;
+                            t[1] = st[1] * gEvalHeightRatio;
+                            t[2] = st[2] * gEvalHeightRatio;
+                            t[3] = st[3] * gEvalHeightRatio;
+                        }
+                        else if (pair.target * 3 + 2 < static_cast<int>(gEvalTargetRestTranslations.size())) {
+                            std::memcpy(t + 1, gEvalTargetRestTranslations.data() + pair.target * 3, sizeof(float) * 3);
+                        }
+                    }
                 }
                 if (++gEvalApplied == 1 || gEvalApplied % 600 == 0) {
                     Core::Trace("retarget: %u evaluations retargeted (%u target bones)", gEvalApplied, count);
@@ -546,8 +612,13 @@ namespace AvatarMP::Game {
             gSourceInstance = sourceInstance;
             gSourceRotations.clear();
             gEvalPairs      = gPairs;
-            gEvalSourceRest = gSourceRest;
-            gEvalTargetRest = gTargetRest;
+            gEvalSourceRest             = gSourceRest;
+            gEvalTargetRest             = gTargetRest;
+            gEvalTargetRestTranslations = gTargetRestTranslations;
+            gEvalHeightRatio            = gHeightRatio;
+            gEvalTargetPelvis           = gTargetPelvis;
+            gEvalSourceRoot             = gPairs.empty() ? -1 : gPairs.front().source; // the root marker
+            gSourceTranslations.clear();
             gEvalApplied = 0;
         }
         gTargetForFollow = target;
