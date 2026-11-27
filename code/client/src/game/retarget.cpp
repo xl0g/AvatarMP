@@ -360,6 +360,30 @@ namespace AvatarMP::Game {
             }
             float *rotations = nullptr;
             uint32_t count   = 0;
+        }
+
+        constexpr uintptr_t kGraphEvalRva   = 0x18CDDA0; // (graph, context, pose = instance+0x11F0, ...)
+        constexpr uint8_t kGraphEvalStart[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x55, 0x53, 0x41, 0x56};
+        constexpr uintptr_t kInstancePose   = 0x11F0;
+        using GraphEval_t                   = char(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        GraphEval_t GraphEval_original      = nullptr;
+        void ApplyAfterGraph(uintptr_t instance);
+
+        char __fastcall GraphEvalHook(uintptr_t graph, uintptr_t context, uintptr_t pose, uintptr_t a4, uintptr_t a5) {
+            const char result = GraphEval_original(graph, context, pose, a4, a5);
+            if (pose > kInstancePose) {
+                ApplyAfterGraph(pose - kInstancePose);
+            }
+            return result;
+        }
+
+        // Right after the graph's evaluation into the instance's pose (0x1418CDDA0), before the
+        // instance's post-processing (helper bones, IK): the source's pose kept, the target's written,
+        // so the target's twist and bend bones are worked out from the rotations it is given.
+        void ApplyAfterGraph(uintptr_t instance) {
+            std::lock_guard lock(gEvalMutex);
+            float *rotations = nullptr;
+            uint32_t count   = 0;
             float *sourceTranslations = nullptr;
             uint32_t sourceTranslationCount = 0;
             if (instance == gSourceInstance && TranslationsOf(instance, &sourceTranslations, &sourceTranslationCount)) {
@@ -417,9 +441,8 @@ namespace AvatarMP::Game {
                             t[2] = st[2] * gEvalHeightRatio;
                             t[3] = st[3] * gEvalHeightRatio;
                         }
-                        else if (pair.target * 3 + 2 < static_cast<int>(gEvalTargetRestTranslations.size())) {
-                            std::memcpy(t + 1, gEvalTargetRestTranslations.data() + pair.target * 3, sizeof(float) * 3);
-                        }
+                        // (The other bones keep their own: the skeleton resource's "rest" rows written
+                        // there scrambled the body, 2026-11-27: not local translations as they are.)
                     }
                 }
                 if (++gEvalApplied == 1 || gEvalApplied % 600 == 0) {
@@ -515,7 +538,17 @@ namespace AvatarMP::Game {
             MH_EnableHook(reinterpret_cast<void *>(target));
         }
         Core::Trace("retarget: animation evaluation at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
-        return status == MH_OK;
+        const auto graphEval = base + kGraphEvalRva;
+        if (std::memcmp(reinterpret_cast<const void *>(graphEval), kGraphEvalStart, sizeof(kGraphEvalStart)) != 0) {
+            Core::Trace("retarget: graph evaluation does not start as expected: not hooked");
+            return false;
+        }
+        const MH_STATUS graphStatus = MH_CreateHook(reinterpret_cast<void *>(graphEval), reinterpret_cast<void *>(&GraphEvalHook), reinterpret_cast<void **>(&GraphEval_original));
+        if (graphStatus == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(graphEval));
+        }
+        Core::Trace("retarget: graph evaluation at %p hooked: %s", reinterpret_cast<void *>(graphEval), graphStatus == MH_OK ? "yes" : "no");
+        return status == MH_OK && graphStatus == MH_OK;
     }
 
     namespace {
@@ -604,6 +637,19 @@ namespace AvatarMP::Game {
         if (target && source) {
             BuildPairs(target, source);
         }
+        std::vector<int> excluded;
+        if (target) {
+            static const char *const kHelpers[] = {"C_neck_twist01", "C_neck_twist02", "C_neck_bend01", "L_lowerArm_twist01", "L_lowerArm_twist02", "L_lowerArm_twist03",
+                "R_lowerArm_twist01", "R_lowerArm_twist02", "R_lowerArm_twist03", "L_upperArm_twist01", "L_upperArm_twist02", "R_upperArm_twist01", "R_upperArm_twist02",
+                "L_upperArm_bend01", "R_upperArm_bend01", "L_lowerLeg_twist01", "L_lowerLeg_twist02", "L_lowerLeg_twist03", "R_lowerLeg_twist01", "R_lowerLeg_twist02",
+                "R_lowerLeg_twist03", "L_upperLeg_twist01", "L_upperLeg_twist02", "R_upperLeg_twist01", "R_upperLeg_twist02", "L_upperLeg_bend01", "R_upperLeg_bend01"};
+            for (const char *name : kHelpers) {
+                if (const int bone = BoneIndex(target, name); bone >= 0) {
+                    excluded.push_back(bone);
+                }
+            }
+            Core::Trace("retarget: %zu twist/bend bones left to the target", excluded.size());
+        }
         const uintptr_t targetInstance = target ? FindInstance(target) : 0;
         const uintptr_t sourceInstance = source ? FindInstance(source) : 0;
         {
@@ -611,7 +657,14 @@ namespace AvatarMP::Game {
             gTargetInstance = targetInstance;
             gSourceInstance = sourceInstance;
             gSourceRotations.clear();
-            gEvalPairs      = gPairs;
+            // Twist and bend bones left to the target's own post-processing (it works them out from
+            // the main bones): copied, they were the Na'vi's split of a twist over other bones.
+            gEvalPairs.clear();
+            for (const Pair &pair : gPairs) {
+                if (std::find(excluded.begin(), excluded.end(), pair.target) == excluded.end()) {
+                    gEvalPairs.push_back(pair);
+                }
+            }
             gEvalSourceRest             = gSourceRest;
             gEvalTargetRest             = gTargetRest;
             gEvalTargetRestTranslations = gTargetRestTranslations;
