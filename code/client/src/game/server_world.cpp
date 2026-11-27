@@ -1474,12 +1474,22 @@ namespace AvatarMP::Game {
         // The props the game knows, to AvatarMP/props.txt once it has them (for the world editor's
         // users and the tests: a name to give SpawnProp).
         void DumpPropNames() {
-            static bool dumped = false;
+            // The game loads its props as the world streams in (35 at first, 1,770 later): written
+            // once the count has held for 10 s.
+            static bool dumped        = false;
+            static size_t lastCount   = 0;
+            static ULONGLONG stableAt = 0;
             if (dumped) {
                 return;
             }
-            const auto names = PropNames();
-            if (names.empty()) {
+            const auto names    = PropNames();
+            const ULONGLONG now = GetTickCount64();
+            if (names.empty() || names.size() != lastCount) {
+                lastCount = names.size();
+                stableAt  = now;
+                return;
+            }
+            if (now - stableAt < 10000) {
                 return;
             }
             dumped = true;
