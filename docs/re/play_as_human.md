@@ -327,3 +327,28 @@ Setup runtime vtable `0x146488660`, EnablePhantom runtime vtable `0x146488948`; 
 Side note for remote_collision.md: remote player replicas register the same PhysComp but run no
 local controller, so if the player prefab has a CharacterPhantom Setup their phantoms stay enabled
 and native clones would already be solid **[inferred, check in game]**.
+
+## 10. Visual swap, first live look (2026-11-27) [live]
+
+New direction (user): keep the player's own Na'vi character (graph, animations, controller, camera)
+and give it a human body, shrunk; NPC humans and Na'vi share a skeleton (a modder made every NPC dance
+with the same animations).
+
+- **Both bodies are gear graph objects.** Player, adult male (`*(local+0x200)` = 1, `*(local+0x204)` =
+  1): character table `T = *(*(0x1498ADBB8)+0xD0)`, entry `def = T+8+type*0x280` (female adult
+  `T+0xC88`); `def+0x30` = `{SSO16* data; u32 count}`, 3 strings:
+  `blue/graph objects/gear/p_body_01_m.mgraphobject`, `.../p_body_01_fp_m.mgraphobject` (first person),
+  `.../p_eyeexpression.mgraphobject`. The NPC `human_resistance_male` (config `+0x108`):
+  `blue/graph objects/gear/cus_09_npc.mgraphobject` (motion `metrics_human`, `pattern_profile_friendly_human`).
+- **Character display** `*(clientAgent+0xA88)` (vtable `0x146193A68`, both): the player's has its graph
+  list at `+0x10` (0xF0-byte entries, key string first) and 2 more at `+0x20`; the human NPC's `+0x10` is
+  empty and `+0xB0` lists its mesh part names (`cus_09_upperbody`, `cus_09_lowerbody`,
+  `cus_09_accessories`, `cus_09_arms`, `head`, `teeth`, eyes, `GasMask`...).
+- **Tried, no visible change:** `def+0x30[0]` pointed at the NPC's `cus_09_npc` string, then the client
+  body rebuild `0x14381B510(local)` (returned 1), and the server's `SetCharacterType` (`0x140D71CD0`)
+  to Solek (3) and back to Adult (1) (`*(local+0x200)` followed both). The Na'vi stayed as it was in
+  both, Solek included: the rebuilt display is not what draws the worn body, or the drawn graphs are
+  only made again on a re-dress. Restored.
+- Next: the dresser's re-dress (gear_assembly.md §3/§7: the worn items' gear graph strings
+  `item+0x180/+0x190`, then re-dress) with `cus_09_npc` as a graph, the Na'vi body and head hidden;
+  then the scale (where the Solek/young bodies get theirs).
