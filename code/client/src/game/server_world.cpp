@@ -1511,6 +1511,7 @@ namespace AvatarMP::Game {
             ProcessTestRequests();
             UpdatePuppets();
             ApplyEntityStateChanges(PlayingWorld());
+            RetargetServerTick();
             DumpPropNames();
             static ULONGLONG lastReport = 0;
             const ULONGLONG now         = GetTickCount64();
@@ -1567,6 +1568,7 @@ namespace AvatarMP::Game {
         InitRelayProbe();
         InitOnFootForward();
         InitRetarget();
+        Core::Trace("retarget: test entry SetRetargetFollow at %p (console: s call <it> npca me)", reinterpret_cast<void *>(&SetRetargetFollow));
         Core::Trace("retarget: test entry SetRetargetInstances at %p", reinterpret_cast<void *>(&SetRetargetInstances));
         Core::Trace("retarget: test entry SetRetargetTest at %p (console: call <it> <target> <source> f:<scale>)", reinterpret_cast<void *>(&SetRetargetTest));
         gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));

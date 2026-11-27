@@ -16,6 +16,7 @@ namespace AvatarMP::Game {
     namespace {
         uintptr_t gBase = 0;
         std::atomic_bool gOn {false};
+        std::atomic_bool gForced {false}; // the retargeted human (game/retarget.h): on whatever gOn says
 
         // Third-person camera (vtable 0x1463EB548): +0x170 distance, +0x174 anchor offset (x shoulder,
         // y height, z forward), +0x180 collision safe point, +0x346 "refresh from preset".
@@ -61,7 +62,7 @@ namespace AvatarMP::Game {
                     gCamera  = cam;
                     gWritten = false;
                 }
-                const bool on = gOn.load(std::memory_order_relaxed);
+                const bool on = gOn.load(std::memory_order_relaxed) || gForced.load(std::memory_order_relaxed);
                 if (!on) {
                     if (gWritten) {
                         Write(cam, gOriginal);
@@ -111,5 +112,9 @@ namespace AvatarMP::Game {
 
     void SetHumanCamera(bool on) {
         gOn = on;
+    }
+
+    void ForceHumanCamera(bool on) {
+        gForced = on;
     }
 } // namespace AvatarMP::Game

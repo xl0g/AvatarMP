@@ -2,6 +2,9 @@
 
 #include "retarget.h"
 
+#include "human_camera.h"
+#include "server_world.h"
+
 #include "core/crash.h"
 #include "core/trace.h"
 
@@ -72,6 +75,7 @@ namespace AvatarMP::Game {
         std::vector<Pair> gPairs; // shared bones, by index in each skeleton
         int gSourcePelvis = -1, gTargetPelvis = -1;
         uint32_t gFrames  = 0;
+        uintptr_t gTargetForFollow = 0, gSourceForFollow = 0; // the last SetRetargetTest's client agents
         // What we wrote into one target bone last frame, and how often it was still there before the
         // next update (else something else wrote the pose in between).
         float gWritten[16] {};
@@ -358,9 +362,31 @@ namespace AvatarMP::Game {
             }
         }
 
-        // The agent's animation instance: one of the instances evaluated lately that the agent points
-        // at (its own memory only: following its pointers may touch the game's guard pages).
+        // The agent's animation instance as the game gets it (0x143794440): its client controller
+        // *(agent+0x388), virtual +0x158(controller, &out).
+        uintptr_t InstanceOf(uintptr_t agent) {
+            __try {
+                const uintptr_t controller = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
+                if (!controller) {
+                    return 0;
+                }
+                uint64_t out      = 0;
+                const auto getter = (*reinterpret_cast<uintptr_t(__fastcall *const *const *)(uintptr_t, uint64_t *)>(controller))[0x158 / 8];
+                return getter(controller, &out);
+            }
+            __except (AVATARMP_EXCEPT) {
+                return 0;
+            }
+        }
+
+        // The agent's animation instance: the game's getter; else one of the instances evaluated
+        // lately that the agent points at (its own memory only: following its pointers may touch the
+        // game's guard pages).
         uintptr_t FindInstance(uintptr_t agent) {
+            if (const uintptr_t instance = InstanceOf(agent)) {
+                Core::Trace("retarget: agent %p's animation instance %p (its controller's)", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(instance));
+                return instance;
+            }
             std::vector<uintptr_t> seen;
             {
                 std::lock_guard lock(gEvalMutex);
@@ -426,6 +452,73 @@ namespace AvatarMP::Game {
         return status == MH_OK;
     }
 
+    namespace {
+        std::atomic<uintptr_t> gServerTarget {0}, gServerSource {0};
+        std::atomic<uintptr_t> gFollowTarget {0}, gFollowSource {0}; // client agents
+
+        // The follower's phantom bodies out of the physics world (docs/re/play_as_human.md 8.3): they
+        // pushed our character back in a loop. Done every frame: a key change (stance) puts them back,
+        // and the call does nothing to bodies already out.
+        void DisablePhantoms(uintptr_t agent) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            __try {
+                const uintptr_t controller = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
+                const uintptr_t physics    = controller ? *reinterpret_cast<const uintptr_t *>(controller + 0x588) : 0;
+                if (physics) {
+                    reinterpret_cast<void(__fastcall *)(uintptr_t, bool)>(base + 0x3DC1430)(physics, false);
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+
+        // The Na'vi hidden, as photo mode's toggle does (docs/re/play_as_human.md 1.1): every frame, some
+        // of the player's controllers show it again.
+        void HideAgent(uintptr_t agent, bool hidden) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            __try {
+                reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t)>(base + 0x3819850)(agent, hidden ? 0 : 1);
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+
+        bool ReadPlace(uintptr_t agent, float position[3], float *heading) {
+            __try {
+                std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
+                *heading = *reinterpret_cast<const float *>(agent + 0xA0);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
+    void SetRetargetFollow(uintptr_t serverTarget, uintptr_t serverSource) {
+        if (!serverTarget && gFollowSource.load()) {
+            HideAgent(gFollowSource.load(), false); // shown again
+        }
+        gServerTarget = serverTarget;
+        gServerSource = serverSource;
+        {
+            std::lock_guard lock(gMutex);
+            gFollowTarget = serverTarget ? gTargetForFollow : 0;
+            gFollowSource = serverTarget ? gSourceForFollow : 0;
+        }
+        ForceHumanCamera(serverTarget != 0); // the third-person camera brought down to a human's size
+        Core::Trace("retarget: follow %s (server %p on %p; client %p on %p)", serverTarget ? "on" : "off", reinterpret_cast<void *>(serverTarget), reinterpret_cast<void *>(serverSource),
+            reinterpret_cast<void *>(gFollowTarget.load()), reinterpret_cast<void *>(gFollowSource.load()));
+    }
+
+    void RetargetServerTick() {
+        const uintptr_t target = gServerTarget.load(), source = gServerSource.load();
+        float at[3] {}, heading = 0.0f;
+        if (target && source && ReadPlace(source, at, &heading)) {
+            PlaceEntity(target, at, heading);
+        }
+    }
+
     void SetRetargetInstances(uintptr_t targetInstance, uintptr_t sourceInstance) {
         std::lock_guard evalLock(gEvalMutex);
         gTargetInstance = targetInstance;
@@ -457,7 +550,9 @@ namespace AvatarMP::Game {
             gEvalTargetRest = gTargetRest;
             gEvalApplied = 0;
         }
-        gTarget = 0; // the matrix copy (11.1: not the drawn pose) is off
+        gTargetForFollow = target;
+        gSourceForFollow = source;
+        gTarget          = 0; // the matrix copy (11.1: not the drawn pose) is off
         Core::Trace("retarget: test %s (target %p, source %p, scale %.2f)", target ? "on" : "off", reinterpret_cast<void *>(target), reinterpret_cast<void *>(source), gScale);
     }
 
@@ -497,6 +592,17 @@ namespace AvatarMP::Game {
     void RetargetAfterUpdate(uintptr_t agent) {
         if (!agent) {
             return;
+        }
+        if (agent == gFollowSource.load()) {
+            HideAgent(agent, true);
+        }
+        // The human's replica on the Na'vi's place, every frame (after its own update, before drawing).
+        if (agent == gFollowTarget.load()) {
+            float at[3] {}, heading = 0.0f;
+            if (ReadPlace(gFollowSource.load(), at, &heading)) {
+                PlaceEntity(agent, at, heading);
+            }
+            DisablePhantoms(agent);
         }
         std::lock_guard lock(gMutex);
         if (agent != gTarget || !gSource || gPairs.empty()) {
