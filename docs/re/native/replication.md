@@ -376,9 +376,15 @@ Bot replay (`c0` block 9 holds the moving position): the replica `r0` block 9 st
 path does not relay block 9 for another reason (the per-block send `0x14F6548E0` is virtualized).
 Restored to 1.
 
-Fix direction: give the server the on-foot block **as a received payload** (`0x142A74850` or the
-same entry appended to `C+0x150`), not as a dirty write. Learn the entry layout live from our own
-player's payloads first (§8).
+**Fixed 2026-11-27 (sync-supervisor cc73986, `game/guest_movement.cpp` ForwardOnFoot):** after each
+on-foot drive, a copy of the agent's block 9 (made by the game's own constructor `0x14F4B3830(0)`,
+the moved fields copied with their `-8` flags set) is queued per record and pushed into `C+0x150`
+(`0x142A90F50` grows it; `C+0x2C9 = 1`) from a hook on the record's full-state collect
+`0x142A91FD0`, i.e. right before the collect: the list is emptied earlier in the same tick, so a
+copy pushed after the tick was freed unsent. Our characters' records are only collected in mode 0
+(`0x142A91FD0`, every ~100 ms), never in mode 1. Measured: replica block 9 follows the server
+agent's within 1 m, `replica.place` 5/5 PASS (was 0/5, 7.7 m), ~10 copies/s, no exception; the
+user saw the bot run with its animations.
 
 ## 7. What our implementation should change (in order)
 
