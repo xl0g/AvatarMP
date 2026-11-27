@@ -1,6 +1,7 @@
 #include <utils/safe_win32.h>
 
 #include "player_clone.h"
+#include "retarget.h"
 
 #include "patterns.h"
 #include "anim_records.h"
@@ -1215,6 +1216,7 @@ namespace AvatarMP::Game {
                 ShowRemoteMount(self, agent);
             }
             }
+            RetargetBeforeUpdate(agent);
             const uintptr_t result = AnimUpdate_original(self, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
             // A rider's replica measured after its update, as our own rider is (ReadLocalRider below):
             // measured before, it was a frame behind its mount (calibration, 2026-11-21).
@@ -1235,6 +1237,7 @@ namespace AvatarMP::Game {
             else if (kind == 0 && IsLocalMount(agent)) {
                 ReadLocalMount(self, agent);
             }
+            RetargetAfterUpdate(agent); // the runtime retarget test (game/retarget.h)
             return result;
         }
     } // namespace

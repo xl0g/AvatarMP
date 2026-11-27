@@ -415,3 +415,19 @@ the pose of the Na'vi bone of the same name (rotations as they are, the human's 
   IK targets, camera markers, extra twists. Lists: `docs/re/skeletons/*.txt` (index, name, `=` shared).
 - Next: the parent of each bone (from the skeleton resource), when to write the human's matrices
   (after its animation update, before skinning reads them), and whether skinning reads `P+0x00`.
+
+### 11.1 The bone matrices at `P` are not the drawn pose (2026-11-27) [code + live]
+
+- Writing the human's `P` matrices right after its animation update changed nothing on screen. Measured
+  (`game/retarget.cpp`, counters per frame): the update itself never writes them; something else
+  rewrites them before the next frame every time.
+- Found with a guard page on the matrices (`ProbePoseWriter`, vectored handler): the writer is
+  **`0x143D99B10(P)`** (write at `0x143D99D4D`), run on job threads about 10 times a second. It sets the
+  sector and entity matrix from the agent (`P+0x50`), then for every bone
+  `world[i] = rest[i] * world[parent[i]]` with `rest = *(skeletonRes+0x2840)` (4x4 per bone) and the parent
+  list `*0x14181C1F0(skeletonRes)` (int16 per bone, -1 = the entity). **So `P` is the skeleton's rest pose
+  placed on the entity, for gameplay attachments (the mount's saddle bone), not the animated pose.**
+- Next: the animated pose the renderer skins with comes from the animation graph's evaluation
+  (`crash_anim_after_gender.md`: evaluation context, per-clip bone channel lists `*(pose+0x278)`, bone
+  mask `pose+0x250`, clip sampler `0x14179B530`). That is where the local rotations of each bone are, the
+  right place to retarget by name (local rotations copied, the human's own bone lengths kept).
