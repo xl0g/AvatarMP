@@ -366,6 +366,16 @@ matches what we measured (2026-11-26): server agent `c0` block 9 updates every t
 block 9 stays at its first value, on builds back to f23da96. Riding (CC=0) is relayed from the dirty
 state, which is why mounts move and on-foot does not.
 
+Live, 2026-11-27 (probe `game/relay_probe.cpp` on the review branch): our own player's on-foot
+blocks reach the game's server as peer payloads to `0x142A74850`, one block 9 entry about every
+0.3 s while walking; descriptor live `B8 1, BC 1, C0 100, C8 1, CC 1, D4 9`; every other block in
+those payloads has `CC 0`. Entry: `+0x40` = a block instance of the block's own class (block 9
+vtable `0x145FAB660`, `+0x18` desc, values from `+0x48`, e.g. the position), `+0x48` u32 `0x10568`.
+Bot replay (`c0` block 9 holds the moving position): the replica `r0` block 9 stays all zero, and
+**setting `desc+0xCC = 0` live did not change that, even for a bot created afterwards**: the dirty
+path does not relay block 9 for another reason (the per-block send `0x14F6548E0` is virtualized).
+Restored to 1.
+
 Fix direction: give the server the on-foot block **as a received payload** (`0x142A74850` or the
 same entry appended to `C+0x150`), not as a dirty write. Learn the entry layout live from our own
 player's payloads first (§8).
