@@ -25,6 +25,8 @@ Against the baseline (`--baseline DIR|FILE`, by default `tests/baseline/summary.
 
 Some checks guard bugs already fixed and **must pass whatever the baseline says** (`MUST_PASS` in `test_session.sh`): a failure, or no line of them in their phase, is a regression even without a baseline. Phase `walk` replays a real walk (`tests/recordings/walk.rec`) beside us: `replica.walk` (the replica's on-foot block follows the character's, within 2 m), `replica.place` and `replica.shown`. Remote players slid in idle for days because no phase walked (docs/re/native/replication.md 6.4). Every fixed bug gets such a phase and must-pass check in the same commit as its fix.
 
+The phases replay their recordings **where they were made** and take us beside them (`tp`, `play_at` in `test_session.sh`): a replay moved beside us (`rec play ... here`) keeps its old heights, the ground under the mount no longer fits, and the game's ground alignment tilted the mount nose down, which looked like a riding sync bug (2026-11-27). The start points of `tests/recordings/*.rec` are at the top of the phases; a new recording needs its own.
+
 The thresholds are at the top of the comparison in `test_session.sh`. The script exits 1 on regressions, 0 otherwise (also without a baseline), 2 when something is not set up (server, game folder, baseline, an unknown phase), 3 when the game did not reach the world within `--timeout`, and 4 when the commit cannot run the test: a phase the baseline has checks for ran none, or the server refused a test command (an older commit without checks.log, a recording or the test endpoint).
 
 ## Saving a baseline

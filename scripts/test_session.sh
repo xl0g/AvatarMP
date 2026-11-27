@@ -155,7 +155,17 @@ phase_spawn() { send "rec stop"; send "bot off"; hold 3; send "items ${look_a[*]
 # A real player's walk replayed beside us: the replica must walk with it (replica.walk: its on-foot
 # block follows the character's; replica.place: it stands where the character is). Both slid in idle
 # until 2026-11-27 (docs/re/native/replication.md 6.4).
-phase_walk() { send "bot off"; hold 2; send "rec play scenario_walk.rec $nick here"; hold 30; send "rec stop"; hold 4; }
+# A recording replays where it was made, on its own terrain, and we are taken beside it (tp): moved
+# beside us ("here"), its positions no longer fit the ground there, and the game's ground alignment
+# tilted the mount nose down (2026-11-27). Start points (x y z) of tests/recordings/<name>.rec:
+walk_at=(6520 109 -5605)
+ride_at=(6631 100 -5573)
+ikran_at=(6755 -10 -5652)
+play_at() { # play_at <scenario file> <x> <y> <z>: tp beside its start, then replay it there
+    send "tp $2 $3 $4"; hold 6
+    send "rec play $1 $nick"
+}
+phase_walk() { send "bot off"; hold 2; play_at scenario_walk.rec "${walk_at[@]}"; hold 30; send "rec stop"; hold 4; }
 phase_gender_female() { send "bot look female"; hold 15; }
 phase_gender_male() { send "bot look male"; hold 15; }
 phase_items() {
@@ -170,7 +180,7 @@ phase_respawn() { send "bot off"; hold 6; send "items ${look_a[*]}"; send "bot s
 phase_ride() {
     send "bot off"; hold 3
     printf 'start riding\n' > "$calltrace_cmd"; hold 2
-    send "rec play scenario_ride.rec $nick here"; hold 48
+    play_at scenario_ride.rec "${ride_at[@]}"; hold 48
     printf 'stop\n' > "$calltrace_cmd"
     send "rec stop"; hold 4
 }
@@ -192,13 +202,13 @@ trap cleanup EXIT
 phase_ride_nocopy() {
     printf 'mount_anim_copy 0\nrider_anim_copy 0\n' > "$switches"; hold 2
     send "bot off"; hold 2
-    send "rec play scenario_ride.rec $nick here"; hold 48
+    play_at scenario_ride.rec "${ride_at[@]}"; hold 48
     send "rec stop"; hold 4
     rm -f "$switches"
 }
 
 # The ikran: take-off, flight, landing (native flying: banshee mount config, flying block).
-phase_ikran() { send "bot off"; hold 2; send "rec play scenario_ikran.rec $nick here"; hold 34; send "rec stop"; hold 4; }
+phase_ikran() { send "bot off"; hold 2; play_at scenario_ikran.rec "${ikran_at[@]}"; hold 34; send "rec stop"; hold 4; }
 
 for phase in "${all_phases[@]}"; do
     run_phase "$phase"

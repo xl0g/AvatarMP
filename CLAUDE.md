@@ -45,6 +45,9 @@ scripts/deploy_game.sh                                     # copies to the game;
 - Test endpoint: `curl -X POST --data 'rec play <file> <nick> loop here' http://127.0.0.1:27015/avatarmp/test`
   (`rec stop`, `bot ...`, `tp x y z`). Recordings: `builds/linux/bin/recordings/`, test ones in
   `tests/recordings/`.
+- **Judge riding (anything on terrain) only with a replay where it was made**: `tp x y z` beside it,
+  then `rec play <file> <nick>`. `here` moves the replay onto other ground: the mount tilts nose down
+  and looks like a sync bug.
 - `scripts/test_session.sh [phase...]`: one game session through every phase, observer-side
   checks per phase, regressions against `tests/baseline/` and the must-pass checks.
 
