@@ -17,6 +17,24 @@ namespace AvatarMP::Game {
 
         constexpr uintptr_t kViewDirty    = 0x270; // 0 = matrices up to date
         constexpr uintptr_t kViewViewProj = 0x460; // world-to-clip, row-major, row vectors
+        constexpr uintptr_t kViewView     = 0x3A0; // world-to-view (the camera matrix inverted)
+        constexpr uintptr_t kViewProj     = 0x420; // projection
+        float gView[16] {}, gProjection[16] {};
+        bool gHasPair = false;
+
+        bool CopyPair(float *view, float *projection) {
+            __try {
+                if (*reinterpret_cast<const volatile int32_t *>(gClientView + kViewDirty) != 0) {
+                    return false;
+                }
+                std::memcpy(view, reinterpret_cast<const void *>(gClientView + kViewView), sizeof(float) * 16);
+                std::memcpy(projection, reinterpret_cast<const void *>(gClientView + kViewProj), sizeof(float) * 16);
+                return *reinterpret_cast<const volatile int32_t *>(gClientView + kViewDirty) == 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
 
         // The game writes the view without a lock: a copy is only taken while it reads as clean.
         bool CopyMatrix(float *out) {
@@ -44,6 +62,24 @@ namespace AvatarMP::Game {
             gClientView = 0;
         }
         return gClientView != 0;
+    }
+
+    bool CameraMatrices(float view[16], float projection[16]) {
+        if (!gClientView) {
+            return false;
+        }
+        float freshView[16], freshProjection[16];
+        if (CopyPair(freshView, freshProjection)) {
+            std::memcpy(gView, freshView, sizeof(gView));
+            std::memcpy(gProjection, freshProjection, sizeof(gProjection));
+            gHasPair = true;
+        }
+        if (!gHasPair) {
+            return false;
+        }
+        std::memcpy(view, gView, sizeof(gView));
+        std::memcpy(projection, gProjection, sizeof(gProjection));
+        return true;
     }
 
     bool WorldToScreen(const float position[3], float width, float height, float &x, float &y, float &depth) {

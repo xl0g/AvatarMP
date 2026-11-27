@@ -19,7 +19,8 @@ namespace AvatarMP::Features::World {
     // server's NPCs) goes to the players with the game rules (RulesModule). The server's NPCs are
     // WorldNpc entities, which every client within range spawns on its game's server: those of
     // server.json "world_npcs" and those of world.json (beside the server), which the in-game editor
-    // (Shared::RPC::WorldEdit, from players in "editors") adds to, moves and removes from.
+    // (Shared::RPC::WorldEdit, from players in "editors") adds to, moves and removes from. Its props
+    // are WorldProp entities, the same way ("world_props", world.json "props").
     class WorldModule final {
       public:
         explicit WorldModule(Server &server);
@@ -33,6 +34,11 @@ namespace AvatarMP::Features::World {
         // "share_entity_states" is on (at most one RPC's worth).
         void OnPlayerConnect(MafiaNet::PeerGuid guid);
 
+        // Tick thread, for the tests (POST /avatarmp/test "prop <name>", "unprop"): a prop that is
+        // not saved to world.json, at that place; all of them removed.
+        uint64_t AddTestProp(const std::string &name, const float position[3], float heading);
+        void RemoveTestProps();
+
       private:
         struct Npc {
             std::string config;
@@ -40,8 +46,17 @@ namespace AvatarMP::Features::World {
             float heading = 0.0f;
             bool saved    = false; // from world.json or the editor: written back to world.json
         };
+        struct Prop {
+            std::string name;
+            float position[3] {};
+            float heading = 0.0f;
+            float scale   = 1.0f;
+            bool saved    = false; // from world.json or the editor: written back to world.json
+        };
         bool ShareEntityStates();
         uint64_t Make(const Npc &npc);
+        uint64_t Make(const Prop &prop);
+        void ApplyPropEdit(uint8_t action, uint64_t id, const std::string &name, const float position[3], float heading, float scale, const std::string &nickname);
         void RespawnDead();
         void Save();
 
@@ -49,6 +64,7 @@ namespace AvatarMP::Features::World {
         bool _made = false;
         std::mutex _mutex;
         std::map<uint64_t, Npc> _npcs; // by entity id
+        std::map<uint64_t, Prop> _props; // by entity id
         std::map<uint64_t, std::chrono::steady_clock::time_point> _diedAt;
         std::map<std::pair<uint32_t, int32_t>, uint8_t> _entityStates; // (uid, bit) -> on, under _mutex
         std::chrono::steady_clock::time_point _checkedAt {};

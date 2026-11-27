@@ -60,7 +60,7 @@ done
 [[ "$timeout" =~ ^[0-9]+$ ]] || { echo "--timeout takes whole seconds" >&2; exit 2; }
 # The phases, in order (each a phase_<name> function below). A name not in it is a mistake: run
 # silently as nothing, it would make every commit look good.
-all_phases=(spawn walk gender_female gender_male items outfit_remove respawn ride ride_nocopy ikran)
+all_phases=(spawn walk props gender_female gender_male items outfit_remove respawn ride ride_nocopy ikran)
 for phase in "${phases[@]}"; do
     [[ " ${all_phases[*]} " == *" $phase "* ]] || { echo "unknown phase '$phase' (phases: ${all_phases[*]})" >&2; exit 2; }
 done
@@ -166,6 +166,9 @@ play_at() { # play_at <scenario file> <x> <y> <z>: tp beside its start, then rep
     send "rec play $1 $nick"
 }
 phase_walk() { send "bot off"; hold 2; play_at scenario_walk.rec "${walk_at[@]}"; hold 30; send "rec stop"; hold 4; }
+# A server prop put in front of us, then removed: our game must make it (world.prop) and remove it
+# (world.prop.removed).
+phase_props() { send "bot off"; hold 2; send "prop Encounter_LM_RDA_Prop_Storage_Box_net"; hold 12; send "unprop"; hold 6; }
 phase_gender_female() { send "bot look female"; hold 15; }
 phase_gender_male() { send "bot look male"; hold 15; }
 phase_items() {
@@ -230,7 +233,7 @@ from collections import OrderedDict
 
 # Checks that must pass in their phase whatever the baseline says (they guard fixed bugs): a
 # failure, or no line of them at all, is a regression.
-MUST_PASS = {'walk': ['replica.walk', 'replica.place', 'replica.shown']}
+MUST_PASS = {'walk': ['replica.walk', 'replica.place', 'replica.shown'], 'props': ['world.prop', 'world.prop.removed']}
 # A failure count "grew a lot": at least FAIL_FACTOR times the baseline's and FAIL_SLACK more.
 FAIL_FACTOR, FAIL_SLACK = 2, 10
 # Exceptions are counted, not judged (the game raises a few by itself): new ones are more than

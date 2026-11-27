@@ -76,6 +76,18 @@ The client keeps the last `world_population` it was told in `AvatarMP/world_popu
 
 v1 (2026-11-23): pick an NPC config (search over the game's 1,809), put it 3 m in front of you, and move or remove the server's NPCs around you. Edits go to the server (`Shared::RPC::WorldEdit`). It checks `editors`, applies them to the WorldNpc entities and keeps them in `world.json` beside it, read again at its start. Clients respawn an NPC the server moved.
 
+v2 (2026-11-27, not yet tested in game): **props** and a **gizmo**.
+- Props are `WorldPropEntity` (`shared/features/world/world_prop_entity.h`): name (a prop spawn info,
+  `AvatarMP/props.txt` lists the 1,770 the game knows), position, heading, uniform scale, revision.
+  From server.json `world_props` and world.json `props` (`{"name", "position", "heading", "scale"}`);
+  the editor adds, moves and removes them (`WorldEdit` AddProp/RemoveProp/MoveProp). Each client
+  within 300 m spawns the prop in its game (`Game::SpawnProp`, `WorldService::UpdateProps`) and checks
+  it (`world.prop`, `world.prop.removed`; must-pass in the test session's `props` phase).
+- Gizmo (ImGuizmo, the game's view and projection from `Game::CameraMatrices`): click a prop or NPC in
+  the world, or Select in the lists; W move, E turn, R scale (props); let go and the new place goes to
+  the server, which moves it for everyone (a new revision: every client spawns it again there).
+  Whether the prop system honours a scale in its spawn matrix is not known yet.
+
 Still to come:
 - NPCs playing an animation or activity in a loop (reverse: how the game starts an activity by name);
 - props, from the static analysis of the prop system (`world_control.md` §2);

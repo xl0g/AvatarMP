@@ -1419,6 +1419,27 @@ namespace AvatarMP::Game {
         void UpdateActivityLoops();
         void UpdateHumanPlayer(uintptr_t worldOwner);
 
+        // The props the game knows, to AvatarMP/props.txt once it has them (for the world editor's
+        // users and the tests: a name to give SpawnProp).
+        void DumpPropNames() {
+            static bool dumped = false;
+            if (dumped) {
+                return;
+            }
+            const auto names = PropNames();
+            if (names.empty()) {
+                return;
+            }
+            dumped = true;
+            if (FILE *file = nullptr; fopen_s(&file, (Core::gProjectPath + "\\props.txt").c_str(), "w") == 0 && file) {
+                for (const auto &name : names) {
+                    fprintf(file, "%s\n", name.c_str());
+                }
+                fclose(file);
+            }
+            Core::Trace("props: %zu prop names in props.txt", names.size());
+        }
+
         void OnServerTick(uintptr_t worldOwner) {
             UpdateHumanPlayer(worldOwner);
             ApplyWorldRules();
@@ -1427,6 +1448,7 @@ namespace AvatarMP::Game {
             ProcessTestRequests();
             UpdatePuppets();
             ApplyEntityStateChanges(PlayingWorld());
+            DumpPropNames();
             static ULONGLONG lastReport = 0;
             const ULONGLONG now         = GetTickCount64();
             if (now - lastReport < 10000) {
@@ -1799,7 +1821,7 @@ namespace AvatarMP::Game {
         return names;
     }
 
-    std::string SpawnProp(const std::string &name, const float position[3], float heading, uint64_t uid[2]) {
+    std::string SpawnProp(const std::string &name, const float position[3], float heading, uint64_t uid[2], float scale) {
         uid[0] = uid[1]      = 0;
         const uintptr_t world = PlayingWorld();
         uintptr_t system      = 0;
@@ -1817,9 +1839,9 @@ namespace AvatarMP::Game {
         alignas(16) uint8_t request[0x90] {};
         std::memcpy(request + 0x10, reinterpret_cast<const void *>(gBase + kInvalidEntityRva), 4);
         // Rotation rows about the vertical axis by heading (the identity's layout: rows at +0x20,
-        // +0x30, +0x40).
-        const float c = std::cos(heading), s = std::sin(heading);
-        const float rows[3][4] {{c, 0.0f, -s, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {s, 0.0f, c, 0.0f}};
+        // +0x30, +0x40), times a uniform scale (whether the prop system honours it: to see).
+        const float c = std::cos(heading) * scale, s = std::sin(heading) * scale;
+        const float rows[3][4] {{c, 0.0f, -s, 0.0f}, {0.0f, scale, 0.0f, 0.0f}, {s, 0.0f, c, 0.0f}};
         std::memcpy(request + 0x20, rows, sizeof(rows));
         const float at[4] {position[0], position[1], position[2], 1.0f};
         std::memcpy(request + 0x50, at, sizeof(at));

@@ -2,12 +2,14 @@
 
 #include "world_service.h"
 
+#include "core/checks.h"
 #include "core/crash.h"
 #include "core/trace.h"
 #include "game/pvp.h"
 #include "game/weapons.h"
 
 #include "shared/features/world/world_npc_entity.h"
+#include "shared/features/world/world_prop_entity.h"
 
 #include <core_modules.h>
 
@@ -33,6 +35,7 @@ namespace AvatarMP::Features::World {
 
     void WorldService::Sync() {
         std::map<uint64_t, Wanted> wanted;
+        std::map<uint64_t, WantedProp> wantedProps;
         std::map<uint64_t, Report> reported;
         {
             std::lock_guard lock(_mutex);
@@ -41,6 +44,19 @@ namespace AvatarMP::Features::World {
         if (auto *replication = Framework::CoreModules::GetReplication()) {
             const Framework::Networking::Replication::ClientEntities entities(*replication);
             entities.ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
+                if (auto *prop = dynamic_cast<Shared::Entities::WorldPropEntity *>(entity)) {
+                    if (!prop->name.empty()) {
+                        WantedProp &w = wantedProps[prop->GetNetworkID()];
+                        w.name        = prop->name;
+                        w.heading     = prop->heading;
+                        w.scale       = prop->scale;
+                        w.revision    = prop->revision;
+                        w.position[0] = prop->position.x;
+                        w.position[1] = prop->position.y;
+                        w.position[2] = prop->position.z;
+                    }
+                    return;
+                }
                 auto *npc = dynamic_cast<Shared::Entities::WorldNpcEntity *>(entity);
                 if (!npc || npc->config.empty()) {
                     return;
@@ -74,6 +90,80 @@ namespace AvatarMP::Features::World {
         }
         std::lock_guard lock(_mutex);
         _wanted.swap(wanted);
+        _wantedProps.swap(wantedProps);
+    }
+
+    std::vector<WorldService::SeenProp> WorldService::StreamedProps() {
+        std::lock_guard lock(_mutex);
+        std::vector<SeenProp> out;
+        for (const auto &[id, w] : _wantedProps) {
+            SeenProp seen;
+            seen.id      = id;
+            seen.name    = w.name;
+            seen.heading = w.heading;
+            seen.scale   = w.scale;
+            std::copy(std::begin(w.position), std::end(w.position), std::begin(seen.position));
+            const auto in = _propsIn.find(id);
+            seen.spawned  = in != _propsIn.end() && in->second;
+            out.push_back(std::move(seen));
+        }
+        return out;
+    }
+
+    // Server thread: the props streamed to us made in our game (one a tick), those gone or placed
+    // anew removed; once a second each one wanted for 3 s or more is checked made (world.prop).
+    void WorldService::UpdateProps() {
+        std::map<uint64_t, WantedProp> wanted;
+        {
+            std::lock_guard lock(_mutex);
+            wanted = _wantedProps;
+        }
+        const uint64_t ms = GetTickCount64();
+        for (auto it = _spawnedProps.begin(); it != _spawnedProps.end();) {
+            const auto w = wanted.find(it->first);
+            if (w != wanted.end() && w->second.revision == it->second.revision) {
+                ++it;
+                continue;
+            }
+            if (it->second.uid[0] || it->second.uid[1]) {
+                const bool gone = Game::DespawnProp(it->second.uid);
+                Core::Checks::Record("world.prop.removed", gone, 1.0f, "server prop %llu: the game's despawn failed", static_cast<unsigned long long>(it->first));
+                Core::Trace("world: server prop %llu %s: despawn %s", static_cast<unsigned long long>(it->first), w == wanted.end() ? "removed (out of range)" : "placed anew", gone ? "done" : "FAILED");
+            }
+            it = _spawnedProps.erase(it);
+        }
+        for (const auto &[id, w] : wanted) {
+            auto found = _spawnedProps.find(id);
+            if (found != _spawnedProps.end() && (found->second.uid[0] || found->second.uid[1] || ms - found->second.triedAt < 5000)) {
+                continue;
+            }
+            SpawnedProp &s = _spawnedProps[id];
+            s.revision     = w.revision;
+            s.triedAt      = ms;
+            if (!s.seenAt) {
+                s.seenAt = ms;
+            }
+            Core::Crumb("server prop spawn", id);
+            const std::string result = Game::SpawnProp(w.name, w.position, w.heading, s.uid, w.scale);
+            Core::Trace("world: server prop %llu (%s) at %.1f %.1f %.1f: %s", static_cast<unsigned long long>(id), w.name.c_str(), w.position[0], w.position[1], w.position[2], result.c_str());
+            break; // one a tick
+        }
+        std::map<uint64_t, bool> in;
+        for (const auto &[id, s] : _spawnedProps) {
+            in[id] = s.uid[0] || s.uid[1];
+        }
+        if (ms - _propsCheckedAt >= 1000) {
+            _propsCheckedAt = ms;
+            for (const auto &[id, s] : _spawnedProps) {
+                if (ms - s.seenAt >= 3000) {
+                    const auto w = wanted.find(id);
+                    Core::Checks::Record("world.prop", in[id], 1.0f, "server prop %llu (%s) streamed to us for %llu ms, not made in our game", static_cast<unsigned long long>(id),
+                        w != wanted.end() ? w->second.name.c_str() : "?", static_cast<unsigned long long>(ms - s.seenAt));
+                }
+            }
+        }
+        std::lock_guard lock(_mutex);
+        _propsIn.swap(in);
     }
 
     std::vector<WorldService::Seen> WorldService::Streamed() {
@@ -104,6 +194,7 @@ namespace AvatarMP::Features::World {
     }
 
     void WorldService::Update(uintptr_t) {
+        UpdateProps();
         std::map<uint64_t, Wanted> wanted;
         std::map<uint64_t, float> damageIn;
         {

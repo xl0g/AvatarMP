@@ -5,6 +5,7 @@
 
 #include "shared/features/player/player_entity.h"
 #include "shared/features/world/world_npc_entity.h"
+#include "shared/features/world/world_prop_entity.h"
 #include "shared/rpc/entity_states.h"
 #include "shared/rpc/npc_damage.h"
 #include "shared/rpc/world_edit.h"
@@ -37,6 +38,17 @@ namespace AvatarMP::Features::World {
             }
             heading = entry.contains("heading") && entry["heading"].is_number() ? entry["heading"].get<float>() : 0.0f;
             return !config.empty();
+        }
+
+        // {"name": prop, "position": [x, y, z], "heading": radians, "scale": 1}
+        bool ReadProp(const nlohmann::json &entry, std::string &name, float position[3], float &heading, float &scale) {
+            if (!entry.is_object() || !entry.contains("name") || !entry["name"].is_string()) {
+                return false;
+            }
+            scale = entry.contains("scale") && entry["scale"].is_number() ? std::clamp(entry["scale"].get<float>(), 0.05f, 20.0f) : 1.0f;
+            nlohmann::json asNpc = entry;
+            asNpc["config"]      = entry["name"];
+            return ReadNpc(asNpc, name, position, heading);
         }
     } // namespace
 
@@ -126,7 +138,10 @@ namespace AvatarMP::Features::World {
                 }
                 auto &world = replication->GetWorld();
                 std::lock_guard lock(_mutex);
-                if (edit.action == Shared::RPC::WorldEdit::AddNpc && !edit.config.empty()) {
+                if (edit.action >= Shared::RPC::WorldEdit::AddProp && edit.action <= Shared::RPC::WorldEdit::MoveProp) {
+                    ApplyPropEdit(edit.action, edit.id, edit.config, edit.position, edit.heading, std::clamp(edit.scale, 0.05f, 20.0f), nickname);
+                }
+                else if (edit.action == Shared::RPC::WorldEdit::AddNpc && !edit.config.empty()) {
                     Npc npc;
                     npc.config = edit.config;
                     std::copy(std::begin(edit.position), std::end(edit.position), std::begin(npc.position));
@@ -178,6 +193,99 @@ namespace AvatarMP::Features::World {
         entity->streaming.range = Shared::Entities::WorldNpcEntity::kStreamRange;
         _npcs[entity.Id()]      = npc;
         return entity.Id();
+    }
+
+    uint64_t WorldModule::Make(const Prop &prop) {
+        auto *replication = Replication(_server);
+        if (!replication) {
+            return 0;
+        }
+        auto entity = replication->GetWorld().Create<Shared::Entities::WorldPropEntity>();
+        if (!entity) {
+            return 0;
+        }
+        entity->name            = prop.name;
+        entity->heading         = prop.heading;
+        entity->scale           = prop.scale;
+        entity->position        = glm::vec3(prop.position[0], prop.position[1], prop.position[2]);
+        entity->rotation        = glm::angleAxis(prop.heading, glm::vec3(0.0f, 1.0f, 0.0f));
+        entity->streaming.range = Shared::Entities::WorldPropEntity::kStreamRange;
+        _props[entity.Id()]     = prop;
+        return entity.Id();
+    }
+
+    // Under _mutex, on the tick thread.
+    void WorldModule::ApplyPropEdit(uint8_t action, uint64_t id, const std::string &name, const float position[3], float heading, float scale, const std::string &nickname) {
+        auto *replication = Replication(_server);
+        if (!replication) {
+            return;
+        }
+        auto &world = replication->GetWorld();
+        auto log    = Framework::Logging::GetLogger("AvatarMP");
+        if (action == Shared::RPC::WorldEdit::AddProp) {
+            if (name.empty()) {
+                return;
+            }
+            Prop prop;
+            prop.name = name;
+            std::copy(position, position + 3, std::begin(prop.position));
+            prop.heading = heading;
+            prop.scale   = scale;
+            prop.saved   = true;
+            if (const uint64_t made = Make(prop)) {
+                log->info("{} put prop {} ({}) in the world", nickname, made, name);
+            }
+            return;
+        }
+        const auto found = _props.find(id);
+        if (found == _props.end()) {
+            return;
+        }
+        if (action == Shared::RPC::WorldEdit::RemoveProp) {
+            world.Destroy(id);
+            log->info("{} removed prop {} ({})", nickname, id, found->second.name);
+            _props.erase(found);
+        }
+        else if (auto prop = world.Write<Shared::Entities::WorldPropEntity>(id)) {
+            prop->position = glm::vec3(position[0], position[1], position[2]);
+            prop->heading  = heading;
+            prop->rotation = glm::angleAxis(heading, glm::vec3(0.0f, 1.0f, 0.0f));
+            prop->scale    = scale;
+            ++prop->revision;
+            std::copy(position, position + 3, std::begin(found->second.position));
+            found->second.heading = heading;
+            found->second.scale   = scale;
+            found->second.saved   = true;
+            log->info("{} moved prop {} ({})", nickname, id, found->second.name);
+        }
+    }
+
+    uint64_t WorldModule::AddTestProp(const std::string &name, const float position[3], float heading) {
+        std::lock_guard lock(_mutex);
+        Prop prop;
+        prop.name = name;
+        std::copy(position, position + 3, std::begin(prop.position));
+        prop.heading = heading;
+        const uint64_t id = Make(prop);
+        Framework::Logging::GetLogger("AvatarMP")->info("test: prop {} ({}) at {:.1f} {:.1f} {:.1f}", id, name, position[0], position[1], position[2]);
+        return id;
+    }
+
+    void WorldModule::RemoveTestProps() {
+        auto *replication = Replication(_server);
+        if (!replication) {
+            return;
+        }
+        std::lock_guard lock(_mutex);
+        for (auto it = _props.begin(); it != _props.end();) {
+            if (it->second.saved) {
+                ++it;
+                continue;
+            }
+            replication->GetWorld().Destroy(it->first);
+            Framework::Logging::GetLogger("AvatarMP")->info("test: prop {} ({}) removed", it->first, it->second.name);
+            it = _props.erase(it);
+        }
     }
 
     // Dead NPCs back where the server placed them, server.json "npc_respawn_seconds" (60) after
@@ -255,7 +363,13 @@ namespace AvatarMP::Features::World {
                 npcs.push_back({{"config", npc.config}, {"position", {npc.position[0], npc.position[1], npc.position[2]}}, {"heading", npc.heading}});
             }
         }
-        std::ofstream(kWorldFile, std::ios::trunc) << nlohmann::json({{"npcs", npcs}}).dump(4) << "\n";
+        nlohmann::json props = nlohmann::json::array();
+        for (const auto &[id, prop] : _props) {
+            if (prop.saved) {
+                props.push_back({{"name", prop.name}, {"position", {prop.position[0], prop.position[1], prop.position[2]}}, {"heading", prop.heading}, {"scale", prop.scale}});
+            }
+        }
+        std::ofstream(kWorldFile, std::ios::trunc) << nlohmann::json({{"npcs", npcs}, {"props", props}}).dump(4) << "\n";
     }
 
     void WorldModule::Update() {
@@ -268,7 +382,16 @@ namespace AvatarMP::Features::World {
         _made = true;
         std::lock_guard lock(_mutex);
         // [{"config": "navi_rainforest_hunter_male1", "position": [x, y, z], "heading": radians}, ...]
-        int fromConfig = 0, fromFile = 0;
+        int fromConfig = 0, fromFile = 0, propsFromConfig = 0, propsFromFile = 0;
+        // [{"name": "Encounter_LM_RDA_Prop_Storage_Box_net", "position": [x, y, z], "heading": radians}, ...]
+        for (const auto &entry : _server.GetModConfig().Get<nlohmann::json>("world_props")) {
+            Prop prop;
+            if (!ReadProp(entry, prop.name, prop.position, prop.heading, prop.scale)) {
+                Framework::Logging::GetLogger("AvatarMP")->warn("world_props: skipped an entry (wants name and position [x, y, z]): {}", entry.dump());
+                continue;
+            }
+            propsFromConfig += Make(prop) ? 1 : 0;
+        }
         for (const auto &entry : _server.GetModConfig().Get<nlohmann::json>("world_npcs")) {
             Npc npc;
             if (!ReadNpc(entry, npc.config, npc.position, npc.heading)) {
@@ -287,11 +410,18 @@ namespace AvatarMP::Features::World {
                         fromFile += Make(npc) ? 1 : 0;
                     }
                 }
+                for (const auto &entry : file.contains("props") && file["props"].is_array() ? file["props"] : nlohmann::json::array()) {
+                    Prop prop;
+                    prop.saved = true;
+                    if (ReadProp(entry, prop.name, prop.position, prop.heading, prop.scale)) {
+                        propsFromFile += Make(prop) ? 1 : 0;
+                    }
+                }
             }
             else {
                 Framework::Logging::GetLogger("AvatarMP")->error("{} is not valid JSON: left as it is, the editor's NPCs not loaded", kWorldFile);
             }
         }
-        Framework::Logging::GetLogger("AvatarMP")->info("World: {} NPCs from server.json, {} from {}", fromConfig, fromFile, kWorldFile);
+        Framework::Logging::GetLogger("AvatarMP")->info("World: {} NPCs and {} props from server.json, {} NPCs and {} props from {}", fromConfig, propsFromConfig, fromFile, propsFromFile, kWorldFile);
     }
 } // namespace AvatarMP::Features::World

@@ -128,9 +128,24 @@ namespace AvatarMP::Core {
         // F7: the world editor (docs/design/world_sync.md): the server's NPCs put, moved, removed.
         void DrawWorldEditor();
         void SendWorldEdit(uint8_t action, uint64_t id, const std::string &config, bool atPlayer);
+        void SendWorldEditAt(uint8_t action, uint64_t id, const std::string &config, const float position[3], float heading, float scale = 1.0f);
+        // The world editor's gizmo (ImGuizmo) on the selected server object: moved or turned, the new
+        // place goes to the server when the mouse is let go.
+        enum class GizmoKind : uint8_t { None, Prop, Npc };
+        void SelectForGizmo(GizmoKind kind, uint64_t id);
+        void DrawWorldGizmo();
+        GizmoKind _gizmoKind = GizmoKind::None;
+        uint64_t _gizmoId    = 0;
+        std::string _gizmoName;
+        float _gizmoMatrix[16] {};
+        bool _gizmoDragging  = false;
+        enum class GizmoOp : uint8_t { Move, Turn, Scale };
+        GizmoOp _gizmoOp     = GizmoOp::Move; // W, E, R (scale: props only)
         bool _worldEditorVisible = false;
         char _worldEditorFilter[64] {};
         std::string _worldEditorConfig;
+        char _worldEditorPropFilter[64] {};
+        std::string _worldEditorProp;
         bool _lookEditorFilled  = false;
         Shared::Entities::PlayerLook _editLook;
         Shared::Entities::PlayerLook _wornLook; // the look our character was last given

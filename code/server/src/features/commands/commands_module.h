@@ -26,6 +26,10 @@ namespace AvatarMP::Features::Rules {
     class RulesModule;
 }
 
+namespace AvatarMP::Features::World {
+    class WorldModule;
+}
+
 namespace AvatarMP::Features::Commands {
     // The chat: lines relayed to everyone, "/" commands and the test endpoint's lines dispatched to
     // the feature that owns what they change, and the server's own lines (Say).
@@ -35,7 +39,7 @@ namespace AvatarMP::Features::Commands {
     // thread. Say may be called from either (it only broadcasts).
     class CommandsModule final {
       public:
-        CommandsModule(Server &server, Api::ApiModule &api, Bot::BotModule &bot, Rules::RulesModule &rules, Recording::RecordingService &recording);
+        CommandsModule(Server &server, Api::ApiModule &api, Bot::BotModule &bot, Rules::RulesModule &rules, Recording::RecordingService &recording, World::WorldModule &world);
 
         CommandsModule(const CommandsModule &)            = delete;
         CommandsModule &operator=(const CommandsModule &) = delete;
@@ -47,7 +51,9 @@ namespace AvatarMP::Features::Commands {
 
         // Tick thread: the lines POST /avatarmp/test queued since the last update.
         //   "bot <args>", "rec <args>" as /bot and /rec from the anchor player; "items <32 hex> ..."
-        //   the bot wears these items; "tp <x> <y> <z> [heading]" the anchor player teleported.
+        //   the bot wears these items; "tp <x> <y> <z> [heading]" the anchor player teleported;
+        //   "prop <name>" a server prop 3 m in front of the anchor player (not saved), "unprop" those
+        //   removed.
         void RunTestCommands();
 
       private:
@@ -59,5 +65,6 @@ namespace AvatarMP::Features::Commands {
         Bot::BotModule &_bot;
         Rules::RulesModule &_rules;
         Recording::RecordingService &_recording;
+        World::WorldModule &_world;
     };
 } // namespace AvatarMP::Features::Commands

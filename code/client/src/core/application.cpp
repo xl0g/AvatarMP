@@ -63,6 +63,7 @@
 
 #include <fmt/format.h>
 #include <imgui.h>
+#include <ImGuizmo.h>
 
 namespace AvatarMP::Core {
     std::unique_ptr<Application> gApplication;
@@ -837,6 +838,7 @@ namespace AvatarMP::Core {
             DrawNametags();
             GetChatBox().Render();
             if (_worldEditorVisible) {
+                DrawWorldGizmo();
                 DrawWorldEditor();
             }
             if (_lookEditorVisible) {
@@ -1290,6 +1292,152 @@ namespace AvatarMP::Core {
         Trace("world editor: action %u, NPC %llu, config %s", action, static_cast<unsigned long long>(id), config.c_str());
     }
 
+    void Application::SendWorldEditAt(uint8_t action, uint64_t id, const std::string &config, const float position[3], float heading, float scale) {
+        auto *net = GetNetworkingEngine()->GetNetworkClient();
+        if (!net || net->GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
+            return;
+        }
+        Shared::RPC::WorldEdit edit;
+        edit.action = action;
+        edit.id     = id;
+        edit.config = config;
+        std::copy(position, position + 3, std::begin(edit.position));
+        edit.heading = heading;
+        edit.scale   = scale;
+        net->BroadcastRPC(edit);
+        Trace("world editor: action %u on %llu (%s) to %.2f %.2f %.2f heading %.3f scale %.2f", action, static_cast<unsigned long long>(id), config.c_str(), position[0], position[1], position[2], heading, scale);
+    }
+
+    void Application::SelectForGizmo(GizmoKind kind, uint64_t id) {
+        _gizmoKind     = kind;
+        _gizmoId       = id;
+        _gizmoDragging = false;
+    }
+
+    void Application::DrawWorldGizmo() {
+        // The selected object as the server has it now (gone: deselected).
+        struct Target {
+            bool found = false;
+            std::string name;
+            float position[3] {};
+            float heading = 0.0f;
+            float scale   = 1.0f;
+        };
+        const auto find = [&](GizmoKind kind, uint64_t id) {
+            Target t;
+            if (kind == GizmoKind::Prop) {
+                for (const auto &p : _worldService.StreamedProps()) {
+                    if (p.id == id) {
+                        t = {true, p.name, {p.position[0], p.position[1], p.position[2]}, p.heading, p.scale};
+                    }
+                }
+            }
+            else if (kind == GizmoKind::Npc) {
+                for (const auto &n : _worldService.Streamed()) {
+                    if (n.id == id) {
+                        t = {true, n.config, {n.position[0], n.position[1], n.position[2]}, n.heading};
+                    }
+                }
+            }
+            return t;
+        };
+        float view[16], projection[16];
+        if (!Game::CameraMatrices(view, projection)) {
+            return;
+        }
+        const ImVec2 screen = ImGui::GetIO().DisplaySize;
+        // A window over the whole screen, behind the editor: the gizmo's draw list and its mouse.
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(screen);
+        ImGui::Begin("##world gizmo", nullptr,
+            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus
+                | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+        ImGuizmo::BeginFrame();
+        ImGuizmo::SetOrthographic(false);
+        ImGuizmo::SetDrawlist();
+        ImGuizmo::SetRect(0.0f, 0.0f, screen.x, screen.y);
+        const bool hovered = ImGui::IsWindowHovered();
+        if (hovered && !ImGui::GetIO().WantTextInput) {
+            if (ImGui::IsKeyPressed(ImGuiKey_W)) {
+                _gizmoOp = GizmoOp::Move;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_E)) {
+                _gizmoOp = GizmoOp::Turn;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_R)) {
+                _gizmoOp = GizmoOp::Scale;
+            }
+        }
+        // A click in the world, off the gizmo: the server object nearest to it on screen (60 px).
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !(_gizmoKind != GizmoKind::None && ImGuizmo::IsOver())) {
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            float best         = 60.0f;
+            GizmoKind kind     = GizmoKind::None;
+            uint64_t id        = 0;
+            const auto consider = [&](GizmoKind k, uint64_t i, const float *at) {
+                float x = 0.0f, y = 0.0f, depth = 0.0f;
+                if (Game::WorldToScreen(at, screen.x, screen.y, x, y, depth)) {
+                    const float d = std::hypot(x - mouse.x, y - mouse.y);
+                    if (d < best) {
+                        best = d;
+                        kind = k;
+                        id   = i;
+                    }
+                }
+            };
+            for (const auto &p : _worldService.StreamedProps()) {
+                consider(GizmoKind::Prop, p.id, p.position);
+            }
+            for (const auto &n : _worldService.Streamed()) {
+                const float chest[3] {n.position[0], n.position[1] + 1.0f, n.position[2]};
+                consider(GizmoKind::Npc, n.id, chest);
+            }
+            SelectForGizmo(kind, id);
+        }
+        const Target target = find(_gizmoKind, _gizmoId);
+        if (!target.found) {
+            _gizmoKind = GizmoKind::None;
+            ImGui::End();
+            return;
+        }
+        _gizmoName = target.name;
+        // Rows: right, up, forward (the heading about the vertical axis, as SpawnProp lays a prop),
+        // then the position. Rebuilt from the server's place unless being dragged.
+        if (!_gizmoDragging) {
+            const float k = target.scale, c = std::cos(target.heading) * k, s = std::sin(target.heading) * k;
+            const float m[16] {c, 0.0f, -s, 0.0f, 0.0f, k, 0.0f, 0.0f, s, 0.0f, c, 0.0f, target.position[0], target.position[1], target.position[2], 1.0f};
+            std::memcpy(_gizmoMatrix, m, sizeof(m));
+        }
+        const bool scaling              = _gizmoOp == GizmoOp::Scale && _gizmoKind == GizmoKind::Prop;
+        const ImGuizmo::OPERATION op    = scaling ? ImGuizmo::SCALE : (_gizmoOp == GizmoOp::Turn ? ImGuizmo::ROTATE_Y : ImGuizmo::TRANSLATE);
+        ImGuizmo::Manipulate(view, projection, op, ImGuizmo::LOCAL, _gizmoMatrix);
+        const bool using_ = ImGuizmo::IsUsing();
+        if (using_) {
+            _gizmoDragging = true;
+        }
+        else if (_gizmoDragging) {
+            // Let go: the new place to the server (which moves it for everyone).
+            _gizmoDragging      = false;
+            const float heading = std::atan2(_gizmoMatrix[8], _gizmoMatrix[10]);
+            const float at[3] {_gizmoMatrix[12], _gizmoMatrix[13], _gizmoMatrix[14]};
+            // Uniform: the axis dragged the most from the old scale decides.
+            float scale = target.scale;
+            for (int row = 0; row < 3; ++row) {
+                const float *r = _gizmoMatrix + row * 4;
+                const float len = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+                if (std::fabs(len - target.scale) > std::fabs(scale - target.scale)) {
+                    scale = len;
+                }
+            }
+            SendWorldEditAt(_gizmoKind == GizmoKind::Prop ? Shared::RPC::WorldEdit::MoveProp : Shared::RPC::WorldEdit::MoveNpc, _gizmoId, target.name, at, heading, std::clamp(scale, 0.05f, 20.0f));
+        }
+        float x = 0.0f, y = 0.0f, depth = 0.0f;
+        if (Game::WorldToScreen(target.position, screen.x, screen.y, x, y, depth)) {
+            ImGui::GetWindowDrawList()->AddText(ImVec2(x + 12.0f, y - 28.0f), IM_COL32(255, 230, 120, 255), (target.name + (_gizmoOp == GizmoOp::Turn ? "  [E] turn" : scaling ? "  [R] scale" : "  [W] move")).c_str());
+        }
+        ImGui::End();
+    }
+
     void Application::DrawWorldEditor() {
         ImGui::SetNextWindowSize(ImVec2(520.0f, 640.0f), ImGuiCond_FirstUseEver);
         if (!ImGui::Begin("World editor", &_worldEditorVisible)) {
@@ -1297,6 +1445,7 @@ namespace AvatarMP::Core {
             return;
         }
         ImGui::TextWrapped("What you put here is the server's: every player sees it, and the server keeps it (world.json). Allowed to the players in server.json \"editors\" (everyone while it is empty).");
+        ImGui::TextDisabled("Click a prop or NPC in the world (or Select below) for its gizmo: W move, E turn, R scale (props); let go to place it.");
         ImGui::SeparatorText("Put an NPC");
         ImGui::InputTextWithHint("##filter", "search a config (navi_, human_, wildlife_...)", _worldEditorFilter, sizeof(_worldEditorFilter));
         const auto names = Game::NpcConfigNames();
@@ -1348,12 +1497,79 @@ namespace AvatarMP::Core {
             ImGui::PushID(static_cast<int>(npc.id));
             ImGui::Text("%-44s %5.0f m", npc.config.c_str(), hasLocal ? distance(npc) : 0.0f);
             ImGui::SameLine();
+            if (ImGui::SmallButton(_gizmoKind == GizmoKind::Npc && _gizmoId == npc.id ? "Selected" : "Select")) {
+                SelectForGizmo(GizmoKind::Npc, npc.id);
+            }
+            ImGui::SameLine();
             if (ImGui::SmallButton("Move here")) {
                 SendWorldEdit(Shared::RPC::WorldEdit::MoveNpc, npc.id, npc.config, true);
             }
             ImGui::SameLine();
             if (ImGui::SmallButton("Remove")) {
                 SendWorldEdit(Shared::RPC::WorldEdit::RemoveNpc, npc.id, npc.config, false);
+            }
+            ImGui::PopID();
+        }
+
+        ImGui::SeparatorText("Put a prop");
+        ImGui::InputTextWithHint("##propfilter", "search a prop (Box, Harvestable_, crate...)", _worldEditorPropFilter, sizeof(_worldEditorPropFilter));
+        const auto propNames = Game::PropNames();
+        if (propNames.empty()) {
+            ImGui::TextDisabled("The props are read once you are in the world.");
+        }
+        else if (ImGui::BeginListBox("##props", ImVec2(-1.0f, 200.0f))) {
+            const std::string filter = _worldEditorPropFilter;
+            int shown                = 0;
+            for (const auto &name : propNames) {
+                if (!filter.empty() && name.find(filter) == std::string::npos) {
+                    continue;
+                }
+                if (++shown > 400) {
+                    ImGui::TextDisabled("... narrow the search");
+                    break;
+                }
+                if (ImGui::Selectable(name.c_str(), name == _worldEditorProp)) {
+                    _worldEditorProp = name;
+                }
+            }
+            ImGui::EndListBox();
+        }
+        ImGui::BeginDisabled(_worldEditorProp.empty());
+        if (ImGui::Button("Put the prop 3 m in front of me")) {
+            SendWorldEdit(Shared::RPC::WorldEdit::AddProp, 0, _worldEditorProp, true);
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", _worldEditorProp.empty() ? "pick a prop" : _worldEditorProp.c_str());
+
+        ImGui::SeparatorText("The server's props around you");
+        auto props              = _worldService.StreamedProps();
+        const auto propDistance = [&](const Features::World::WorldService::SeenProp &p) {
+            const float dx = p.position[0] - local.position[0], dy = p.position[1] - local.position[1], dz = p.position[2] - local.position[2];
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        };
+        if (hasLocal) {
+            std::sort(props.begin(), props.end(), [&](const auto &a, const auto &b) {
+                return propDistance(a) < propDistance(b);
+            });
+        }
+        if (props.empty()) {
+            ImGui::TextDisabled("None within 300 m.");
+        }
+        for (const auto &prop : props) {
+            ImGui::PushID(static_cast<int>(prop.id ^ 0x40000000u));
+            ImGui::Text("%-44s %5.0f m%s", prop.name.c_str(), hasLocal ? propDistance(prop) : 0.0f, prop.spawned ? "" : "  (not in our game)");
+            ImGui::SameLine();
+            if (ImGui::SmallButton(_gizmoKind == GizmoKind::Prop && _gizmoId == prop.id ? "Selected" : "Select")) {
+                SelectForGizmo(GizmoKind::Prop, prop.id);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Move here")) {
+                SendWorldEdit(Shared::RPC::WorldEdit::MoveProp, prop.id, prop.name, true);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Remove")) {
+                SendWorldEdit(Shared::RPC::WorldEdit::RemoveProp, prop.id, prop.name, false);
             }
             ImGui::PopID();
         }

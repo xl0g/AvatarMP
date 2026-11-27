@@ -30,7 +30,7 @@ namespace AvatarMP {
         _player           = std::make_unique<Features::Player::PlayerModule>(*this, *_bot, *_recordingService);
         _combat           = std::make_unique<Features::Combat::CombatModule>(*this, *_bot, *_recordingService);
         _api              = std::make_unique<Features::Api::ApiModule>(*this, *_player);
-        _commands         = std::make_unique<Features::Commands::CommandsModule>(*this, *_api, *_bot, *_rules, *_recordingService);
+        _commands         = std::make_unique<Features::Commands::CommandsModule>(*this, *_api, *_bot, *_rules, *_recordingService, *_world);
 
         _player->ConfigureStreaming();
         _api->RegisterEndpoints();

@@ -17,6 +17,9 @@ namespace AvatarMP::Shared::RPC {
             AddNpc    = 1, // config at position, heading
             RemoveNpc = 2, // the WorldNpc entity `id`
             MoveNpc   = 3, // the WorldNpc entity `id` to position, heading
+            AddProp    = 4, // the prop named `config` at position, heading
+            RemoveProp = 5, // the WorldProp entity `id`
+            MoveProp   = 6, // the WorldProp entity `id` to position, heading
         };
 
         uint8_t action = 0;
@@ -24,6 +27,7 @@ namespace AvatarMP::Shared::RPC {
         std::string config;
         float position[3] {};
         float heading = 0.0f;
+        float scale   = 1.0f; // props only
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
             bs->Serialize(write, action);
@@ -32,6 +36,7 @@ namespace AvatarMP::Shared::RPC {
                 bs->Serialize(write, value);
             }
             bs->Serialize(write, heading);
+            bs->Serialize(write, scale);
             uint32_t size = static_cast<uint32_t>(config.size());
             bs->Serialize(write, size);
             if (write) {

@@ -7,6 +7,7 @@
 #include "features/player/player_snapshot.h"
 #include "features/recording/recording_service.h"
 #include "features/rules/rules_module.h"
+#include "features/world/world_module.h"
 
 #include "shared/features/player/player_entity.h"
 #include "shared/rpc/player_action.h"
@@ -27,8 +28,8 @@ namespace AvatarMP::Features::Commands {
     using Player::PlayerSnapshot;
     using Player::Snapshot;
 
-    CommandsModule::CommandsModule(Server &server, Api::ApiModule &api, Bot::BotModule &bot, Rules::RulesModule &rules, Recording::RecordingService &recording)
-        : _server(server), _api(api), _bot(bot), _rules(rules), _recording(recording) {}
+    CommandsModule::CommandsModule(Server &server, Api::ApiModule &api, Bot::BotModule &bot, Rules::RulesModule &rules, Recording::RecordingService &recording, World::WorldModule &world)
+        : _server(server), _api(api), _bot(bot), _rules(rules), _recording(recording), _world(world) {}
 
     void CommandsModule::Say(const std::string &text) {
         if (auto *net = _server.GetNetworkingEngine()->GetNetworkServer()) {
@@ -77,6 +78,26 @@ namespace AvatarMP::Features::Commands {
             }
             else if (word == "items") {
                 _bot.SetItems(args);
+            }
+            else if (word == "unprop") {
+                _world.RemoveTestProps();
+            }
+            else if (word == "prop" && !args.empty()) {
+                auto *replication = Replication(_server);
+                std::optional<PlayerSnapshot> anchor;
+                if (replication) {
+                    if (const auto player = replication->GetWorld().Read<Shared::Entities::PlayerEntity>(_bot.AnchorId())) {
+                        anchor = Snapshot(*player);
+                    }
+                }
+                if (!anchor) {
+                    Framework::Logging::GetLogger("AvatarMP")->warn("test: prop: no anchor player");
+                    continue;
+                }
+                const glm::quat &q  = anchor->rotation;
+                const float heading = std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+                const float at[3] {anchor->position.x + 3.0f * std::sin(heading), anchor->position.y, anchor->position.z + 3.0f * std::cos(heading)};
+                _world.AddTestProp(args[0], at, heading);
             }
             // tp <x> <y> <z> [heading]: the anchor player teleported there by their game (a recording
             // replayed where it was made, on its own terrain, rather than moved beside them).
