@@ -447,3 +447,20 @@ the pose of the Na'vi bone of the same name (rotations as they are, the human's 
   bone count: 192 = Na'vi player, 411 = the human). Mode 1 (motion from the rest pose `res+0x2840`) not
   needed so far.
 - Writing into `+0x1410` (translations) by mistake gave a scrambled body: check the array before writing.
+
+### 11.3 Follow, hide, camera; what is left (2026-11-27) [live]
+
+- Agent -> animation instance: `(*(agent+0x388))->vf+0x158(controller, &out)` (as `0x143794440` does).
+- The human follows the Na'vi: server agent placed every server tick, client replica every frame after
+  its update (`PlaceEntity`); its phantoms out of physics every frame (no more pushing); the Na'vi hidden
+  every frame (`0x143819850(agent, 0)`); the human camera forced on (`ForceHumanCamera`).
+- Translations (`+0x1410`) are laid out like the rotations: an unused first float, then x, y (up), z.
+  The two skeletons have the same pelvis height at rest (1.5994): the human's smaller look is not in its
+  skeleton. Root and pelvis translations are copied (climbing and jumping move the body off the agent).
+  The resource's rest rows `+0x2840` written as local translations scrambled the body: not that.
+- The pose is written right after the graph evaluation `0x1418CDDA0(graph, ctx, pose = instance+0x11F0)`,
+  before the instance's post-processing; the 27 shared twist/bend bones are not copied.
+- Left (user, capture): a dark mesh stretched from the left hip to the knee, idle too (likely gear or a
+  sling on human-only bones that keep the NPC's own pose); the player's weapon is not in the human's
+  hands (the NPC's own rifle shows instead). Next: the parent list (`0x14181C1F0(res)`) to see which
+  human-only bones hang where, and the NPC's own weapon off / ours attached to its weapon bones.
