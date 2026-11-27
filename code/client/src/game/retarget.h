@@ -11,6 +11,8 @@ namespace AvatarMP::Game {
     // rotations of the target's pose.
     bool InitRetarget();
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale);
+    // The animation instances to use, when the agents' were not found (test).
+    void SetRetargetInstances(uintptr_t targetInstance, uintptr_t sourceInstance);
 
 
     // From the animation update hook (game/player_clone.cpp), before and after the game's update of

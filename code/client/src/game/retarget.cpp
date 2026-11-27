@@ -8,6 +8,7 @@
 #include <MinHook.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -28,6 +29,42 @@ namespace AvatarMP::Game {
             int source;
             int target;
         };
+
+        // Quaternions as the pose holds them: x, y, z, w.
+        struct Quat {
+            float x, y, z, w;
+        };
+        Quat Mul(const Quat &a, const Quat &b) {
+            return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+                a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+        }
+        Quat Conj(const Quat &q) {
+            return {-q.x, -q.y, -q.z, q.w};
+        }
+        // From a row-major rotation (rows = the bone's axes, row vectors), as the game's 4x4.
+        Quat FromRows(const float *m) {
+            const float m00 = m[0], m01 = m[1], m02 = m[2], m10 = m[4], m11 = m[5], m12 = m[6], m20 = m[8], m21 = m[9], m22 = m[10];
+            const float trace = m00 + m11 + m22;
+            Quat q {};
+            if (trace > 0.0f) {
+                const float s = std::sqrt(trace + 1.0f) * 2.0f;
+                q = {(m12 - m21) / s, (m20 - m02) / s, (m01 - m10) / s, 0.25f * s};
+            }
+            else if (m00 > m11 && m00 > m22) {
+                const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+                q = {0.25f * s, (m01 + m10) / s, (m20 + m02) / s, (m12 - m21) / s};
+            }
+            else if (m11 > m22) {
+                const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+                q = {(m01 + m10) / s, 0.25f * s, (m12 + m21) / s, (m20 - m02) / s};
+            }
+            else {
+                const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+                q = {(m20 + m02) / s, (m12 + m21) / s, 0.25f * s, (m01 - m10) / s};
+            }
+            return q;
+        }
+        std::vector<Quat> gSourceRest, gTargetRest; // each skeleton's rest local rotations, by bone
 
         std::mutex gMutex;
         uintptr_t gTarget = 0, gSource = 0;
@@ -96,6 +133,38 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The skeleton's rest local transforms (*(res+0x2840), 4x4 per bone, 0x143D99B10) as rotations.
+        bool ReadRestMatrices(uintptr_t agent, std::vector<float> &out, uint32_t count) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            const float *rest    = nullptr;
+            __try {
+                const uintptr_t holderObject = agent + kHolder;
+                const auto vf0               = (*reinterpret_cast<uintptr_t(__fastcall *const *const *)(uintptr_t)>(holderObject))[0];
+                const uintptr_t holder       = vf0(holderObject);
+                const uintptr_t skeleton     = holder ? reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t, uint32_t)>(base + kSkeletonOfRva)(holder, 0) : 0;
+                rest                         = skeleton ? *reinterpret_cast<const float *const *>(skeleton + 0x2840) : nullptr;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+            if (!rest) {
+                return false;
+            }
+            out.assign(rest, rest + count * 16);
+            return true;
+        }
+
+        void ReadRest(uintptr_t agent, uint32_t count, std::vector<Quat> &out) {
+            std::vector<float> matrices;
+            out.clear();
+            if (!count || !ReadRestMatrices(agent, matrices, count)) {
+                return;
+            }
+            for (uint32_t i = 0; i < count; ++i) {
+                out.push_back(FromRows(matrices.data() + i * 16));
+            }
+        }
+
         void BuildPairs(uintptr_t target, uintptr_t source) {
             std::vector<std::pair<int, int>> sourceMap, targetMap;
             gPairs.clear();
@@ -118,6 +187,9 @@ namespace AvatarMP::Game {
             std::sort(gPairs.begin(), gPairs.end(), [](const Pair &a, const Pair &b) {
                 return a.source < b.source;
             });
+            ReadRest(source, static_cast<uint32_t>(sourceMap.size()), gSourceRest);
+            ReadRest(target, static_cast<uint32_t>(targetMap.size()), gTargetRest);
+            Core::Trace("retarget: rest poses read: source %zu, target %zu", gSourceRest.size(), gTargetRest.size());
             gSourcePelvis = BoneIndex(source, "C_pelvis");
             gTargetPelvis = BoneIndex(target, "C_pelvis");
             Core::Trace("retarget: %zu shared bones of %zu (source) and %zu (target); pelvis %d -> %d", gPairs.size(), sourceMap.size(), targetMap.size(), gSourcePelvis, gTargetPelvis);
@@ -201,7 +273,9 @@ namespace AvatarMP::Game {
     namespace {
         constexpr uintptr_t kEvalRva          = 0x18CDB90; // (instance, frame, ...) per character, job thread
         constexpr uint8_t kEvalStart[]        = {0x48, 0x8B, 0xC4, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00};
-        constexpr uintptr_t kPoseRotations    = 0x1410; // instance: {quat* data; u32 count}, local rotations
+        // instance: {vec4* data; u32 count} each, per bone: +0x1410 translations, +0x1420 rotations
+        // (unit quaternions, w first), +0x1430 scales (read live, 2026-11-27).
+        constexpr uintptr_t kPoseRotations    = 0x1420;
         using Eval_t                          = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
         Eval_t Eval_original                  = nullptr;
         std::mutex gEvalMutex;
@@ -209,7 +283,11 @@ namespace AvatarMP::Game {
         uintptr_t gSourceInstance = 0, gTargetInstance = 0;
         std::vector<float> gSourceRotations; // the source's last local rotations, 4 floats a bone
         std::vector<Pair> gEvalPairs;        // gPairs as of the last SetRetargetTest, under gEvalMutex
+        std::vector<Quat> gEvalSourceRest, gEvalTargetRest;
         uint32_t gEvalApplied = 0;
+        // 0: the source's local rotation as it is; 1: its motion from its rest pose onto the target's.
+        // Switched live (console: wi <traced address> 0|1).
+        uint32_t gRetargetMode = 0;
 
         bool RotationsOf(uintptr_t instance, float **data, uint32_t *count) {
             __try {
@@ -242,13 +320,37 @@ namespace AvatarMP::Game {
             float *rotations = nullptr;
             uint32_t count   = 0;
             if (instance == gSourceInstance && RotationsOf(instance, &rotations, &count)) {
+                // Moving? the source's rotations against the last ones (traced now and then).
+                static uint32_t evaluations = 0, changed = 0;
+                ++evaluations;
+                if (gSourceRotations.size() == count * 4 && std::memcmp(gSourceRotations.data(), rotations, count * 16) != 0) {
+                    ++changed;
+                }
+                if (evaluations % 600 == 0) {
+                    Core::Trace("retarget: source evaluated %u times, its rotations changed %u times", evaluations, changed);
+                }
                 gSourceRotations.assign(rotations, rotations + count * 4);
             }
             else if (instance == gTargetInstance && !gSourceRotations.empty() && RotationsOf(instance, &rotations, &count)) {
+                // target = rest_target * (rest_source^-1 * source): the source's motion from its rest
+                // pose, put on the target's rest pose (the two skeletons do not rest alike).
                 for (const Pair &pair : gEvalPairs) {
-                    if (pair.target < static_cast<int>(count) && pair.source * 4 + 3 < static_cast<int>(gSourceRotations.size())) {
-                        std::memcpy(rotations + pair.target * 4, gSourceRotations.data() + pair.source * 4, sizeof(float) * 4);
+                    if (pair.target >= static_cast<int>(count) || pair.source * 4 + 3 >= static_cast<int>(gSourceRotations.size()) || pair.source >= static_cast<int>(gEvalSourceRest.size())
+                        || pair.target >= static_cast<int>(gEvalTargetRest.size())) {
+                        continue;
                     }
+                    const float *sq = gSourceRotations.data() + pair.source * 4; // w, x, y, z
+                    float *tq       = rotations + pair.target * 4;
+                    if (gRetargetMode == 0) {
+                        std::memcpy(tq, sq, sizeof(float) * 4);
+                        continue;
+                    }
+                    const Quat motion = Mul(Conj(gEvalSourceRest[pair.source]), Quat {sq[1], sq[2], sq[3], sq[0]});
+                    const Quat result = Mul(gEvalTargetRest[pair.target], motion);
+                    tq[0] = result.w;
+                    tq[1] = result.x;
+                    tq[2] = result.y;
+                    tq[3] = result.z;
                 }
                 if (++gEvalApplied == 1 || gEvalApplied % 600 == 0) {
                     Core::Trace("retarget: %u evaluations retargeted (%u target bones)", gEvalApplied, count);
@@ -279,6 +381,31 @@ namespace AvatarMP::Game {
                     return value;
                 }
             }
+            // The other way: an instance that points back at the agent or at its char state.
+            uintptr_t state = 0;
+            ReadPointer(agent + kCharState, &state);
+            for (const uintptr_t instance : seen) {
+                for (uintptr_t offset = 0; offset < 0x3000; offset += 8) {
+                    uintptr_t value = 0;
+                    if (!ReadPointer(instance + offset, &value)) {
+                        break;
+                    }
+                    if (value == agent || (state && value == state)) {
+                        Core::Trace("retarget: agent %p's animation instance %p: instance+0x%llx holds the %s", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(instance),
+                            static_cast<unsigned long long>(offset), value == agent ? "agent" : "char state");
+                        return instance;
+                    }
+                }
+            }
+            for (const uintptr_t instance : seen) {
+                float *rotations = nullptr;
+                uint32_t count   = 0;
+                uintptr_t graph  = 0;
+                ReadPointer(instance + 0x60, &graph);
+                if (RotationsOf(instance, &rotations, &count)) {
+                    Core::Trace("retarget:   instance %p: %u bones, graph %p", reinterpret_cast<void *>(instance), count, reinterpret_cast<void *>(graph));
+                }
+            }
             Core::Trace("retarget: no animation instance found for agent %p (%zu seen)", reinterpret_cast<void *>(agent), seen.size());
             return 0;
         }
@@ -299,6 +426,16 @@ namespace AvatarMP::Game {
         return status == MH_OK;
     }
 
+    void SetRetargetInstances(uintptr_t targetInstance, uintptr_t sourceInstance) {
+        std::lock_guard evalLock(gEvalMutex);
+        gTargetInstance = targetInstance;
+        gSourceInstance = sourceInstance;
+        gSourceRotations.clear();
+        gEvalApplied = 0;
+        Core::Trace("retarget: instances set by hand: target %p, source %p; mode switch at %p", reinterpret_cast<void *>(targetInstance), reinterpret_cast<void *>(sourceInstance),
+            static_cast<void *>(&gRetargetMode));
+    }
+
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale) {
         std::lock_guard lock(gMutex);
         gTarget = target;
@@ -315,7 +452,9 @@ namespace AvatarMP::Game {
             gTargetInstance = targetInstance;
             gSourceInstance = sourceInstance;
             gSourceRotations.clear();
-            gEvalPairs   = gPairs;
+            gEvalPairs      = gPairs;
+            gEvalSourceRest = gSourceRest;
+            gEvalTargetRest = gTargetRest;
             gEvalApplied = 0;
         }
         gTarget = 0; // the matrix copy (11.1: not the drawn pose) is off

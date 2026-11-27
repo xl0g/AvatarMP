@@ -431,3 +431,19 @@ the pose of the Na'vi bone of the same name (rotations as they are, the human's 
   (`crash_anim_after_gender.md`: evaluation context, per-clip bone channel lists `*(pose+0x278)`, bone
   mask `pose+0x250`, clip sampler `0x14179B530`). That is where the local rotations of each bone are, the
   right place to retarget by name (local rotations copied, the human's own bone lengths kept).
+
+### 11.2 Runtime retarget works (2026-11-27) [live]
+
+**A human NPC plays the Na'vi player's animations, live** (user: "it plays my animations well").
+- The animated pose is the **animation instance's local pose**, written by the per-character evaluation
+  `0x1418CDB90(instance, ...)` (job threads, once a frame): `instance+0x1410` translations,
+  **`+0x1420` rotations (unit quaternions, w first)**, `+0x1430` scales, each `{vec4* data; u32 count}`
+  indexed by skeleton bone. Rotations of most bones are near identity.
+- `game/retarget.cpp`: hook on `0x1418CDB90`; after the source's evaluation its rotations are kept, after
+  the target's the 98 bones shared by name get the source's rotation **as it is** (mode 0). The human's
+  own translations (its bone lengths) are left: it keeps its proportions. One frame of lag at most (the
+  source may be evaluated after the target).
+- Not found yet: the link agent -> animation instance (neither holds the other directly; matched here by
+  bone count: 192 = Na'vi player, 411 = the human). Mode 1 (motion from the rest pose `res+0x2840`) not
+  needed so far.
+- Writing into `+0x1410` (translations) by mistake gave a scrambled body: check the array before writing.
