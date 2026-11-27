@@ -666,6 +666,15 @@ namespace AvatarMP::Features::Player {
                     Core::Checks::Record("replica.place", gap < 2.0f, gap, "player %llu's replica %.2f m from its character (%.1f %.1f %.1f / %.1f %.1f %.1f), moved by %s, teleport state %d", U(character.playerId), gap,
                         replicaAt[0], replicaAt[1], replicaAt[2], at[0], at[1], at[2], Game::IsNativelyMoved(character.playerId) ? "its movement blocks" : "teleports", Game::TeleportState(character.agent));
                 }
+                // The on-foot block itself reaches the replica (relayed only as forwarded copies,
+                // docs/re/native/replication.md 6.4): left at zero, the replica slid in idle.
+                float block[3] {}, replicaBlock[3] {};
+                if (Game::IsNativelyMoved(character.playerId) && Game::ReadOnFootBlockPosition(character.agent, block) && Game::ReadOnFootBlockPosition(replica, replicaBlock)) {
+                    const float dx = block[0] - replicaBlock[0], dy = block[1] - replicaBlock[1], dz = block[2] - replicaBlock[2];
+                    const float gap = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    Core::Checks::Record("replica.walk", gap < 2.0f, gap, "player %llu's replica on-foot block %.2f m from its character's (%.1f %.1f %.1f / %.1f %.1f %.1f)", U(character.playerId), gap,
+                        replicaBlock[0], replicaBlock[1], replicaBlock[2], block[0], block[1], block[2]);
+                }
             }
         }
         if (now - _lastSummaryAt >= 5000 && (!_jobs.empty() || !_staged.empty() || _deferredSinceSummary || !_leaving.empty())) {

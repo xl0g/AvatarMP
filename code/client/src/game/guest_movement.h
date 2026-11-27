@@ -31,12 +31,16 @@ namespace AvatarMP::Game {
     // The kind of a remote player's latest block and its age (false: none yet).
     bool LatestRemoteMovement(uint64_t playerId, MovementKind *kind, uint64_t *ageMs);
 
-    // Server thread: hands the player's latest on-foot block to the game's receiver for their
-    // character. False when there is none fresh, or it is too far from the character (a teleport is
-    // due). shown: the player's shown (replicated) position, to rebase the blocks of a replay moved
-    // elsewhere (may be null). position: where the block puts the character.
     // Hooks the game's per-record collect, where DriveOnFoot's forwarded copies go in.
     bool InitOnFootForward();
+    // The position in an agent's on-foot block (server agent or client replica; false: no block).
+    // For the replica.walk check: the replica's must follow the character's.
+    bool ReadOnFootBlockPosition(uintptr_t agent, float *position);
+    // Server thread: hands the player's latest on-foot block to the game's receiver for their
+    // character, and a copy to the observers (ForwardOnFoot). False when there is none fresh, or it
+    // is too far from the character (a teleport is due). shown: the player's shown (replicated)
+    // position, to rebase the blocks of a replay moved elsewhere (may be null). position: where the
+    // block puts the character.
     bool DriveOnFoot(uintptr_t agent, uint64_t playerId, const float *shown, float *position);
 
     // Server thread: the player's latest riding (Riding) or flying (Flying) block into the

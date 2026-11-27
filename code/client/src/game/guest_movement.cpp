@@ -1208,6 +1208,23 @@ namespace AvatarMP::Game {
         return true;
     }
 
+    bool ReadOnFootBlockPosition(uintptr_t agent, float *position) {
+        if (!agent || !Resolve()) {
+            return false;
+        }
+        const uintptr_t block = BlockOf(agent, InfoOf(MovementKind::OnFoot)->descRva);
+        if (!block) {
+            return false;
+        }
+        __try {
+            std::memcpy(position, reinterpret_cast<const void *>(block + 0x48), 12);
+            return true;
+        }
+        __except (AVATARMP_EXCEPT) {
+            return false;
+        }
+    }
+
     bool InitOnFootForward() {
         const auto base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const auto target = base + kCollectStateRva;
