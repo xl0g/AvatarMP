@@ -5,6 +5,8 @@
 #include "core/crash.h"
 #include "core/trace.h"
 
+#include <MinHook.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -121,6 +123,16 @@ namespace AvatarMP::Game {
             Core::Trace("retarget: %zu shared bones of %zu (source) and %zu (target); pelvis %d -> %d", gPairs.size(), sourceMap.size(), targetMap.size(), gSourcePelvis, gTargetPelvis);
         }
 
+        bool ReadPointer(uintptr_t address, uintptr_t *out) {
+            __try {
+                *out = *reinterpret_cast<const uintptr_t *>(address);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         struct Bones {
             float *matrices;
             int count;
@@ -185,63 +197,106 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    // --- The animated pose: the animation instance's local pose after its evaluation ---
     namespace {
-        std::atomic<uintptr_t> gGuardPage {0};
-        std::atomic<int> gGuardLeft {0};
-        PVOID gGuardHandler = nullptr;
+        constexpr uintptr_t kEvalRva          = 0x18CDB90; // (instance, frame, ...) per character, job thread
+        constexpr uint8_t kEvalStart[]        = {0x48, 0x8B, 0xC4, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00};
+        constexpr uintptr_t kPoseRotations    = 0x1410; // instance: {quat* data; u32 count}, local rotations
+        using Eval_t                          = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+        Eval_t Eval_original                  = nullptr;
+        std::mutex gEvalMutex;
+        std::vector<std::pair<uintptr_t, uint64_t>> gSeen; // instances evaluated lately, when
+        uintptr_t gSourceInstance = 0, gTargetInstance = 0;
+        std::vector<float> gSourceRotations; // the source's last local rotations, 4 floats a bone
+        std::vector<Pair> gEvalPairs;        // gPairs as of the last SetRetargetTest, under gEvalMutex
+        uint32_t gEvalApplied = 0;
 
-        LONG CALLBACK GuardHandler(EXCEPTION_POINTERS *info) {
-            if (info->ExceptionRecord->ExceptionCode != STATUS_GUARD_PAGE_VIOLATION) {
-                return EXCEPTION_CONTINUE_SEARCH;
+        bool RotationsOf(uintptr_t instance, float **data, uint32_t *count) {
+            __try {
+                *data  = *reinterpret_cast<float *const *>(instance + kPoseRotations);
+                *count = *reinterpret_cast<const uint32_t *>(instance + kPoseRotations + 8);
+                return *data && *count && *count < 2048;
             }
-            const uintptr_t page    = gGuardPage.load();
-            const uintptr_t address = info->ExceptionRecord->ExceptionInformation[1];
-            if (!page || address < page || address >= page + 0x1000) {
-                return EXCEPTION_CONTINUE_SEARCH;
+            __except (AVATARMP_EXCEPT) {
+                return false;
             }
-            const bool write   = info->ExceptionRecord->ExceptionInformation[0] == 1;
-            static std::atomic<int> reads {0};
-            if (!write && reads.fetch_add(1) >= 12) {
-                return EXCEPTION_CONTINUE_EXECUTION; // readers: the first dozen traced only
+        }
+
+        void __fastcall EvalHook(uintptr_t instance, uintptr_t frame, uintptr_t a3, uintptr_t a4) {
+            Eval_original(instance, frame, a3, a4);
+            std::lock_guard lock(gEvalMutex);
+            const uint64_t now = GetTickCount64();
+            if (gSeen.size() < 512) {
+                bool known = false;
+                for (auto &seen : gSeen) {
+                    if (seen.first == instance) {
+                        seen.second = now;
+                        known       = true;
+                        break;
+                    }
+                }
+                if (!known) {
+                    gSeen.emplace_back(instance, now);
+                }
             }
-            const uintptr_t rip = info->ContextRecord->Rip;
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            const uintptr_t ret  = *reinterpret_cast<const uintptr_t *>(info->ContextRecord->Rsp);
-            Core::Trace("pose probe: %s of %p at %p (afop+%llx), thread %lu, [rsp] %p", write ? "WRITE" : "read", reinterpret_cast<void *>(address), reinterpret_cast<void *>(rip),
-                static_cast<unsigned long long>(rip - base), GetCurrentThreadId(), reinterpret_cast<void *>(ret));
-            // The guard went with this access: armed again for the next writes (single step would be
-            // needed to re-arm after the instruction; re-armed from the next frame instead).
-            if (write && gGuardLeft.fetch_sub(1) <= 1) {
-                gGuardPage = 0;
+            float *rotations = nullptr;
+            uint32_t count   = 0;
+            if (instance == gSourceInstance && RotationsOf(instance, &rotations, &count)) {
+                gSourceRotations.assign(rotations, rotations + count * 4);
             }
-            return EXCEPTION_CONTINUE_EXECUTION;
+            else if (instance == gTargetInstance && !gSourceRotations.empty() && RotationsOf(instance, &rotations, &count)) {
+                for (const Pair &pair : gEvalPairs) {
+                    if (pair.target < static_cast<int>(count) && pair.source * 4 + 3 < static_cast<int>(gSourceRotations.size())) {
+                        std::memcpy(rotations + pair.target * 4, gSourceRotations.data() + pair.source * 4, sizeof(float) * 4);
+                    }
+                }
+                if (++gEvalApplied == 1 || gEvalApplied % 600 == 0) {
+                    Core::Trace("retarget: %u evaluations retargeted (%u target bones)", gEvalApplied, count);
+                }
+            }
+        }
+
+        // The agent's animation instance: one of the instances evaluated lately that the agent points
+        // at (its own memory only: following its pointers may touch the game's guard pages).
+        uintptr_t FindInstance(uintptr_t agent) {
+            std::vector<uintptr_t> seen;
+            {
+                std::lock_guard lock(gEvalMutex);
+                for (const auto &entry : gSeen) {
+                    seen.push_back(entry.first);
+                }
+            }
+            const auto isSeen = [&](uintptr_t value) {
+                return std::find(seen.begin(), seen.end(), value) != seen.end();
+            };
+            for (uintptr_t offset = 0; offset < 0x2000; offset += 8) {
+                uintptr_t value = 0;
+                if (!ReadPointer(agent + offset, &value)) {
+                    break;
+                }
+                if (isSeen(value)) {
+                    Core::Trace("retarget: agent %p's animation instance %p at +0x%llx", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(value), static_cast<unsigned long long>(offset));
+                    return value;
+                }
+            }
+            Core::Trace("retarget: no animation instance found for agent %p (%zu seen)", reinterpret_cast<void *>(agent), seen.size());
+            return 0;
         }
     } // namespace
 
-    void ProbePoseWriter(uintptr_t agent, int writes) {
-        Bones bones {};
-        const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        if (!ReadBones(agent, bones, *reinterpret_cast<const float *>(base + kSectorScaleRva))) {
-            Core::Trace("pose probe: no bones for %p", reinterpret_cast<void *>(agent));
-            return;
+    bool InitRetarget() {
+        const auto base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const auto target = base + kEvalRva;
+        if (std::memcmp(reinterpret_cast<const void *>(target), kEvalStart, sizeof(kEvalStart)) != 0) {
+            Core::Trace("retarget: animation evaluation does not start as expected: not hooked");
+            return false;
         }
-        if (!gGuardHandler) {
-            gGuardHandler = AddVectoredExceptionHandler(1, &GuardHandler);
+        const MH_STATUS status = MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<void *>(&EvalHook), reinterpret_cast<void **>(&Eval_original));
+        if (status == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(target));
         }
-        const uintptr_t page = reinterpret_cast<uintptr_t>(bones.matrices) & ~static_cast<uintptr_t>(0xFFF);
-        gGuardLeft           = writes;
-        gGuardPage           = page;
-        DWORD old            = 0;
-        const BOOL ok        = VirtualProtect(reinterpret_cast<void *>(page), 0x1000, PAGE_READWRITE | PAGE_GUARD, &old);
-        Core::Trace("pose probe: page %p of %p's matrices %p guarded: %s", reinterpret_cast<void *>(page), reinterpret_cast<void *>(agent), static_cast<void *>(bones.matrices), ok ? "yes" : "NO");
-    }
-
-    void RearmPoseProbe() {
-        const uintptr_t page = gGuardPage.load();
-        if (page && gGuardLeft.load() > 0) {
-            DWORD old = 0;
-            VirtualProtect(reinterpret_cast<void *>(page), 0x1000, PAGE_READWRITE | PAGE_GUARD, &old);
-        }
+        Core::Trace("retarget: animation evaluation at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
+        return status == MH_OK;
     }
 
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale) {
@@ -253,6 +308,17 @@ namespace AvatarMP::Game {
         if (target && source) {
             BuildPairs(target, source);
         }
+        const uintptr_t targetInstance = target ? FindInstance(target) : 0;
+        const uintptr_t sourceInstance = source ? FindInstance(source) : 0;
+        {
+            std::lock_guard evalLock(gEvalMutex);
+            gTargetInstance = targetInstance;
+            gSourceInstance = sourceInstance;
+            gSourceRotations.clear();
+            gEvalPairs   = gPairs;
+            gEvalApplied = 0;
+        }
+        gTarget = 0; // the matrix copy (11.1: not the drawn pose) is off
         Core::Trace("retarget: test %s (target %p, source %p, scale %.2f)", target ? "on" : "off", reinterpret_cast<void *>(target), reinterpret_cast<void *>(source), gScale);
     }
 
@@ -278,7 +344,6 @@ namespace AvatarMP::Game {
         if (!agent) {
             return;
         }
-        RearmPoseProbe();
         std::lock_guard lock(gMutex);
         if (agent != gTarget || gPairs.size() < 20 || !gHasWritten) {
             return;

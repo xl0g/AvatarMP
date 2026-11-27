@@ -7,11 +7,11 @@ namespace AvatarMP::Game {
     // `target` agent's animation update, each of its bones that has a namesake in `source`'s skeleton
     // takes the source bone's rotation; its position is the source bone's offset from the source pelvis
     // times `scale`, from the target's own pelvis. Client agents. target 0: off.
+    // Hooks the per-character animation evaluation (0x1418CDB90), where the retarget writes the local
+    // rotations of the target's pose.
+    bool InitRetarget();
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale);
 
-    // Probe: who writes `agent`'s bone matrices. The page holding them is guarded; each write to it
-    // (up to `writes` of them, the guard re-armed after each) traces the instruction's address.
-    void ProbePoseWriter(uintptr_t agent, int writes);
 
     // From the animation update hook (game/player_clone.cpp), before and after the game's update of
     // `agent`. Before: whether what we wrote last frame was still there (who else writes the pose).

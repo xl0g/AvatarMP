@@ -1566,8 +1566,8 @@ namespace AvatarMP::Game {
         InitEntityStates();
         InitRelayProbe();
         InitOnFootForward();
+        InitRetarget();
         Core::Trace("retarget: test entry SetRetargetTest at %p (console: call <it> <target> <source> f:<scale>)", reinterpret_cast<void *>(&SetRetargetTest));
-        Core::Trace("pose probe: entry ProbePoseWriter at %p (console: call <it> <agent> <writes>)", reinterpret_cast<void *>(&ProbePoseWriter));
         gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const auto target = FindPattern("48 89 5C 24 18 57 48 83 EC 20 48 8B F9 48 8D 4C");
         if (!target) {
