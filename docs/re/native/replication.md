@@ -309,6 +309,23 @@ then copy.
 
 ### 6.3 Send and throttle [code `0x142A5F990`]
 
+**Correction 2026-11-27 (full Ghidra analysis):** `C` is the entity's replication record
+(`FUN_142a6ea40(registry, &guid)`), and `C+0x130` is a **tree keyed by block id**, not an array:
+node `+0x20` = id (u16, `desc+0xD4`), `+0x28` = last send time; lookup `0x142970900` [code]. That is
+why reading `C+0x130 + 8*id` live gave nonsense.
+
+Callers [code]: `0x142A0B510` sends one entity to **one peer** (mode `param_2 = 1`, category mask
+`0xF4`, `param_3` = 2 on the first send to that peer, else 0); `0x142A91FD0` builds the full state
+(masks `3`, `0x100`, `4`); `0x142A5EF10` (`5`, `0xF4`), `0x142A5EF60` (`3`, `0x103`), `0x142A661A0`
+(`6`, `0x103`). In mode 1 two sources are sent:
+
+1. the record's **dirty blocks** (`C+0x80` list, per block `thunk 0x14F6548E0`, virtualized), with
+   the throttle below;
+2. the record's **forward list `C+0x150`** (0x50-byte entries), filtered by `desc+0xBC & mask`
+   (mask `0x100`: `desc+0xB8 == 0` and `desc+0xBC & 3 == 0`; mask `3`: skipped when
+   `desc+0xB8 == 0`).
+
+
 Per container and per block: sent if the block is dirty or `desc+0xC8 == 2`. For `desc+0xC8 ∈
 {1, 2}` on normal (non-initial) sends: **skipped while `now − C+0x130[id] < desc+0xC0`**, and
 `C+0x130[id] = now` after each send (`0x142A5FC10`). Riding and on-foot: 100 ms, so at most 10 Hz.
@@ -324,6 +341,34 @@ no riding on observers, `0x142A65340(C, 11)` after `MountUp` is the candidate fi
 Header written with each message (`param_6+0x30`): container GUID (`C+0x2F8/+0x300`), send time
 twice (`hdr+0x20/+0x28` on the receiver), `C+0x320` [code: layout; that the clock callback
 `*(C+0x40)` is the network-synced clock is inferred].
+
+### 6.4 Two relay paths: state (`desc+0xCC == 0`) and forwarded messages (`desc+0xCC == 1`) [code]
+
+Descriptor constructor (on-foot `0x142AFAAE0`, riding `0x142B55070`, 0xE0 bytes): `+0xB8 = 1`,
+`+0xBC = 1`, `+0xC0 = 100`, `+0xC4 = 0`, `+0xC8 = 1`, `+0xD0 = 1`, `+0xD4 = id`, `+0xD8 = 0`,
+`+0xDC = 0x10000`, `+0xDE = 1`, `+0xDF = 0`. **The only difference between on-foot (9) and riding
+(11) is `+0xCC`: 1 for on-foot, 0 for riding.** The per-type declare functions (`0x142994D40`,
+`0x1429B27F0`) only declare variables. Whether something later changes `+0xBC` was not read: read it
+live.
+
+Server receive `0x142A74850` (`BShared_ReplicationNetworkProcessor.cpp`, payload from a peer): for
+each block entry of the payload, `0x142A89930(C, hdr, entry)` applies it (thunk `0x14F5F25B0`, or
+queued on `C+0x2A8` when `C+0x2CA` and `desc+0xD8 == 1`). **If `desc+0xCC == 1` and the apply
+succeeded, the 0x50-byte entry is copied into `C+0x150`** and `C+0x2C9 = 1`: the forward list of
+§6.3. Entry: `+0x00` 16 bytes, `+0x10` 8 bytes, `+0x18..+0x37` header, `+0x38` time (rebased with
+`C+0x318`), `+0x40` block data object (`+0x18` = desc; released through its vf0(obj, 1)), `+0x48`
+u16, `+0x4A`/`+0x4B` flags.
+
+So a CC=1 block (on-foot) reaches observers **only as the forwarded copy of a message its owner sent
+to the server**. Writing it on the server agent and marking it dirty (our `DriveOnFoot`) applies it to
+the server agent, but nothing enters `C+0x150`, so nothing is relayed to the client replicas. That
+matches what we measured (2026-11-26): server agent `c0` block 9 updates every tick, its replica `r0`
+block 9 stays at its first value, on builds back to f23da96. Riding (CC=0) is relayed from the dirty
+state, which is why mounts move and on-foot does not.
+
+Fix direction: give the server the on-foot block **as a received payload** (`0x142A74850` or the
+same entry appended to `C+0x150`), not as a dirty write. Learn the entry layout live from our own
+player's payloads first (§8).
 
 ## 7. What our implementation should change (in order)
 
@@ -348,3 +393,5 @@ twice (`hdr+0x20/+0x28` on the receiver), `C+0x320` [code: layout; that the cloc
 - The full meaning of block 82 and of rider settings `+0x2248` / `+0x4C8C`.
 - `0x144140200` / `0x144146F50` (remote riding helpers) and the puppet mount's anim inputs.
 - Who resets `C+0x130[11]` on the server (virtualized code).
+- The live layout of a `C+0x150` forward entry for block 9 (log our own player's payloads in
+  `0x142A74850`), and live `desc+0xB8/+0xBC` for blocks 9 and 11.
