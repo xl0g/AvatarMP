@@ -4,6 +4,7 @@
 
 #include "entity_states.h"
 #include "relay_probe.h"
+#include "guest_movement.h"
 
 #include "patterns.h"
 #include "player_clone.h"
@@ -1479,6 +1480,7 @@ namespace AvatarMP::Game {
     bool InitServerWorld() {
         InitEntityStates();
         InitRelayProbe();
+        InitOnFootForward();
         gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const auto target = FindPattern("48 89 5C 24 18 57 48 83 EC 20 48 8B F9 48 8D 4C");
         if (!target) {

@@ -107,6 +107,46 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Collect 0x142A5F990(processor, mode, initial, mask, record, out payload): what goes into
+        // a send. Logged for our characters' records (GUID "MPRATAVA") in mode 1 (one peer).
+        constexpr uintptr_t kCollectRva    = 0x2A5F990;
+        constexpr uint8_t kCollectStart[]  = {0x44, 0x89, 0x4C, 0x24, 0x20, 0x44, 0x89, 0x44, 0x24, 0x18};
+        constexpr uint64_t kOurGuid        = 0x415641544152504DULL;
+        using Collect_t                    = char(__fastcall *)(uintptr_t, int, int, uint32_t, uintptr_t, uintptr_t);
+        Collect_t Collect_original         = nullptr;
+        int gCollects                      = 0;
+
+        void LogCollect(int mode, int initial, uint32_t mask, uintptr_t record, uintptr_t out, char result) {
+            __try {
+                if (!record || *reinterpret_cast<const uint64_t *>(record + 0x2F8) != kOurGuid) {
+                    return;
+                }
+                const uint32_t count    = *reinterpret_cast<const uint32_t *>(out + 0x08);
+                const uintptr_t entries = *reinterpret_cast<const uintptr_t *>(out);
+                char ids[256];
+                int at = 0;
+                for (uint32_t i = 0; i < count && i < 24 && at < 200; ++i) {
+                    const uintptr_t data = *reinterpret_cast<const uintptr_t *>(entries + i * kEntrySize + 0x40);
+                    const uintptr_t desc = data ? *reinterpret_cast<const uintptr_t *>(data + 0x18) : 0;
+                    at += std::snprintf(ids + at, sizeof(ids) - at, "%u ", desc ? *reinterpret_cast<const uint16_t *>(desc + 0xD4) : 0xFFFF);
+                }
+                ids[at] = 0;
+                ++gCollects;
+                Core::Trace("relay probe: collect mode %d initial %d mask %#x record %p (#%llu) forward %u -> %d, %u entries: %s", mode, initial, mask, reinterpret_cast<void *>(record),
+                    *reinterpret_cast<const unsigned long long *>(record + 0x300), *reinterpret_cast<const uint32_t *>(record + 0x158), result, count, ids);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
+        char __fastcall CollectHook(uintptr_t processor, int mode, int initial, uint32_t mask, uintptr_t record, uintptr_t out) {
+            const char result = Collect_original(processor, mode, initial, mask, record, out);
+            if (gCollects < 400 && out) {
+                LogCollect(mode, initial, mask, record, out, result);
+            }
+            return result;
+        }
+
         void __fastcall ReceiveHook(uintptr_t processor, uintptr_t payload, uintptr_t a3, uint32_t a4, uintptr_t a5) {
             Shape shape;
             const bool probe = gPayloads < kMaxPayloads || gOnFoot < kMaxOnFoot;
@@ -133,6 +173,14 @@ namespace AvatarMP::Game {
             MH_EnableHook(reinterpret_cast<void *>(target));
         }
         Core::Trace("relay probe: receive at %p, hook %s", reinterpret_cast<void *>(target), status == MH_OK ? "made" : "FAILED");
+        const auto collect = base + kCollectRva;
+        if (std::memcmp(reinterpret_cast<const void *>(collect), kCollectStart, sizeof(kCollectStart)) == 0) {
+            const MH_STATUS cs = MH_CreateHook(reinterpret_cast<void *>(collect), reinterpret_cast<void *>(&CollectHook), reinterpret_cast<void **>(&Collect_original));
+            if (cs == MH_OK) {
+                MH_EnableHook(reinterpret_cast<void *>(collect));
+            }
+            Core::Trace("relay probe: collect at %p, hook %s", reinterpret_cast<void *>(collect), cs == MH_OK ? "made" : "FAILED");
+        }
         return status == MH_OK;
     }
 } // namespace AvatarMP::Game

@@ -35,6 +35,8 @@ namespace AvatarMP::Game {
     // character. False when there is none fresh, or it is too far from the character (a teleport is
     // due). shown: the player's shown (replicated) position, to rebase the blocks of a replay moved
     // elsewhere (may be null). position: where the block puts the character.
+    // Hooks the game's per-record collect, where DriveOnFoot's forwarded copies go in.
+    bool InitOnFootForward();
     bool DriveOnFoot(uintptr_t agent, uint64_t playerId, const float *shown, float *position);
 
     // Server thread: the player's latest riding (Riding) or flying (Flying) block into the

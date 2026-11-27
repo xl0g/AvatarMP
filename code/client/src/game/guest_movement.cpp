@@ -7,6 +7,8 @@
 #include "core/trace.h"
 #include "toggles.h"
 
+#include <MinHook.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -17,6 +19,7 @@
 #include <iterator>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace AvatarMP::Game {
     namespace {
@@ -559,6 +562,151 @@ namespace AvatarMP::Game {
             }
         }
 
+        // On-foot blocks reach observers only as forwarded copies of what their owner sent the server
+        // (desc+0xCC == 1, docs/re/native/replication.md 6.4): the dirty block we write is applied to
+        // the server's agent but never relayed, and every replica stood idle. So a copy of the block
+        // is put in the agent's record forward list, as the server's receive 0x142A74850 does with a
+        // peer's message; the record's full-state collect 0x142A91FD0 sends it, and 0x142A4B2C0 frees
+        // it. The list is emptied before that collect in the same tick, so the copies wait in
+        // gPendingForward and go in right before the collect (CollectStateHook).
+        constexpr uintptr_t kNewOnFootBlockRva = 0xF4B3830; // (bool) -> a block 9 instance, 0x3F0 bytes
+        constexpr uintptr_t kGrowForwardRva    = 0x2A90F50; // (list, capacity)
+        constexpr uintptr_t kRecordForward     = 0x150;     // entries (0x50 bytes), +8 count, +0xC capacity
+        constexpr uintptr_t kRecordHasForward  = 0x2C9;
+        constexpr size_t kForwardEntry         = 0x50;
+        using NewBlock_t                       = uintptr_t(__fastcall *)(char);
+        using GrowList_t                       = void(__fastcall *)(uintptr_t, uint32_t);
+        // Live switches (console: w at the addresses traced by Forward's first call).
+        uint32_t gForwardOnFoot = 1;
+        uint32_t gForwardTag    = 0; // entry +0x48 (0x10568 in our own player's payloads: unknown)
+
+        constexpr uintptr_t kCollectStateRva = 0x2A91FD0; // (replication, record)
+        constexpr uint8_t kCollectStateStart[] = {0x40, 0x53, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x8B, 0x59, 0x08};
+        using CollectState_t                 = void(__fastcall *)(uintptr_t, uintptr_t);
+        using DeleteBlock_t                  = void(__fastcall *)(uintptr_t, int);
+        CollectState_t CollectState_original = nullptr;
+        struct PendingForward {
+            uintptr_t copy;
+            ULONGLONG at;
+        };
+        std::mutex gForwardMutex;
+        std::unordered_map<uintptr_t, std::vector<PendingForward>> gPendingForward; // by record
+        std::atomic<uint32_t> gForwardsSent {0};
+
+        void DeleteBlock(uintptr_t copy) {
+            __try {
+                (*reinterpret_cast<DeleteBlock_t *const *>(copy))[0](copy, 1);
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+
+        bool PushForward(uintptr_t record, uintptr_t copy) {
+            __try {
+                uint32_t &count         = *reinterpret_cast<uint32_t *>(record + kRecordForward + 8);
+                const uint32_t capacity = *reinterpret_cast<const uint32_t *>(record + kRecordForward + 0xC) & 0x7FFFFFFF;
+                if (capacity < count + 1) {
+                    reinterpret_cast<GrowList_t>(gBase + kGrowForwardRva)(record + kRecordForward, std::max<uint32_t>(count + 1, count + (count + 1) / 2));
+                }
+                uint8_t *entry = reinterpret_cast<uint8_t *>(*reinterpret_cast<const uintptr_t *>(record + kRecordForward)) + count * kForwardEntry;
+                std::memset(entry, 0, kForwardEntry);
+                std::memcpy(entry + 0x40, &copy, 8);
+                std::memcpy(entry + 0x48, &gForwardTag, 4);
+                ++count;
+                *reinterpret_cast<uint8_t *>(record + kRecordHasForward) = 1;
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        void __fastcall CollectStateHook(uintptr_t replication, uintptr_t record) {
+            std::vector<PendingForward> pending;
+            {
+                std::lock_guard lock(gForwardMutex);
+                if (const auto it = gPendingForward.find(record); it != gPendingForward.end()) {
+                    pending.swap(it->second);
+                    gPendingForward.erase(it);
+                }
+                // Copies of records that went away (their agent despawned): freed, not pushed.
+                const ULONGLONG now = GetTickCount64();
+                for (auto it = gPendingForward.begin(); it != gPendingForward.end();) {
+                    auto &list = it->second;
+                    while (!list.empty() && now - list.front().at > 2000) {
+                        DeleteBlock(list.front().copy);
+                        list.erase(list.begin());
+                    }
+                    it = list.empty() ? gPendingForward.erase(it) : std::next(it);
+                }
+            }
+            for (const auto &forward : pending) {
+                if (PushForward(record, forward.copy)) {
+                    gForwardsSent.fetch_add(1);
+                }
+                else {
+                    DeleteBlock(forward.copy);
+                }
+            }
+            CollectState_original(replication, record);
+        }
+
+        uintptr_t CopyOnFootBlock(uintptr_t block, const KindInfo &info) {
+            __try {
+                const uintptr_t copy = reinterpret_cast<NewBlock_t>(gBase + kNewOnFootBlockRva)(0);
+                if (!copy) {
+                    return 0;
+                }
+                for (size_t i = 0; i < info.fieldCount; ++i) {
+                    const Field &field = info.fields[i];
+                    std::memcpy(reinterpret_cast<void *>(copy + field.offset), reinterpret_cast<const void *>(block + field.offset), field.size);
+                    *reinterpret_cast<uint8_t *>(copy + field.offset - 8) = 1;
+                }
+                return copy;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return 0;
+            }
+        }
+
+        bool ReadRecord(uintptr_t agent, uintptr_t descRva, uintptr_t *block, uintptr_t *record) {
+            __try {
+                *block  = BlockOf(agent, descRva);
+                *record = *reinterpret_cast<const uintptr_t *>(agent + 0x7A8);
+                return *block && *record;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        bool ForwardOnFoot(uintptr_t agent, const KindInfo &info) {
+            static bool traced = false;
+            if (!traced) {
+                traced = true;
+                Core::Trace("move: on-foot forward switch at %p, entry tag at %p", static_cast<void *>(&gForwardOnFoot), static_cast<void *>(&gForwardTag));
+            }
+            if (!gForwardOnFoot || !CollectState_original) {
+                return false;
+            }
+            uintptr_t block = 0, record = 0;
+            if (!ReadRecord(agent, info.descRva, &block, &record)) {
+                return false;
+            }
+            const uintptr_t copy = CopyOnFootBlock(block, info);
+            if (!copy) {
+                return false;
+            }
+            std::lock_guard lock(gForwardMutex);
+            auto &list = gPendingForward[record];
+            if (list.size() >= 8) { // not collected: drop the oldest
+                DeleteBlock(list.front().copy);
+                list.erase(list.begin());
+            }
+            list.push_back({copy, GetTickCount64()});
+            return true;
+        }
+
         void MakeHeader(uint8_t *hdr, int64_t clock) {
             std::memset(hdr, 0, 0x50);
             std::memcpy(hdr + 0x20, &clock, 8);
@@ -1060,6 +1208,21 @@ namespace AvatarMP::Game {
         return true;
     }
 
+    bool InitOnFootForward() {
+        const auto base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const auto target = base + kCollectStateRva;
+        if (std::memcmp(reinterpret_cast<const void *>(target), kCollectStateStart, sizeof(kCollectStateStart)) != 0) {
+            Core::Trace("move: record collect %p does not start as expected: on-foot blocks not forwarded", reinterpret_cast<void *>(target));
+            return false;
+        }
+        const MH_STATUS status = MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<void *>(&CollectStateHook), reinterpret_cast<void **>(&CollectState_original));
+        if (status == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(target));
+        }
+        Core::Trace("move: record collect at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
+        return status == MH_OK;
+    }
+
     bool DriveOnFoot(uintptr_t agent, uint64_t playerId, const float *shown, float *placed) {
         if (!gToggleNativeMove.load() || !agent || !Resolve()) {
             return false;
@@ -1102,6 +1265,12 @@ namespace AvatarMP::Game {
         if (!ok) {
             gToggleNativeMove = false; // the old way from now on
             return false;
+        }
+        const bool forwarded = ForwardOnFoot(agent, info);
+        static ULONGLONG lastForwardTrace = 0;
+        if (now - lastForwardTrace >= 5000) {
+            lastForwardTrace = now;
+            Core::Trace("move: player %llu's on-foot block forwarded to observers: %s (%u put in records so far)", static_cast<unsigned long long>(playerId), forwarded ? "yes" : "no", gForwardsSent.load());
         }
         std::memcpy(placed, target, 12);
         MarkDriven(playerId, now);
