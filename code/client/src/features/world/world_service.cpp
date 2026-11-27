@@ -110,15 +110,61 @@ namespace AvatarMP::Features::World {
         return out;
     }
 
+    void WorldService::PreviewProp(uint64_t id, const float position[3], float heading, float scale) {
+        std::lock_guard lock(_mutex);
+        _preview.id = id;
+        std::copy(position, position + 3, std::begin(_preview.position));
+        _preview.heading  = heading;
+        _preview.scale    = scale;
+        _preview.released = false;
+    }
+
+    void WorldService::ReleasePropPreview(uint64_t id) {
+        std::lock_guard lock(_mutex);
+        if (_preview.id != id) {
+            return;
+        }
+        const auto w      = _wantedProps.find(id);
+        _preview.released = true;
+        _preview.revision = w != _wantedProps.end() ? w->second.revision : 0;
+    }
+
     // Server thread: the props streamed to us made in our game (one a tick), those gone or placed
     // anew removed; once a second each one wanted for 3 s or more is checked made (world.prop).
     void WorldService::UpdateProps() {
         std::map<uint64_t, WantedProp> wanted;
+        PropPreview preview;
         {
             std::lock_guard lock(_mutex);
-            wanted = _wantedProps;
+            // The server's new placement arrived: the preview has done its job.
+            if (_preview.id && _preview.released) {
+                const auto w = _wantedProps.find(_preview.id);
+                if (w == _wantedProps.end() || w->second.revision != _preview.revision) {
+                    _preview = PropPreview {};
+                }
+            }
+            wanted  = _wantedProps;
+            preview = _preview;
         }
         const uint64_t ms = GetTickCount64();
+        // The previewed prop made again where the gizmo has it, 10 times a second at most.
+        if (preview.id) {
+            const auto w = wanted.find(preview.id);
+            const auto s = _spawnedProps.find(preview.id);
+            if (w != wanted.end() && s != _spawnedProps.end() && (s->second.uid[0] || s->second.uid[1]) && ms - s->second.madeAt >= 100) {
+                SpawnedProp &made = s->second;
+                const float dx = made.position[0] - preview.position[0], dy = made.position[1] - preview.position[1], dz = made.position[2] - preview.position[2];
+                if (dx * dx + dy * dy + dz * dz > 1e-4f || std::abs(made.heading - preview.heading) > 1e-3f || std::abs(made.scale - preview.scale) > 1e-3f) {
+                    Game::DespawnProp(made.uid);
+                    made.uid[0] = made.uid[1] = 0;
+                    Game::SpawnProp(w->second.name, preview.position, preview.heading, made.uid, preview.scale);
+                    std::copy(std::begin(preview.position), std::end(preview.position), std::begin(made.position));
+                    made.heading = preview.heading;
+                    made.scale   = preview.scale;
+                    made.madeAt  = ms;
+                }
+            }
+        }
         for (auto it = _spawnedProps.begin(); it != _spawnedProps.end();) {
             const auto w = wanted.find(it->first);
             if (w != wanted.end() && w->second.revision == it->second.revision) {
@@ -143,8 +189,17 @@ namespace AvatarMP::Features::World {
             if (!s.seenAt) {
                 s.seenAt = ms;
             }
+            // Being previewed: made where the gizmo has it.
+            const bool previewed = preview.id == id;
+            const float *at      = previewed ? preview.position : w.position;
+            const float heading  = previewed ? preview.heading : w.heading;
+            const float scale    = previewed ? preview.scale : w.scale;
+            std::copy(at, at + 3, std::begin(s.position));
+            s.heading = heading;
+            s.scale   = scale;
+            s.madeAt  = ms;
             Core::Crumb("server prop spawn", id);
-            const std::string result = Game::SpawnProp(w.name, w.position, w.heading, s.uid, w.scale);
+            const std::string result = Game::SpawnProp(w.name, at, heading, s.uid, scale);
             Core::Trace("world: server prop %llu (%s) at %.1f %.1f %.1f: %s", static_cast<unsigned long long>(id), w.name.c_str(), w.position[0], w.position[1], w.position[2], result.c_str());
             break; // one a tick
         }

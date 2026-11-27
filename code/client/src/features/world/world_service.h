@@ -43,6 +43,11 @@ namespace AvatarMP::Features::World {
             bool spawned  = false; // in our game now
         };
         std::vector<SeenProp> StreamedProps();
+        // Main thread, the editor's gizmo: the prop shown at this place in our game while it is
+        // dragged (respawned there about 10 times a second), not sent; then kept until the server's
+        // new placement (a new revision) arrives, so it does not jump back meanwhile.
+        void PreviewProp(uint64_t id, const float position[3], float heading, float scale);
+        void ReleasePropPreview(uint64_t id);
 
         // Damage to a server NPC: from the server, to one we simulate (any thread); and the damage
         // our copies of others' took, to send (main thread).
@@ -84,9 +89,21 @@ namespace AvatarMP::Features::World {
             float scale       = 1.0f;
             uint16_t revision = 0;
         };
+        struct PropPreview {
+            uint64_t id = 0;
+            float position[3] {};
+            float heading     = 0.0f;
+            float scale       = 1.0f;
+            bool released     = false;
+            uint16_t revision = 0; // the prop's revision when let go: a newer one ends the preview
+        };
         struct SpawnedProp {
             uint64_t uid[2] {};    // the game's prop uid; 0: not made (refused)
             uint16_t revision = 0; // placed anew by the server: made again
+            float position[3] {}; // where it was made (a preview moves it)
+            float heading    = 0.0f;
+            float scale      = 1.0f;
+            uint64_t madeAt  = 0;
             uint64_t triedAt  = 0; // tried again 5 s after a refusal
             uint64_t seenAt   = 0; // first wanted, for the world.prop check
         };
@@ -97,6 +114,7 @@ namespace AvatarMP::Features::World {
         std::map<uint64_t, WantedProp> _wantedProps; // by entity id, under _mutex
         std::map<uint64_t, SpawnedProp> _spawnedProps; // server thread only
         std::map<uint64_t, bool> _propsIn;           // id -> made in our game, under _mutex (the editor's)
+        PropPreview _preview;                        // id 0: none; under _mutex
         uint64_t _propsCheckedAt = 0;                // server thread only
         std::map<uint64_t, Report> _reported; // the state of those we simulate, under _mutex
         std::map<uint64_t, float> _damageIn;  // under _mutex

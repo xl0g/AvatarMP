@@ -1357,17 +1357,7 @@ namespace AvatarMP::Core {
         ImGuizmo::SetDrawlist();
         ImGuizmo::SetRect(0.0f, 0.0f, screen.x, screen.y);
         const bool hovered = ImGui::IsWindowHovered();
-        if (hovered && !ImGui::GetIO().WantTextInput) {
-            if (ImGui::IsKeyPressed(ImGuiKey_W)) {
-                _gizmoOp = GizmoOp::Move;
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_E)) {
-                _gizmoOp = GizmoOp::Turn;
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_R)) {
-                _gizmoOp = GizmoOp::Scale;
-            }
-        }
+        ImGuizmo::SetGizmoSizeClipSpace(0.18f);
         // A click in the world, off the gizmo: the server object nearest to it on screen (60 px).
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !(_gizmoKind != GizmoKind::None && ImGuizmo::IsOver())) {
             const ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -1408,32 +1398,47 @@ namespace AvatarMP::Core {
             const float m[16] {c, 0.0f, -s, 0.0f, 0.0f, k, 0.0f, 0.0f, s, 0.0f, c, 0.0f, target.position[0], target.position[1], target.position[2], 1.0f};
             std::memcpy(_gizmoMatrix, m, sizeof(m));
         }
-        const bool scaling              = _gizmoOp == GizmoOp::Scale && _gizmoKind == GizmoKind::Prop;
-        const ImGuizmo::OPERATION op    = scaling ? ImGuizmo::SCALE : (_gizmoOp == GizmoOp::Turn ? ImGuizmo::ROTATE_Y : ImGuizmo::TRANSLATE);
+        // Arrows to move and the ring to turn together; or the scale handles (props).
+        const bool scaling           = _gizmoOp == GizmoOp::Scale && _gizmoKind == GizmoKind::Prop;
+        const ImGuizmo::OPERATION op = scaling ? ImGuizmo::SCALE : (ImGuizmo::TRANSLATE | ImGuizmo::ROTATE_Y);
         ImGuizmo::Manipulate(view, projection, op, ImGuizmo::LOCAL, _gizmoMatrix);
-        const bool using_ = ImGuizmo::IsUsing();
-        if (using_) {
-            _gizmoDragging = true;
-        }
-        else if (_gizmoDragging) {
-            // Let go: the new place to the server (which moves it for everyone).
-            _gizmoDragging      = false;
-            const float heading = std::atan2(_gizmoMatrix[8], _gizmoMatrix[10]);
-            const float at[3] {_gizmoMatrix[12], _gizmoMatrix[13], _gizmoMatrix[14]};
+        const auto poseOf = [&](float at[3], float &heading, float &scale) {
+            heading = std::atan2(_gizmoMatrix[8], _gizmoMatrix[10]);
+            at[0] = _gizmoMatrix[12];
+            at[1] = _gizmoMatrix[13];
+            at[2] = _gizmoMatrix[14];
             // Uniform: the axis dragged the most from the old scale decides.
-            float scale = target.scale;
+            scale = target.scale;
             for (int row = 0; row < 3; ++row) {
-                const float *r = _gizmoMatrix + row * 4;
+                const float *r  = _gizmoMatrix + row * 4;
                 const float len = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
                 if (std::fabs(len - target.scale) > std::fabs(scale - target.scale)) {
                     scale = len;
                 }
             }
-            SendWorldEditAt(_gizmoKind == GizmoKind::Prop ? Shared::RPC::WorldEdit::MoveProp : Shared::RPC::WorldEdit::MoveNpc, _gizmoId, target.name, at, heading, std::clamp(scale, 0.05f, 20.0f));
+            scale = std::clamp(scale, 0.05f, 20.0f);
+        };
+        const bool using_ = ImGuizmo::IsUsing();
+        float at[3] {}, heading = 0.0f, scale = 1.0f;
+        poseOf(at, heading, scale);
+        if (using_) {
+            _gizmoDragging = true;
+            if (_gizmoKind == GizmoKind::Prop) {
+                _worldService.PreviewProp(_gizmoId, at, heading, scale); // follows the gizmo in our game
+            }
+        }
+        else if (_gizmoDragging) {
+            // Let go: the new place to the server (which moves it for everyone).
+            _gizmoDragging = false;
+            if (_gizmoKind == GizmoKind::Prop) {
+                _worldService.PreviewProp(_gizmoId, at, heading, scale);
+                _worldService.ReleasePropPreview(_gizmoId);
+            }
+            SendWorldEditAt(_gizmoKind == GizmoKind::Prop ? Shared::RPC::WorldEdit::MoveProp : Shared::RPC::WorldEdit::MoveNpc, _gizmoId, target.name, at, heading, scale);
         }
         float x = 0.0f, y = 0.0f, depth = 0.0f;
         if (Game::WorldToScreen(target.position, screen.x, screen.y, x, y, depth)) {
-            ImGui::GetWindowDrawList()->AddText(ImVec2(x + 12.0f, y - 28.0f), IM_COL32(255, 230, 120, 255), (target.name + (_gizmoOp == GizmoOp::Turn ? "  [E] turn" : scaling ? "  [R] scale" : "  [W] move")).c_str());
+            ImGui::GetWindowDrawList()->AddText(ImVec2(x + 12.0f, y - 28.0f), IM_COL32(255, 230, 120, 255), target.name.c_str());
         }
         ImGui::End();
     }
@@ -1445,7 +1450,14 @@ namespace AvatarMP::Core {
             return;
         }
         ImGui::TextWrapped("What you put here is the server's: every player sees it, and the server keeps it (world.json). Allowed to the players in server.json \"editors\" (everyone while it is empty).");
-        ImGui::TextDisabled("Click a prop or NPC in the world (or Select below) for its gizmo: W move, E turn, R scale (props); let go to place it.");
+        ImGui::TextDisabled("Click a prop or NPC in the world (or Select below): drag its arrows to move it, its ring to turn it; let go to place it.");
+        if (ImGui::RadioButton("Move / turn", _gizmoOp != GizmoOp::Scale)) {
+            _gizmoOp = GizmoOp::Move;
+        }
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Scale (props)", _gizmoOp == GizmoOp::Scale)) {
+            _gizmoOp = GizmoOp::Scale;
+        }
         ImGui::SeparatorText("Put an NPC");
         ImGui::InputTextWithHint("##filter", "search a config (navi_, human_, wildlife_...)", _worldEditorFilter, sizeof(_worldEditorFilter));
         const auto names = Game::NpcConfigNames();
