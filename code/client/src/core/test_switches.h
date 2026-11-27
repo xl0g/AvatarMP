@@ -16,6 +16,9 @@ namespace AvatarMP::Core::TestSwitches {
     // Absent: OFF. A fault in a guarded call into the game writes the crash report and is not
     // swallowed (core/crash.h, docs/design/crash_diagnostics.md).
     inline std::atomic_bool gStrict {false};
+    // Absent: OFF. The in-game HTML panel (F6, CEF): its D3D12 view had no texture under Proton and
+    // the game crashed in vkd3d right after (2026-11-27).
+    inline std::atomic_bool gWebUi {false};
 
     // Main thread, every frame.
     void Poll();

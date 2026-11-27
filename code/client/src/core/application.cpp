@@ -36,6 +36,7 @@
 #include "game/mounts.h"
 #include "game/toggles.h"
 #include "game/appearance.h"
+#include "core/test_switches.h"
 #include "game/camera.h"
 #include "game/local_player.h"
 #include "game/human_camera.h"
@@ -460,6 +461,10 @@ namespace AvatarMP::Core {
         }
         if (down && vk == VK_F7) {
             _worldEditorVisible = !_worldEditorVisible;
+            return;
+        }
+        if (down && vk == VK_F6 && !Core::TestSwitches::gWebUi.load()) {
+            Trace("web ui: F6 ignored (switch web_ui off: the D3D12 web view crashed under Proton)");
             return;
         }
         if (down && vk == VK_F6 && _webViewId < 0) {

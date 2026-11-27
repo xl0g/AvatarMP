@@ -37,7 +37,7 @@ namespace AvatarMP::Core::TestSwitches {
             return;
         }
         gLast = text.str();
-        bool mountCopy = true, riderCopy = true, extraBlocks = true, rideResample = true, worldSpawning = true, instantTeleport = false, strict = false;
+        bool mountCopy = true, riderCopy = true, extraBlocks = true, rideResample = true, worldSpawning = true, instantTeleport = false, strict = false, webUi = false;
         std::istringstream lines(gLast);
         std::string name;
         int value = 1;
@@ -63,6 +63,9 @@ namespace AvatarMP::Core::TestSwitches {
             else if (name == "strict") {
                 strict = value != 0;
             }
+            else if (name == "web_ui") {
+                webUi = value != 0;
+            }
         }
         Set(gMountAnimCopy, "mount_anim_copy", mountCopy);
         Set(gInstantTeleport, "instant_teleport", instantTeleport);
@@ -71,6 +74,7 @@ namespace AvatarMP::Core::TestSwitches {
         Set(gRideResample, "ride_resample", rideResample);
         Set(gWorldSpawning, "world_spawning", worldSpawning);
         Set(gStrict, "strict", strict);
+        Set(gWebUi, "web_ui", webUi);
         SetStrictMode(strict); // the filter is the core's (each load of the game module reads the file anew)
     }
 } // namespace AvatarMP::Core::TestSwitches
