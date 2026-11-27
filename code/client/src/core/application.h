@@ -149,6 +149,9 @@ namespace AvatarMP::Core {
         enum class GizmoOp : uint8_t { Move, Turn, Scale };
         GizmoOp _gizmoOp     = GizmoOp::Move; // W, E, R (scale: props only)
         bool _worldEditorVisible = false;
+        // The shared clock (Shared::RPC::WorldTime): whether our game keeps it (reports its time).
+        std::atomic_bool _timeKeeper {false};
+        uint64_t _timeReportAt = 0;
         // The HTML world panel (F6, AvatarMP/ui/world.html in a CEF view): the web UI's first use.
         // CEF is started once the renderer is up; the page talks through window.callEvent and is
         // sent the world's state with EvaluateScript.

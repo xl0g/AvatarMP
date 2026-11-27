@@ -1,11 +1,13 @@
 #include "rules_module.h"
 
+#include "core/module_support.h"
 #include "core/server.h"
 #include "features/bot/bot_module.h"
 #include "features/player/player_snapshot.h"
 
 #include "shared/features/player/player_entity.h"
 #include "shared/rpc/game_rules.h"
+#include "shared/rpc/world_time.h"
 
 #include <logging/logger.h>
 #include <networking/network_server.h>
@@ -22,7 +24,51 @@ namespace AvatarMP::Features::Rules {
     using Player::PlayerSnapshot;
     using Player::Snapshot;
 
-    RulesModule::RulesModule(Server &server, Bot::BotModule &bot, Say say): _server(server), _bot(bot), _say(std::move(say)) {}
+    RulesModule::RulesModule(Server &server, Bot::BotModule &bot, Say say): _server(server), _bot(bot), _say(std::move(say)) {
+        auto *net = _server.GetNetworkingEngine()->GetNetworkServer();
+        if (!net) {
+            return;
+        }
+        // The keeper's game reporting its time of day: the clock everyone follows.
+        net->RegisterRPC<Shared::RPC::WorldTime>([this](const Shared::RPC::WorldTime &report, Framework::Networking::Sender sender, EntityWorld &) {
+            const uint64_t from = sender.Avatar();
+            if (!from || !(report.hour >= 0.0f && report.hour < 24.0f)) {
+                return;
+            }
+            _server.PostToTick([this, from, hour = report.hour]() {
+                if (from == _keeper) {
+                    _clockHour = hour;
+                }
+            });
+        });
+    }
+
+    // Each player's time to follow: frozen at /time or server.json's time_hour (time_frozen); else the
+    // keeper's running clock, or, before its first report, server.json's time_hour to start from.
+    void RulesModule::SendWorldTime(const std::vector<std::pair<uint64_t, MafiaNet::PeerGuid>> &players, bool onlyNewcomers) {
+        auto *net = _server.GetNetworkingEngine()->GetNetworkServer();
+        if (!net) {
+            return;
+        }
+        const auto config      = _server.GetModConfig();
+        const float configured = static_cast<float>(config.Get<double>("time_hour"));
+        const bool frozen      = _timeHour >= 0.0f || (config.Get<bool>("time_frozen") && configured >= 0.0f);
+        const float hour       = _timeHour >= 0.0f ? _timeHour : (frozen || _clockHour < 0.0f ? configured : _clockHour);
+        for (const auto &[id, owner] : players) {
+            const bool fresh = std::find(_timeSent.begin(), _timeSent.end(), id) == _timeSent.end();
+            if (onlyNewcomers && !fresh) {
+                continue;
+            }
+            if (fresh) {
+                _timeSent.push_back(id);
+            }
+            Shared::RPC::WorldTime time;
+            time.hour   = hour >= 0.0f ? std::fmod(hour, 24.0f) : -1.0f;
+            time.frozen = frozen ? 1 : 0;
+            time.keeper = id == _keeper && !frozen ? 1 : 0;
+            net->SendRPC(time, MafiaNet::ToGuid(owner));
+        }
+    }
 
     void RulesModule::Update() {
         const double now  = Seconds();
@@ -38,8 +84,9 @@ namespace AvatarMP::Features::Rules {
         rules.shotScale   = static_cast<float>(config.Get<double>("pvp_shot_scale"));
         rules.arrowDamage = static_cast<float>(config.Get<double>("pvp_arrow_damage"));
         rules.hud         = config.Get<bool>("hud") ? 1 : 0;
-        rules.timeHour    = _timeHour >= 0.0f ? _timeHour : static_cast<float>(config.Get<double>("time_hour"));
+        // Only a frozen time goes with the rules; a running one is the shared clock (WorldTime).
         rules.timeFrozen  = (_timeHour >= 0.0f || config.Get<bool>("time_frozen")) ? 1 : 0;
+        rules.timeHour    = !rules.timeFrozen ? -1.0f : (_timeHour >= 0.0f ? _timeHour : static_cast<float>(config.Get<double>("time_hour")));
         rules.ambient     = config.Get<bool>("ambient_npcs") ? 1 : 0;
         rules.serverPopulation = config.Get<std::string>("world_population") == "server" ? 1 : 0;
         if (_spawnSet) {
@@ -58,6 +105,7 @@ namespace AvatarMP::Features::Rules {
             }
         }
         std::vector<uint64_t> present;
+        std::vector<std::pair<uint64_t, MafiaNet::PeerGuid>> inWorld; // players in the world, by id
         struct Newcomer {
             MafiaNet::PeerGuid owner;
             std::string nickname;
@@ -69,6 +117,9 @@ namespace AvatarMP::Features::Rules {
                 return;
             }
             present.push_back(id);
+            if (player->position != glm::vec3(0.0f)) {
+                inWorld.emplace_back(id, player->ownerGUID);
+            }
             // Once in the world (a position sent).
             if (player->position != glm::vec3(0.0f) && std::find(_rulesSent.begin(), _rulesSent.end(), id) == _rulesSent.end()) {
                 newcomers.push_back({player->ownerGUID, player->nickname});
@@ -79,6 +130,25 @@ namespace AvatarMP::Features::Rules {
             net->SendRPC(rules, MafiaNet::ToGuid(newcomer.owner));
             Framework::Logging::GetLogger("AvatarMP")->info("Rules sent to {} (pvp {}, shot scale {:.2f}, arrow {:.0f}, hud {})", newcomer.nickname, rules.pvp, rules.shotScale, rules.arrowDamage, rules.hud);
         }
+        // The time keeper: the one there is, else the first player in the world.
+        std::sort(inWorld.begin(), inWorld.end());
+        if (std::none_of(inWorld.begin(), inWorld.end(), [&](const auto &p) { return p.first == _keeper; })) {
+            const uint64_t previous = _keeper;
+            _keeper                 = inWorld.empty() ? 0 : inWorld.front().first;
+            if (_keeper != previous) {
+                Framework::Logging::GetLogger("AvatarMP")->info("Time: kept by player {} (clock {:.2f} h)", _keeper, _clockHour);
+                _timeSent.clear(); // everyone told who keeps it
+            }
+        }
+        // A player entering the world gets the time at once; everyone every 5 s.
+        SendWorldTime(inWorld, true);
+        if (now - _timeSentAt >= 5.0) {
+            _timeSentAt = now;
+            SendWorldTime(inWorld, false);
+        }
+        _timeSent.erase(std::remove_if(_timeSent.begin(), _timeSent.end(), [&](uint64_t id) {
+            return std::none_of(inWorld.begin(), inWorld.end(), [&](const auto &p) { return p.first == id; });
+        }), _timeSent.end());
         // Players gone: forgotten.
         _rulesSent.erase(std::remove_if(_rulesSent.begin(), _rulesSent.end(), [&](uint64_t id) {
             return std::find(present.begin(), present.end(), id) == present.end();
@@ -122,5 +192,6 @@ namespace AvatarMP::Features::Rules {
             _say("Time left to each game.");
         }
         _rulesSent.clear(); // sent again to everyone
+        _timeSent.clear();
     }
 } // namespace AvatarMP::Features::Rules

@@ -19,6 +19,7 @@
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/world_edit.h"
+#include "shared/rpc/world_time.h"
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
@@ -163,6 +164,18 @@ namespace AvatarMP::Core {
             net->RegisterRPC<Shared::RPC::PlayerAction>([](const Shared::RPC::PlayerAction &action, MafiaNet::Packet *) {
                 if (action.kind >= 1 && action.kind <= 3) {
                     Game::QueueLocalAction(action.kind, action.position, action.heading);
+                }
+            });
+            // The world's time, one clock for everyone: followed, and reported when ours keeps it.
+            net->RegisterRPC<Shared::RPC::WorldTime>([this](const Shared::RPC::WorldTime &time, MafiaNet::Packet *) {
+                if (_timeKeeper.exchange(time.keeper != 0) != (time.keeper != 0)) {
+                    Trace("time: %s", time.keeper ? "our game keeps the world's time" : "following another player's time");
+                }
+                if (time.hour >= 0.0f && !time.keeper) {
+                    Game::FollowSharedTime(time.hour, time.frozen != 0);
+                }
+                else if (time.hour >= 0.0f && time.frozen) {
+                    Game::FollowSharedTime(time.hour, true);
                 }
             });
             // The server's rules for the session.
@@ -865,6 +878,17 @@ namespace AvatarMP::Core {
                 DrawWorldEditor();
             }
             UpdateWebUi();
+            // The keeper's time to the server, every 5 s.
+            if (_timeKeeper.load() && GetTickCount64() - _timeReportAt >= 5000) {
+                _timeReportAt = GetTickCount64();
+                if (const float hour = Game::LastWorldHour(); hour >= 0.0f) {
+                    if (auto *net = GetNetworkingEngine()->GetNetworkClient(); net && net->GetConnectionState() == Framework::Networking::PeerState::CONNECTED) {
+                        Shared::RPC::WorldTime report;
+                        report.hour = hour;
+                        net->BroadcastRPC(report);
+                    }
+                }
+            }
             if (_webStarted && !_webFailed) {
                 GetWebManager()->SubmitImGuiDraws();
             }

@@ -81,6 +81,11 @@ namespace AvatarMP::Game {
     void RequestQuestSkip();
     // The server's world_population rule: true, the world holds the server's NPCs only (the game's
     // own spawning refused, docs/design/world_sync.md). Remembered for the next start.
+    // The shared clock (Shared::RPC::WorldTime): any thread, the time the server says to follow
+    // (applied on the game's server thread when ours is more than 3 game minutes off); and our own
+    // time of day as last read (negative: not yet), which the keeper reports.
+    void FollowSharedTime(float hour, bool frozen);
+    float LastWorldHour();
     void SetWorldPopulation(bool serverOnly);
     // The game's HUD hidden (client).
     void SetHudHidden(bool hidden);

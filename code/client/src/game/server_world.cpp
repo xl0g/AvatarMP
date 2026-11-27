@@ -1214,6 +1214,57 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The clock's time of day in hours (vfunc +0x28) and whether it is frozen (+0x40), or false.
+        bool ReadWorldTime(uintptr_t world, float *hour, bool *frozen) {
+            __try {
+                const uintptr_t clock = *reinterpret_cast<const uintptr_t *>(world + 0x2A0);
+                if (!clock || *reinterpret_cast<const uintptr_t *>(clock) != gBase + 0x5AA8128) {
+                    return false;
+                }
+                void **vt = *reinterpret_cast<void ***>(clock);
+                *hour     = reinterpret_cast<float(__fastcall *)(uintptr_t)>(vt[0x28 / 8])(clock);
+                *frozen   = reinterpret_cast<bool(__fastcall *)(uintptr_t)>(vt[0x40 / 8])(clock);
+                return *hour >= 0.0f && *hour <= 24.0f;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        // The shared clock (Shared::RPC::WorldTime): the time to follow, and ours as last read.
+        std::atomic<float> gSyncHour {-1.0f};
+        std::atomic_bool gSyncFrozen {false};
+        std::atomic<int> gSyncVersion {0};
+        int gSyncApplied = 0;
+        std::atomic<float> gLastHour {-1.0f};
+
+        // Server thread: our time read; set to the one followed when it is more than 3 game minutes
+        // off (the games run their days alike, so rarely), or frozen differently.
+        void FollowWorldTime(uintptr_t world) {
+            float hour  = -1.0f;
+            bool frozen = false;
+            if (!ReadWorldTime(world, &hour, &frozen)) {
+                return;
+            }
+            gLastHour         = hour;
+            const int version = gSyncVersion.load();
+            if (version == gSyncApplied) {
+                return;
+            }
+            gSyncApplied       = version;
+            const float wanted = gSyncHour.load();
+            const bool freeze  = gSyncFrozen.load();
+            if (wanted < 0.0f) {
+                return;
+            }
+            float off = std::fabs(wanted - hour);
+            off       = std::min(off, 24.0f - off);
+            if (off > 0.05f || frozen != freeze) {
+                const bool done = SetWorldTime(world, wanted, freeze);
+                Core::Trace("world: time %.2f h -> %.2f h%s (shared clock, %.2f h off): %s", hour, wanted, freeze ? " frozen" : "", off, done ? "set" : "FAILED");
+            }
+        }
+
         // Ambient NPCs: *(*(world+0x178)+0xA0); Disable(amb, 0, 0) also removes those out (0x140AD4660),
         // Enable(amb) 0x140AD67C0; quests switch them back on (+0x1D6), so it is checked again.
         // The game's own AI spawning (-noaispawning, docs/re/world.md 5): a byte the server world
@@ -1340,6 +1391,7 @@ namespace AvatarMP::Game {
                 return;
             }
             ProcessQuestRequests(world);
+            FollowWorldTime(world);
             const int version = gRuleVersion.load();
             if (version != gAppliedVersion) {
                 gAppliedVersion = version;
@@ -2519,6 +2571,16 @@ namespace AvatarMP::Game {
         gRuleFrozen  = frozen;
         gRuleAmbient = ambient;
         ++gRuleVersion;
+    }
+
+    void FollowSharedTime(float hour, bool frozen) {
+        gSyncHour   = hour;
+        gSyncFrozen = frozen;
+        ++gSyncVersion;
+    }
+
+    float LastWorldHour() {
+        return gLastHour.load();
     }
 
     void SetWorldPopulation(bool serverOnly) {

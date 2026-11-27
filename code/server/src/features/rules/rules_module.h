@@ -4,7 +4,10 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <mafianet/types.h>
 
 namespace AvatarMP {
     class Server;
@@ -41,6 +44,12 @@ namespace AvatarMP::Features::Rules {
         double _lastSent = 0.0; // the rules are looked at once a second
         std::vector<uint64_t> _rulesSent;
         float _timeHour = -1.0f; // /time: overrides server.json's time_hour
+        // The shared running clock (Shared::RPC::WorldTime): the keeper's last reported hour.
+        void SendWorldTime(const std::vector<std::pair<uint64_t, MafiaNet::PeerGuid>> &players, bool onlyNewcomers);
+        uint64_t _keeper   = 0;     // the player whose game keeps the time
+        float _clockHour   = -1.0f; // its last report; negative: none yet
+        double _timeSentAt = 0.0;
+        std::vector<uint64_t> _timeSent; // players sent the time since they entered the world
         bool _spawnSet  = false; // /setspawn: overrides server.json's spawn
         float _spawn[4] {};
     };
