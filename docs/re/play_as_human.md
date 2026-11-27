@@ -390,3 +390,28 @@ with the same animations).
 - Consequence: the modder's "shrink and retarget" is an **asset** change (a human body mesh skinned to
   the Na'vi player skeleton, scaled), not a runtime switch. Runtime part for us afterwards: the new
   body graph in the character entry (or the gear) of human players, and a scale.
+
+## 11. Runtime retarget: the skeletons (2026-11-27) [code + live]
+
+Chosen way (user: "only if it is conclusive, no sync bug, as smooth as if it were made so"): the Na'vi
+player stays the real player, hidden; a human puppet follows it, and every frame each human bone gets
+the pose of the Na'vi bone of the same name (rotations as they are, the human's own bone lengths).
+
+- **Bone matrices of an agent**: `P = *(*(agent+0x1A8)+0x4F8)`; `P+0x00` array of 4x4 float matrices
+  (0x40 bytes, translation row `+0x30`, relative to the sector), `P+0x08` bone count, `P+0x10..+0x4F` the
+  entity's own matrix (used for index -1), `P+0x74/+0x76/+0x78` int16 sector x/y/z times
+  `*(float*)0x1460C1C8C` added to a translation. Getter `0x143E12C60(P, out, index)` [code], used by
+  `AttachRiderToMount` `0x143CFDF00`.
+- **Bone index by name**: `0x143DF0520(*(agent+0x1A8)... = P, name)`: skeleton resource
+  `res = 0x142D5E740(holder, 0)` with `holder = (*(agent+0x850))->vf0(agent+0x850)` (an object embedded
+  at `agent+0x850`); `map = *(res+0x60)+0x58`: sorted `{int nameId; int bone}` at `map+0x80`, count
+  `map+0x88` (`0x141804450`). Name ids are global (`0x14989A098`: entries of 0x18 bytes, SSO name +
+  id at `+0x10`, lookup `0x14180C010`), so the same name has the same id in every skeleton [code + live].
+- Live: Na'vi player adult 192 bones, human NPC (`ca_rda_trp_01`) 411; **98 of the Na'vi's share a name
+  with the human**: the whole body (pelvis, spine 1-4, neck, head, shoulders, arms and twists, hands,
+  thumb/index/middle/pinky phalanges, legs and twists, feet, toe base) and the weapon bones
+  (`L/R_handWeapon`, `L/R_weaponAttachmentHand`, `C_weaponMain`, `C_weaponAttachmentChest`,
+  `C_weaponAttachmentWorld`). Na'vi only: tail (16), braid `C_hair_*` (16), kuru offsets, Na'vi toes,
+  IK targets, camera markers, extra twists. Lists: `docs/re/skeletons/*.txt` (index, name, `=` shared).
+- Next: the parent of each bone (from the skeleton resource), when to write the human's matrices
+  (after its animation update, before skinning reads them), and whether skinning reads `P+0x00`.

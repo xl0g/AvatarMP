@@ -1,0 +1,192 @@
+  0 CameraMarker -
+  1 Marker =
+  2 C_helperBone_01 -
+  3 C_helperBone_02 -
+  4 C_helperBone_03 -
+  5 C_helperBone_04 -
+  6 C_pelvis =
+  7 C_spine_01 =
+  8 C_spine_02 =
+  9 C_spine_03 =
+ 10 C_spine_03_Target -
+ 11 C_spine_04 =
+ 12 C_spine_04_End =
+ 13 C_neck_01 =
+ 14 C_neck_02 =
+ 15 C_head =
+ 16 C_hair_01 -
+ 17 C_hair_02 -
+ 18 C_hair_03 -
+ 19 C_hair_04 -
+ 20 C_hair_05 -
+ 21 C_hair_06 -
+ 22 C_hair_07 -
+ 23 C_hair_08 -
+ 24 C_hair_09 -
+ 25 C_hair_10 -
+ 26 C_hair_11 -
+ 27 C_hair_12 -
+ 28 C_hair_13 -
+ 29 C_hair_14 -
+ 30 C_hair_15 -
+ 31 C_hair_16 -
+ 32 C_head_Target -
+ 33 C_neck_twist03 -
+ 34 C_neck_twist02 =
+ 35 C_neck_twist01 =
+ 36 L_shoulder =
+ 37 L_upperArm =
+ 38 L_lowerArm =
+ 39 L_hand =
+ 40 L_hand_Target -
+ 41 L_fingerThumb_01 =
+ 42 L_fingerThumb_02 =
+ 43 L_fingerThumb_03 -
+ 44 L_fingerThumb_Target -
+ 45 L_fingerIndexBase_01 =
+ 46 L_fingerIndex_01 =
+ 47 L_fingerIndex_02 =
+ 48 L_fingerIndex_03 =
+ 49 L_fingerIndex_Target -
+ 50 L_fingerMiddleBase_01 =
+ 51 L_fingerMiddle_01 =
+ 52 L_fingerMiddle_02 =
+ 53 L_fingerMiddle_03 =
+ 54 L_fingerMiddle_Target -
+ 55 L_fingerPinkyBase_01 =
+ 56 L_fingerPinky_01 =
+ 57 L_fingerPinky_02 =
+ 58 L_fingerPinky_03 =
+ 59 L_fingerPinky_Target -
+ 60 L_handWeapon =
+ 61 L_handWeapon_Target -
+ 62 L_weaponAttachmentHand =
+ 63 L_palm -
+ 64 L_lowerArm_twist01 =
+ 65 L_lowerArm_twist02 =
+ 66 L_lowerArm_twist03 =
+ 67 L_lowerArm_twist04 -
+ 68 L_lowerArm_twist05 -
+ 69 L_upperArm_bend01 =
+ 70 L_upperArm_twist01 =
+ 72 C_weaponAttachmentChest =
+ 73 C_weaponMain =
+ 74 R_shoulder =
+ 75 R_upperArm =
+ 76 R_lowerArm =
+ 77 R_hand =
+ 79 R_fingerThumb_01 =
+ 80 R_fingerThumb_02 =
+ 81 R_fingerThumb_03 -
+ 82 R_fingerThumb_Target -
+ 83 R_fingerIndexBase_01 =
+ 84 R_fingerIndex_01 =
+ 85 R_fingerIndex_02 =
+ 86 R_fingerIndex_03 =
+ 88 R_fingerMiddleBase_01 =
+ 89 R_fingerMiddle_01 =
+ 90 R_fingerMiddle_02 =
+ 91 R_fingerMiddle_03 =
+ 92 R_fingerMiddle_Target -
+ 93 R_fingerPinkyBase_01 =
+ 94 R_fingerPinky_01 =
+ 95 R_fingerPinky_02 =
+ 96 R_fingerPinky_03 =
+ 97 R_fingerPinky_Target -
+ 98 R_handWeapon =
+100 R_weaponAttachmentHand =
+101 R_palm -
+103 R_lowerArm_twist02 =
+104 R_lowerArm_twist03 =
+106 R_lowerArm_twist05 -
+107 R_upperArm_bend01 =
+109 R_upperArm_twist02 =
+110 C_neck_bend01 =
+112 C_kuruOffset_02 -
+113 C_kuruOffset_03 -
+114 L_upperLeg =
+115 L_lowerLeg =
+116 L_foot =
+117 L_toeBase =
+118 L_toe_End =
+119 L_toeIndex_01 -
+120 L_toeIndex_02 -
+121 L_toeIndex_End -
+122 L_toeMiddle_01 -
+123 L_toeMiddle_02 -
+124 L_toeMiddle_End -
+125 L_toeRing_01 -
+126 L_toeRing_02 -
+127 L_toeRing_End -
+128 L_toePinky_01 -
+129 L_toePinky_02 -
+130 L_toePinky_End -
+131 L_footFront_Target -
+132 L_footFront_End =
+133 L_footOut_End =
+134 L_footIn_End =
+135 L_footBack_End =
+136 L_lowerLeg_twist01 =
+137 L_lowerLeg_twist02 =
+138 L_lowerLeg_twist03 =
+139 R_upperLeg =
+140 R_lowerLeg =
+141 R_foot =
+142 R_toeBase =
+143 R_toe_End =
+144 R_toeIndex_01 -
+145 R_toeIndex_02 -
+146 R_toeIndex_End -
+147 R_toeMiddle_01 -
+148 R_toeMiddle_02 -
+149 R_toeMiddle_End -
+150 R_toeRing_01 -
+151 R_toeRing_02 -
+152 R_toeRing_End -
+153 R_toePinky_01 -
+154 R_toePinky_02 -
+155 R_toePinky_End -
+156 R_footFront_End =
+157 R_footOut_End =
+158 R_footIn_End =
+159 R_footBack_End =
+160 R_footFront_Target -
+161 R_lowerLeg_twist01 =
+162 R_lowerLeg_twist02 =
+163 R_lowerLeg_twist03 =
+164 C_tail_01 -
+165 C_tail_02 -
+166 C_tail_03 -
+167 C_tail_04 -
+168 C_tail_05 -
+169 C_tail_06 -
+170 C_tail_07 -
+171 C_tail_08 -
+172 C_tail_09 -
+173 C_tail_10 -
+174 C_tail_11 -
+175 C_tail_12 -
+176 C_tail_13 -
+177 C_tail_14 -
+178 C_tail_15 -
+179 C_tail_End -
+180 L_upperLeg_bend01 =
+181 L_upperLeg_twist01 =
+182 L_upperLeg_twist02 =
+183 L_upperLeg_twist03 -
+184 R_upperLeg_bend01 =
+185 R_upperLeg_twist01 =
+186 R_upperLeg_twist02 =
+187 R_upperLeg_twist03 -
+188 C_kuruOffset_04 -
+189 C_kuruOffset_05 -
+190 CameraMarker_Alt -
+191 C_weaponAttachmentWorld =
+461373511 L_upperArm_twist02 =
+494927950 R_hand_Target -
+545259607 R_fingerIndex_Target -
+612368483 R_handWeapon_Target -
+629145702 R_lowerArm_twist01 =
+645922921 R_lowerArm_twist04 -
+662700140 R_upperArm_twist01 =
+679477359 C_kuruOffset_01 -

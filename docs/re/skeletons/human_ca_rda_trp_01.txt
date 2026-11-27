@@ -1,0 +1,411 @@
+-1120927725 C_neck_twist01
+-1119092710 L_hand_End
+-1119092709 L_handWeapon
+-1119092708 L_handWeapon_End
+-1119092706 L_fingerThumb_01
+-1119092705 L_fingerThumb_02
+-1119092701 L_fingerThumb_End
+-1119092696 L_fingerIndexBase_01
+-1119092695 L_fingerIndex_01
+-1119092694 L_fingerIndex_02
+-1119092693 L_fingerIndex_03
+-1119092689 L_fingerIndex_End
+-1119092681 L_fingerMiddleBase_01
+-1119092680 L_fingerMiddle_01
+-1119092679 L_fingerMiddle_02
+-1119092678 L_fingerMiddle_03
+-1119092674 L_fingerMiddle_End
+-1119092651 L_fingerPinkyBase_01
+-1119092650 L_fingerPinky_01
+-1119092649 L_fingerPinky_02
+-1119092648 L_fingerPinky_03
+-1119092644 L_fingerPinky_End
+-1119092636 L_weaponAttachmentHand
+-1119092611 R_shoulder
+-1119092610 R_upperArm
+-1119092609 R_lowerArm
+-1119092608 R_hand
+-1119092607 R_hand_End
+-1119092606 R_handWeapon
+-1119092605 R_handWeapon_End
+-1119092603 R_fingerThumb_01
+-1119092602 R_fingerThumb_02
+-1119092598 R_fingerThumb_End
+-1119092593 R_fingerIndexBase_01
+-1119092592 R_fingerIndex_01
+-1119092591 R_fingerIndex_02
+-1119092590 R_fingerIndex_03
+-1119092586 R_fingerIndex_End
+-1119092578 R_fingerMiddleBase_01
+-1119092577 R_fingerMiddle_01
+-1119092576 R_fingerMiddle_02
+-1119092575 R_fingerMiddle_03
+-1119092571 R_fingerMiddle_End
+-1119092548 R_fingerPinkyBase_01
+-1119092547 R_fingerPinky_01
+-1119092546 R_fingerPinky_02
+-1119092545 R_fingerPinky_03
+-1119092541 R_fingerPinky_End
+-1119092533 R_weaponAttachmentHand
+-1119092488 L_upperLeg
+-1119092487 L_lowerLeg
+-1119092486 L_foot
+-1119092485 L_toeBase
+-1119092484 L_toe_End
+-1119092478 L_footBack_End
+-1119092477 L_footOut_End
+-1119092476 L_footIn_End
+-1119092475 L_footFront_End
+-1119092459 R_upperLeg
+-1119092458 R_lowerLeg
+-1119092457 R_foot
+-1104936954 C_spine_04_End
+-1104936938 L_shoulder
+-1104936937 L_upperArm
+-1104936936 L_lowerArm
+-1104936935 L_hand
+-1104936732 C_weaponAttachmentChest
+-1104936731 C_weaponMain
+-1104936551 C_weaponAttachmentWorld
+-1082392562 C_neck_twist02
+-1082392547 L_fingerThumbBase_01
+-1082392506 L_fingerRingBase_01
+-1082392505 L_fingerRing_01
+-1082392504 L_fingerRing_02
+-1082392503 L_fingerRing_03
+-1082392499 L_fingerRing_End
+-1082392444 R_fingerThumbBase_01
+-1082392403 R_fingerRingBase_01
+-1082392402 R_fingerRing_01
+-1082392401 R_fingerRing_02
+-1082392400 R_fingerRing_03
+-1082392396 R_fingerRing_End
+-1082392309 L_legPedal_01
+-1082392308 L_legPedal_02
+-1082392307 L_legPedal_03
+-1082392306 L_legPedal_end
+-1082392296 R_toeBase
+-1082392295 R_toe_End
+-1082392289 R_footBack_End
+-1082392288 R_footOut_End
+-1082392287 R_footIn_End
+-1082392286 R_footFront_End
+-1082392280 R_legPedal_01
+-1082392279 R_legPedal_02
+-1082392278 R_legPedal_03
+-1082392262 C_pelvis_pilot
+-1082392261 C_spine_01_pilot
+-1082392260 C_spine_02_pilot
+-1082392259 C_spine_03_pilot
+-1082392258 C_spine_04_pilot
+-1082392257 C_spine_04_pilot_End
+-1082392256 C_neck_01_pilot
+-1082392255 C_neck_02_pilot
+-1082392254 C_head_pilot
+-1082392253 C_head_pilot_End
+-1082392252 L_shoulder_pilot
+-1082392251 L_upperArm_pilot
+-1082392250 L_lowerArm_pilot
+-1082392249 L_hand_pilot
+-1082392248 L_hand_pilot_End
+-1082392247 L_handWeapon_pilot
+-1082392246 L_handWeapon_pilot_End
+-1082392244 L_fingerThumb_01_pilot
+-1082392243 L_fingerThumb_02_pilot
+-1082392242 L_fingerThumb_pilot_End
+-1082392241 L_fingerIndexBase_01_pilot
+-1082392240 L_fingerIndex_01_pilot
+-1082392239 L_fingerIndex_02_pilot
+-1082392238 L_fingerIndex_03_pilot
+-1082392237 L_fingerIndex_pilot_End
+-1082392236 L_fingerMiddleBase_01_pilot
+-1082392235 L_fingerMiddle_01_pilot
+-1082392234 L_fingerMiddle_02_pilot
+-1082392233 L_fingerMiddle_03_pilot
+-1082392232 L_fingerMiddle_pilot_End
+-1082392226 L_fingerPinkyBase_01_pilot
+-1082392225 L_fingerPinky_01_pilot
+-1082392224 L_fingerPinky_02_pilot
+-1082392223 L_fingerPinky_03_pilot
+-1082392222 L_fingerPinky_pilot_End
+-1082392220 R_shoulder_pilot
+-1082392219 R_upperArm_pilot
+-1082392218 R_lowerArm_pilot
+-1082392217 R_hand_pilot
+-1082392216 R_hand_pilot_End
+-1082392215 R_handWeapon_pilot
+-1082392214 R_handWeapon_pilot_End
+-1082392212 R_fingerThumb_01_pilot
+-1082392211 R_fingerThumb_02_pilot
+-1082392210 R_fingerThumb_pilot_End
+-1082392209 R_fingerIndexBase_01_pilot
+-1082392208 R_fingerIndex_01_pilot
+-1082392207 R_fingerIndex_02_pilot
+-1082392206 R_fingerIndex_03_pilot
+-1082392205 R_fingerIndex_pilot_End
+-1082392204 R_fingerMiddleBase_01_pilot
+-1082392203 R_fingerMiddle_01_pilot
+-1082392202 R_fingerMiddle_02_pilot
+-1082392201 R_fingerMiddle_03_pilot
+-1082392200 R_fingerMiddle_pilot_End
+-1082392194 R_fingerPinkyBase_01_pilot
+-1082392193 R_fingerPinky_01_pilot
+-1082392192 R_fingerPinky_02_pilot
+-1082392191 R_fingerPinky_03_pilot
+-1082392190 R_fingerPinky_pilot_End
+-1082392186 L_upperLeg_pilot
+-1082392185 L_lowerLeg_pilot
+-1082392184 L_foot_pilot
+-1082392183 L_toeBase_pilot
+-1082392182 L_toe_pilot_End
+-1082392181 L_footBack_pilot_End
+-1082392180 L_footOut_pilot_End
+-1082392179 L_footIn_pilot_End
+-1082392178 L_footFront_pilot_End
+-1082392177 R_upperLeg_pilot
+-1082392176 R_lowerLeg_pilot
+-1082392175 R_foot_pilot
+-1082392174 R_toeBase_pilot
+-1082392173 R_toe_pilot_End
+-1082392172 R_footBack_pilot_End
+-1082392171 R_footOut_pilot_End
+-1082392170 R_footIn_pilot_End
+-1082392169 R_footFront_pilot_End
+-1073741786 L_fingerThumb_02_driver01
+-1073741551 L_upperLeg_twist02
+-1073741531 R_lowerLeg_twist03
+-1073741522 R_upperLeg_twist02
+-65535 C_pelvis
+-65504 L_fingerThumb_target
+-65336 R_fingerPinky_01_expand01
+-65304 R_shoulder_driver01
+-65251 R_foot_expand02
+  0 Marker
+  2 C_spine_01
+  3 C_spine_02
+  4 C_spine_03
+  5 C_spine_04
+  7 C_neck_01
+  8 C_neck_02
+  9 C_head
+ 10 C_head_End
+ 11 C_head_expand01
+ 12 C_head_expand02
+ 13 C_head_target
+ 15 C_neck_driver02
+ 16 C_neck_bend01
+ 17 C_neck_expand01
+ 18 C_neck_expand02
+ 20 C_neck_expand03
+ 21 C_neck_expand04
+ 34 L_fingerThumb_02_expand01
+ 36 L_fingerThumb_01_expand02
+ 37 L_fingerThumb_01_expand01
+ 39 L_fingerThumb_01_driver01
+ 44 L_fingerIndex_target
+ 45 L_fingerIndex_03_expand01
+ 46 L_fingerIndex_03_expand02
+ 48 L_fingerIndex_02_expand01
+ 49 L_fingerIndex_02_expand02
+ 50 L_fingerIndex_03_driver01
+ 51 L_fingerIndex_01_expand01
+ 52 L_fingerIndex_01_expand02
+ 53 L_fingerIndex_02_driver01
+ 54 L_fingerIndex_01_driver01
+ 59 L_fingerMiddle_target
+ 60 L_fingerMiddle_03_expand01
+ 61 L_fingerMiddle_03_expand02
+ 63 L_fingerMiddle_02_expand01
+ 64 L_fingerMiddle_02_expand02
+ 65 L_fingerMiddle_03_driver01
+ 66 L_fingerMiddle_01_expand01
+ 67 L_fingerMiddle_01_expand02
+ 68 L_fingerMiddle_02_driver01
+ 69 L_fingerMiddle_01_driver01
+ 74 L_fingerRing_target
+ 75 L_fingerRing_03_expand02
+ 76 L_fingerRing_03_expand01
+ 78 L_fingerRing_02_expand01
+ 79 L_fingerRing_02_expand02
+ 80 L_fingerRing_03_driver01
+ 81 L_fingerRing_01_expand01
+ 82 L_fingerRing_01_expand02
+ 83 L_fingerRing_02_driver01
+ 84 L_fingerRing_01_driver01
+ 89 L_fingerPinky_target
+ 90 L_fingerPinky_03_expand02
+ 91 L_fingerPinky_03_expand01
+ 93 L_fingerPinky_02_expand02
+ 94 L_fingerPinky_02_expand01
+ 95 L_fingerPinky_03_driver01
+ 96 L_fingerPinky_01_expand02
+ 97 L_fingerPinky_01_expand01
+ 98 L_fingerPinky_02_driver01
+ 99 L_fingerPinky_01_driver01
+101 L_hand_expand01
+102 L_hand_expand02
+103 L_hand_expand03
+104 L_hand_expand04
+105 L_hand_driver04
+106 L_lowerArm_twist01
+107 L_lowerArm_twist02
+109 L_lowerArm_expand01
+110 L_lowerArm_expand02
+111 L_hand_driver01
+112 L_hand_driver02
+113 L_hand_driver03
+114 L_upperArm_bend01
+115 L_upperArm_twist01
+117 L_upperArm_twist03
+118 L_upperArm_twist04
+119 L_upperArm_expand04
+120 L_upperArm_expand01
+121 L_upperArm_expand02
+122 L_upperArm_expand03
+123 L_shoulder_expand01
+124 L_upperArm_driver01
+135 R_fingerThumb_target
+136 R_fingerThumb_02_expand02
+137 R_fingerThumb_02_expand01
+139 R_fingerThumb_01_expand02
+140 R_fingerThumb_01_expand01
+141 R_fingerThumb_02_driver01
+142 R_fingerThumb_01_driver01
+147 R_fingerIndex_target
+148 R_fingerIndex_03_expand01
+149 R_fingerIndex_03_expand02
+151 R_fingerIndex_02_expand01
+152 R_fingerIndex_02_expand02
+153 R_fingerIndex_03_driver01
+154 R_fingerIndex_01_expand01
+155 R_fingerIndex_01_expand02
+156 R_fingerIndex_02_driver01
+157 R_fingerIndex_01_driver01
+162 R_fingerMiddle_target
+163 R_fingerMiddle_03_expand01
+164 R_fingerMiddle_03_expand02
+166 R_fingerMiddle_02_expand01
+167 R_fingerMiddle_02_expand02
+168 R_fingerMiddle_03_driver01
+169 R_fingerMiddle_01_expand01
+170 R_fingerMiddle_01_expand02
+171 R_fingerMiddle_02_driver01
+172 R_fingerMiddle_01_driver01
+177 R_fingerRing_target
+178 R_fingerRing_03_expand01
+179 R_fingerRing_03_expand02
+181 R_fingerRing_02_expand01
+182 R_fingerRing_02_expand02
+183 R_fingerRing_03_driver01
+184 R_fingerRing_01_expand01
+185 R_fingerRing_01_expand02
+186 R_fingerRing_02_driver01
+187 R_fingerRing_01_driver01
+192 R_fingerPinky_target
+198 R_fingerPinky_03_driver01
+199 R_fingerPinky_01_expand02
+201 R_fingerPinky_02_driver01
+202 R_fingerPinky_01_driver01
+204 R_hand_expand01
+205 R_hand_expand02
+206 R_hand_expand03
+207 R_hand_expand04
+208 R_hand_driver04
+209 R_lowerArm_twist01
+210 R_lowerArm_twist03
+211 R_lowerArm_twist02
+212 R_lowerArm_expand01
+213 R_lowerArm_expand02
+215 R_hand_driver02
+216 R_hand_driver03
+217 R_upperArm_bend01
+218 R_upperArm_twist01
+219 R_upperArm_twist02
+220 R_upperArm_twist03
+221 R_upperArm_twist04
+222 R_upperArm_expand04
+223 R_upperArm_expand01
+224 R_upperArm_expand02
+225 R_upperArm_expand03
+226 R_shoulder_expand01
+227 R_upperArm_driver01
+230 C_neck_driver01
+231 L_shoulder_driver01
+233 C_spine_03_expand01
+234 C_spine_03_expand03
+236 C_spine_02_expand01
+237 C_spine_02_expand03
+238 C_spine_02_expand02
+239 C_spine_03_driver02
+240 C_spine_03_driver03
+241 C_spine_03_driver01
+242 C_spine_01_expand03
+243 C_spine_01_expand01
+244 C_spine_01_expand02
+245 C_spine_02_driver02
+246 C_spine_02_driver03
+247 C_spine_02_driver01
+253 L_toeBase_expand01
+254 L_toe_target
+255 L_foot_expand01
+257 L_toe_driver01
+262 L_lowerLeg_twist01
+263 L_lowerLeg_twist02
+264 L_lowerLeg_twist03
+265 L_lowerLeg_expand02
+266 L_lowerLeg_expand01
+272 L_upperLeg_twist01
+274 L_upperLeg_expand01
+275 L_upperLeg_expand02
+282 R_toeBase_expand01
+283 R_toe_target
+284 R_foot_expand01
+286 R_toe_driver01
+292 R_lowerLeg_twist02
+294 R_lowerLeg_expand02
+295 R_lowerLeg_expand01
+299 R_legPedal_End
+301 R_upperLeg_twist01
+306 L_upperLeg_driver01
+307 R_upperLeg_driver01
+308 C_spine_01_driver02
+309 C_spine_01_driver03
+310 C_spine_01_driver01
+311 L_upperLeg_driver02
+312 R_upperLeg_driver02
+313 C_pelvis_End
+331 L_fingerThumbBase_01_pilot
+345 L_fingerRingBase_01_pilot
+346 L_fingerRing_01_pilot
+347 L_fingerRing_02_pilot
+348 L_fingerRing_03_pilot
+349 L_fingerRing_pilot_End
+355 L_weaponAttachmentHand_pilot
+363 R_fingerThumbBase_01_pilot
+377 R_fingerRingBase_01_pilot
+378 R_fingerRing_01_pilot
+379 R_fingerRing_02_pilot
+380 R_fingerRing_03_pilot
+381 R_fingerRing_pilot_End
+387 R_weaponAttachmentHand_pilot
+388 C_weaponAttachmentChest_pilot
+389 C_weaponMain_pilot
+408 C_pelvis_pilot_End
+410 Do_Not_Delete
+65750 R_hand_driver01
+65771 C_spine_03_expand02
+65792 L_foot_expand02
+6488261 R_fingerPinky_02_expand01
+6488368 R_upperLeg_expand02
+6619329 R_fingerPinky_03_expand01
+25231393 L_fingerThumb_02_expand02
+25231651 R_lowerLeg_twist01
+42008847 L_upperLeg_bend01
+58786092 R_upperLeg_bend01
+226558060 L_lowerArm_twist03
+243335284 L_upperArm_twist02
+1650786580 L_upperLeg_expand03
+1701052610 R_fingerPinky_03_expand02
+1869480132 R_fingerPinky_02_expand02
+1919222063 R_upperLeg_expand01
+1970209073 R_upperLeg_expand03
