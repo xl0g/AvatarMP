@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AvatarMP world</title>
+<style>
+  :root {
+    --bg: rgba(10, 18, 24, 0.86);
+    --panel: rgba(255, 255, 255, 0.05);
+    --line: rgba(120, 220, 240, 0.18);
+    --text: #e6f4f7;
+    --muted: #8aa7ae;
+    --accent: #36d0f0;
+    --accent2: #7b6cff;
+    --danger: #ff6b7a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; color: var(--text); font: 13px/1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  #panel { position: absolute; top: 60px; right: 24px; bottom: 60px; width: 420px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,0.5); }
+  header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 15px; font-weight: 600; flex: 1; }
+  header h1 span { background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; color: transparent; }
+  .key { color: var(--muted); font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
+  nav { display: flex; gap: 4px; padding: 8px 10px 0; }
+  nav button { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); padding: 6px 4px; cursor: pointer; font: inherit; }
+  nav button.on { color: var(--text); border-color: var(--accent); }
+  main { flex: 1; overflow-y: auto; padding: 12px 14px; }
+  section { display: none; }
+  section.on { display: block; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 14px 0 6px; font-weight: 600; }
+  h2:first-child { margin-top: 0; }
+  .row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+  input[type=text], input[type=number] { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 6px 8px; font: inherit; }
+  input:focus { outline: none; border-color: var(--accent); }
+  button.act { background: rgba(54, 208, 240, 0.14); border: 1px solid rgba(54, 208, 240, 0.4); color: var(--text); border-radius: 6px; padding: 6px 10px; cursor: pointer; font: inherit; white-space: nowrap; }
+  button.act:hover { background: rgba(54, 208, 240, 0.28); }
+  button.small { padding: 2px 8px; font-size: 12px; }
+  button.danger { background: rgba(255, 107, 122, 0.12); border-color: rgba(255, 107, 122, 0.4); }
+  .mono { font-family: Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .list { border: 1px solid var(--line); border-radius: 6px; max-height: 260px; overflow-y: auto; }
+  .item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid rgba(255,255,255,0.04); cursor: default; }
+  .item:last-child { border-bottom: none; }
+  .item.pick { cursor: pointer; }
+  .item.pick:hover { background: rgba(54, 208, 240, 0.12); }
+  .item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .dist { color: var(--muted); font-size: 12px; }
+  .empty { color: var(--muted); padding: 8px; }
+  .hint { color: var(--muted); font-size: 12px; }
+  input[type=range] { flex: 1; accent-color: var(--accent); }
+  #log { color: var(--muted); font-size: 12px; padding: 8px 14px; border-top: 1px solid var(--line); min-height: 32px; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <header>
+    <h1><span>AvatarMP</span> world</h1>
+    <span class="key">F6</span>
+    <button class="act small" onclick="send('close')">Close</button>
+  </header>
+  <nav>
+    <button data-tab="me" class="on">Me</button>
+    <button data-tab="place">Place</button>
+    <button data-tab="around">Around</button>
+    <button data-tab="server">Server</button>
+  </nav>
+  <main>
+    <section id="me" class="on">
+      <h2>Position</h2>
+      <div class="row mono" id="mePos">not in the world</div>
+      <div class="row"><button class="act small" onclick="copyPos()">Use as teleport target</button></div>
+      <h2>Teleport</h2>
+      <div class="row">
+        <input type="number" id="tx" placeholder="x" step="0.1">
+        <input type="number" id="ty" placeholder="y" step="0.1">
+        <input type="number" id="tz" placeholder="z" step="0.1">
+      </div>
+      <div class="row"><button class="act" onclick="tp()">Teleport</button><span class="hint">done by your own game</span></div>
+    </section>
+
+    <section id="place">
+      <h2>Props <span class="hint" id="propCount"></span></h2>
+      <div class="row"><input type="text" id="propFilter" placeholder="search a prop (Box, crate, Harvestable_...)"></div>
+      <div class="list" id="propList"></div>
+      <p class="hint">Click one: it is put 3 m in front of you, for everyone (world.json).</p>
+      <h2>NPCs <span class="hint" id="npcCount"></span></h2>
+      <div class="row"><input type="text" id="npcFilter" placeholder="search an NPC (navi_, human_, wildlife_...)"></div>
+      <div class="list" id="npcList"></div>
+    </section>
+
+    <section id="around">
+      <h2>The server's props around you</h2>
+      <div class="list" id="aroundProps"></div>
+      <h2>The server's NPCs around you</h2>
+      <div class="list" id="aroundNpcs"></div>
+      <p class="hint">Select opens the F7 editor with the gizmo on it.</p>
+    </section>
+
+    <section id="server">
+      <h2>Time of day</h2>
+      <div class="row"><input type="range" id="hour" min="0" max="23" value="12"><span class="mono" id="hourText">12:00</span></div>
+      <div class="row"><button class="act" onclick="setTime()">Set for everyone</button><span class="hint">/time</span></div>
+      <h2>Command</h2>
+      <div class="row"><input type="text" id="cmd" placeholder="/tp name, /heal, or a chat message"><button class="act" onclick="sendCmd()">Send</button></div>
+    </section>
+  </main>
+  <div id="log">Ready.</div>
+</div>
+<script>
+  // Native bridge: window.callEvent("ui", "<event> <argument>"); the game calls avatarmp.state(json).
+  function send(event, arg) {
+    const line = arg === undefined ? event : event + ' ' + arg;
+    if (typeof window.callEvent === 'function') window.callEvent('ui', line);
+    log('> ' + line);
+  }
+  function log(text) { document.getElementById('log').textContent = text; }
+
+  let state = { me: null, props: [], npcs: [] }, propNames = [], npcNames = [];
+
+  function dist(at) {
+    if (!state.me || !at) return 0;
+    const dx = at[0] - state.me[0], dy = at[1] - state.me[1], dz = at[2] - state.me[2];
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+
+  function renderNames(listId, names, filterId, event, countId) {
+    const list = document.getElementById(listId), filter = document.getElementById(filterId).value.toLowerCase();
+    list.textContent = '';
+    let shown = 0;
+    for (const name of names) {
+      if (filter && !name.toLowerCase().includes(filter)) continue;
+      if (++shown > 200) { list.appendChild(el('div', 'empty', '... narrow the search')); break; }
+      const item = el('div', 'item pick');
+      item.appendChild(el('span', 'name', name));
+      item.onclick = () => send(event, name);
+      list.appendChild(item);
+    }
+    if (!names.length) list.appendChild(el('div', 'empty', 'Read once you are in the world.'));
+    else if (!shown) list.appendChild(el('div', 'empty', 'Nothing matches.'));
+    document.getElementById(countId).textContent = names.length ? '(' + names.length + ')' : '';
+  }
+
+  function renderAround(listId, entries, kind) {
+    const list = document.getElementById(listId);
+    list.textContent = '';
+    const sorted = entries.slice().sort((a, b) => dist(a.at) - dist(b.at));
+    for (const e of sorted) {
+      const item = el('div', 'item');
+      item.appendChild(el('span', 'name', e.name + (kind === 'prop' && !e.in ? '  (not in our game)' : '')));
+      item.appendChild(el('span', 'dist mono', dist(e.at).toFixed(0) + ' m'));
+      const sel = el('button', 'act small', 'Select'); sel.onclick = () => send('select', kind + ' ' + e.id);
+      const del = el('button', 'act small danger', 'Remove'); del.onclick = () => send(kind === 'prop' ? 'removeProp' : 'removeNpc', e.id);
+      item.appendChild(sel); item.appendChild(del);
+      list.appendChild(item);
+    }
+    if (!sorted.length) list.appendChild(el('div', 'empty', 'None within 300 m.'));
+  }
+
+  window.avatarmp = {
+    state(s) {
+      if (s.propNames) propNames = s.propNames;
+      if (s.npcNames) npcNames = s.npcNames;
+      state = s;
+      document.getElementById('mePos').textContent = s.me ? s.me.slice(0, 3).map(v => v.toFixed(2)).join('   ') : 'not in the world';
+      renderAround('aroundProps', s.props || [], 'prop');
+      renderAround('aroundNpcs', s.npcs || [], 'npc');
+      if (s.propNames || s.npcNames) {
+        renderNames('propList', propNames, 'propFilter', 'prop', 'propCount');
+        renderNames('npcList', npcNames, 'npcFilter', 'npc', 'npcCount');
+      }
+    }
+  };
+
+  function copyPos() { if (!state.me) return; ['tx', 'ty', 'tz'].forEach((id, i) => document.getElementById(id).value = state.me[i].toFixed(2)); }
+  function tp() {
+    const v = ['tx', 'ty', 'tz'].map(id => parseFloat(document.getElementById(id).value));
+    if (v.some(isNaN)) { log('Teleport: give x, y and z.'); return; }
+    send('tp', v.join(' '));
+  }
+  const hour = document.getElementById('hour');
+  hour.oninput = () => document.getElementById('hourText').textContent = String(hour.value).padStart(2, '0') + ':00';
+  function setTime() { send('chat', '/time ' + hour.value); }
+  function sendCmd() { const c = document.getElementById('cmd'); if (c.value.trim()) { send('chat', c.value.trim()); c.value = ''; } }
+  document.getElementById('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') sendCmd(); });
+  document.getElementById('propFilter').oninput = () => renderNames('propList', propNames, 'propFilter', 'prop', 'propCount');
+  document.getElementById('npcFilter').oninput = () => renderNames('npcList', npcNames, 'npcFilter', 'npc', 'npcCount');
+  document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('nav button, section').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    document.getElementById(b.dataset.tab).classList.add('on');
+  });
+  renderNames('propList', [], 'propFilter', 'prop', 'propCount');
+  renderNames('npcList', [], 'npcFilter', 'npc', 'npcCount');
+  send('ready');
+</script>
+</body>
+</html>

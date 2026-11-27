@@ -149,6 +149,19 @@ namespace AvatarMP::Core {
         enum class GizmoOp : uint8_t { Move, Turn, Scale };
         GizmoOp _gizmoOp     = GizmoOp::Move; // W, E, R (scale: props only)
         bool _worldEditorVisible = false;
+        // The HTML world panel (F6, AvatarMP/ui/world.html in a CEF view): the web UI's first use.
+        // CEF is started once the renderer is up; the page talks through window.callEvent and is
+        // sent the world's state with EvaluateScript.
+        void UpdateWebUi();
+        void OnWebUiEvent(const std::string &name, const std::string &payload);
+        void SendWebUiState(bool full);
+        bool _webStarted   = false;
+        bool _webFailed    = false;
+        int _webViewId     = -1;
+        bool _webUiVisible = false;
+        uint64_t _webStateAt = 0;
+        std::mutex _webEventsMutex;
+        std::vector<std::pair<std::string, std::string>> _webEvents; // from CEF's thread, under _webEventsMutex
         char _worldEditorFilter[64] {};
         std::string _worldEditorConfig;
         char _worldEditorPropFilter[64] {};

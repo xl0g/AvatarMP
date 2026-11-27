@@ -69,3 +69,6 @@ target_link_libraries(AvatarMPClient Framework::Client d3d12 dxgi dxguid AvatarM
 target_link_options(AvatarMPClient PRIVATE /SAFESEH:NO /MANIFEST:NO /DELAYLOAD:AvatarMPGame.dll /DELAY:UNLOAD)
 # CEF, libnode and the helper executables next to the DLL
 fw_stage_runtime(AvatarMPClient CLIENT)
+# The in-game HTML pages (core/application.cpp UpdateWebUi): served as fw://ui/ from AvatarMP/ui.
+add_custom_command(TARGET AvatarMPClient POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/ui $<TARGET_FILE_DIR:AvatarMPClient>/ui)

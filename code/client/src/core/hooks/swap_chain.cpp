@@ -299,6 +299,10 @@ namespace {
             {
                 AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Render);
                 app->Render();
+                // The web views' textures (CEF's paints uploaded), before the overlay draws them.
+                if (auto *web = app->GetWebManager()) {
+                    web->Render();
+                }
             }
             // The overlay goes on the back buffer about to be presented, recorded and submitted on
             // the game's queue after its frame.

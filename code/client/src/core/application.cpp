@@ -65,6 +65,7 @@
 
 #include <fmt/format.h>
 #include <imgui.h>
+#include <filesystem>
 #include <ImGuizmo.h>
 
 namespace AvatarMP::Core {
@@ -247,7 +248,7 @@ namespace AvatarMP::Core {
     }
 
     bool Application::OverlayHasInput() const {
-        return _connectWindowVisible || _lookEditorVisible || _worldEditorVisible || GetChatBox().IsInputActive();
+        return _connectWindowVisible || _lookEditorVisible || _worldEditorVisible || _webUiVisible || GetChatBox().IsInputActive();
     }
 
     void Application::QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -448,6 +449,17 @@ namespace AvatarMP::Core {
             _worldEditorVisible = !_worldEditorVisible;
             return;
         }
+        if (down && vk == VK_F6 && _webViewId >= 0) {
+            _webUiVisible = !_webUiVisible;
+            if (auto *view = GetWebManager()->GetView(_webViewId)) {
+                view->Display(_webUiVisible);
+                view->Focus(_webUiVisible);
+            }
+            if (_webUiVisible) {
+                SendWebUiState(true);
+            }
+            return;
+        }
         if (down && vk == VK_F8) {
             // Over the loading screen: leave it for the menu.
             if (_loading) {
@@ -502,6 +514,15 @@ namespace AvatarMP::Core {
         const bool keyboard = (message >= WM_KEYFIRST && message <= WM_KEYLAST) || message == WM_INPUT;
         if (!keyboard) {
             QueueImGuiMessage(window, message, wParam, lParam);
+        }
+        // The HTML panel, while shown, gets the mouse and the keys (F6 itself is the game's toggle).
+        if (_webUiVisible && _webViewId >= 0 && GetWebManager()) {
+            if (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) {
+                GetWebManager()->ProcessMouseEvent(window, message, wParam, lParam);
+            }
+            else if ((message == WM_KEYDOWN || message == WM_KEYUP || message == WM_CHAR || message == WM_SYSKEYDOWN || message == WM_SYSKEYUP) && wParam != VK_F6) {
+                GetWebManager()->ProcessKeyboardEvent(window, message, wParam, lParam);
+            }
         }
         return overlay && IsInputMessage(message);
     }
@@ -842,6 +863,10 @@ namespace AvatarMP::Core {
             if (_worldEditorVisible) {
                 DrawWorldGizmo();
                 DrawWorldEditor();
+            }
+            UpdateWebUi();
+            if (_webStarted && !_webFailed) {
+                GetWebManager()->SubmitImGuiDraws();
             }
             if (_lookEditorVisible) {
                 DrawLookEditor();
@@ -1268,6 +1293,151 @@ namespace AvatarMP::Core {
             ImGui::EndTabBar();
         }
         ImGui::End();
+    }
+
+    namespace {
+        std::string JsonText(const std::string &text) {
+            std::string out = "\"";
+            for (const unsigned char c : text) {
+                if (c == '"' || c == '\\') {
+                    out += '\\';
+                    out += static_cast<char>(c);
+                }
+                else if (c < 0x20) {
+                    out += fmt::format("\\u{:04x}", c);
+                }
+                else {
+                    out += static_cast<char>(c);
+                }
+            }
+            return out + "\"";
+        }
+    } // namespace
+
+    // Main thread, every frame: CEF started once the D3D12 overlay is up, the panel's view made, and
+    // while shown its state sent twice a second.
+    void Application::UpdateWebUi() {
+        if (!_webStarted && !_webFailed && GetWebManager() && GetRenderer() && GetRenderer()->GetD3D12Backend()) {
+            _webStarted       = true;
+            const ImVec2 size = ImGui::GetIO().DisplaySize;
+            const Framework::GUI::ViewportConfiguration viewport {static_cast<int>(size.x), static_cast<int>(size.y)};
+            if (const auto result = GetWebManager()->Init(gProjectPath, viewport, GetRenderer(), false); !result) {
+                _webFailed = true;
+                Trace("web ui: CEF did not start: %s", result.GetError().message.c_str());
+                return;
+            }
+            GetWebManager()->RegisterResourceDirectory("ui", std::filesystem::path(gProjectPath) / "ui");
+            const std::string url = Framework::GUI::Manager::ResourceURL("ui", "world.html");
+            _webViewId            = GetWebManager()->CreateView(url, viewport.width, viewport.height);
+            if (auto *view = GetWebManager()->GetView(_webViewId)) {
+                view->Display(false);
+                view->AddEventListener("ui", [this](const std::string &payload) {
+                    // "<event> <argument>": handled on the main thread.
+                    const size_t space = payload.find(' ');
+                    const std::string name = payload.substr(0, space), arg = space == std::string::npos ? std::string() : payload.substr(space + 1);
+                    std::lock_guard lock(_webEventsMutex);
+                    _webEvents.emplace_back(name, arg);
+                });
+            }
+            Trace("web ui: CEF started, view %d on %s (F6)", _webViewId, url.c_str());
+        }
+        std::vector<std::pair<std::string, std::string>> events;
+        {
+            std::lock_guard lock(_webEventsMutex);
+            events.swap(_webEvents);
+        }
+        for (const auto &[name, arg] : events) {
+            OnWebUiEvent(name, arg);
+        }
+        if (_webUiVisible && GetTickCount64() - _webStateAt >= 500) {
+            SendWebUiState(false);
+        }
+    }
+
+    void Application::OnWebUiEvent(const std::string &name, const std::string &arg) {
+        Trace("web ui: %s %s", name.c_str(), arg.c_str());
+        Game::LocalPlayerState local;
+        const bool hasLocal = Game::ReadLocalPlayer(local);
+        if (name == "ready") {
+            SendWebUiState(true);
+        }
+        else if (name == "close") {
+            _webUiVisible = false;
+            if (auto *view = GetWebManager()->GetView(_webViewId)) {
+                view->Display(false);
+                view->Focus(false);
+            }
+        }
+        else if (name == "tp" && hasLocal) {
+            float at[3] {};
+            if (std::sscanf(arg.c_str(), "%f %f %f", &at[0], &at[1], &at[2]) == 3) {
+                Game::QueueLocalAction(Shared::RPC::PlayerAction::Teleport, at, local.heading);
+            }
+        }
+        else if (name == "prop" && !arg.empty()) {
+            SendWorldEdit(Shared::RPC::WorldEdit::AddProp, 0, arg, true);
+        }
+        else if (name == "npc" && !arg.empty()) {
+            SendWorldEdit(Shared::RPC::WorldEdit::AddNpc, 0, arg, true);
+        }
+        else if (name == "removeProp") {
+            SendWorldEdit(Shared::RPC::WorldEdit::RemoveProp, std::strtoull(arg.c_str(), nullptr, 10), "", false);
+        }
+        else if (name == "removeNpc") {
+            SendWorldEdit(Shared::RPC::WorldEdit::RemoveNpc, std::strtoull(arg.c_str(), nullptr, 10), "", false);
+        }
+        else if (name == "select") {
+            // "prop <id>" or "npc <id>": the F7 gizmo on it.
+            char kind[8] {};
+            unsigned long long id = 0;
+            if (std::sscanf(arg.c_str(), "%7s %llu", kind, &id) == 2) {
+                SelectForGizmo(std::string(kind) == "prop" ? GizmoKind::Prop : GizmoKind::Npc, id);
+                _worldEditorVisible = true;
+            }
+        }
+        else if (name == "chat" && !arg.empty()) {
+            SendChatMessage(arg); // "/time 12" and the other server commands too
+        }
+    }
+
+    // The page's state: our place, the server's props and NPCs around; once (full) the prop and NPC
+    // names to pick from.
+    void Application::SendWebUiState(bool full) {
+        auto *view = _webViewId >= 0 && GetWebManager() ? GetWebManager()->GetView(_webViewId) : nullptr;
+        if (!view) {
+            return;
+        }
+        _webStateAt = GetTickCount64();
+        Game::LocalPlayerState local;
+        const bool hasLocal = Game::ReadLocalPlayer(local);
+        std::string json = "{";
+        json += fmt::format("\"me\":{}", hasLocal ? fmt::format("[{:.2f},{:.2f},{:.2f},{:.3f}]", local.position[0], local.position[1], local.position[2], local.heading) : std::string("null"));
+        json += ",\"props\":[";
+        bool first = true;
+        for (const auto &p : _worldService.StreamedProps()) {
+            json += fmt::format("{}{{\"id\":{},\"name\":{},\"at\":[{:.2f},{:.2f},{:.2f}],\"in\":{}}}", first ? "" : ",", p.id, JsonText(p.name), p.position[0], p.position[1], p.position[2], p.spawned ? "true" : "false");
+            first = false;
+        }
+        json += "],\"npcs\":[";
+        first = true;
+        for (const auto &n : _worldService.Streamed()) {
+            json += fmt::format("{}{{\"id\":{},\"name\":{},\"at\":[{:.2f},{:.2f},{:.2f}]}}", first ? "" : ",", n.id, JsonText(n.config), n.position[0], n.position[1], n.position[2]);
+            first = false;
+        }
+        json += "]";
+        if (full) {
+            const auto list = [&](const char *key, const std::vector<std::string> &names) {
+                json += fmt::format(",\"{}\":[", key);
+                for (size_t i = 0; i < names.size(); ++i) {
+                    json += (i ? "," : "") + JsonText(names[i]);
+                }
+                json += "]";
+            };
+            list("propNames", Game::PropNames());
+            list("npcNames", Game::NpcConfigNames());
+        }
+        json += "}";
+        view->EvaluateScript("window.avatarmp && window.avatarmp.state(" + json + ");");
     }
 
     void Application::SendWorldEdit(uint8_t action, uint64_t id, const std::string &config, bool atPlayer) {
