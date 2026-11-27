@@ -464,3 +464,24 @@ the pose of the Na'vi bone of the same name (rotations as they are, the human's 
   sling on human-only bones that keep the NPC's own pose); the player's weapon is not in the human's
   hands (the NPC's own rifle shows instead). Next: the parent list (`0x14181C1F0(res)`) to see which
   human-only bones hang where, and the NPC's own weapon off / ours attached to its weapon bones.
+
+### 11.4 The human's hierarchy: bend bones are siblings (2026-11-27) [live]
+
+- **Parent list:** `0x14181C1F0(res)` returns `*(res+0x60)+0x80`, a `{int16 *data; u32 count}` with
+  one parent per bone (-1 for the root). `res` is the skeleton resource from 11. For the human
+  NPC, `res` was its animation instance address.
+- **Tree, human `ca_rda_trp_01`:**
+  - `L/R_upperLeg_bend01` hangs from `C_pelvis`, **not** from the thigh. `twist01/02` and
+    `expand01-03` hang from the bend bone.
+  - `L/R_upperArm_bend01` hangs from the shoulder, with `twist01-04` and `expand` below it.
+  - `C_neck_bend01` hangs from `C_spine_04`.
+  - `*_driver*` bones hang from the pelvis.
+  - The `*_pilot` bones form a whole second chain under `C_pelvis_pilot`.
+  - Lower-leg and lower-arm twists are children of the lower bone.
+- **Consequence:** the bend bone carries the thigh's skin. The human's graph keys it and its
+  post-processing does not make it follow the thigh. When the retarget left it alone (11.3), it
+  stayed in the NPC's pose while the knee moved: skin was pulled from the hip to the knee.
+- **Fix:** after the retarget, each bend bone takes its main bone's local rotation. They share a
+  parent, and the rests align.
+- **Measured:** after the write, `L_upperLeg` (248) and its bend (271) hold the same quaternion, and
+  so do `R_upperLeg` (277) and its bend (300).

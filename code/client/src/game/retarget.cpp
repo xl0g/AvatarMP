@@ -315,6 +315,16 @@ namespace AvatarMP::Game {
         float gEvalHeightRatio = 0.72f;
         int gEvalTargetPelvis = -1, gEvalSourceRoot = -1;
         uint32_t gEvalApplied = 0;
+        // The target's bend bones and the main bone each one goes with: {bend, main}, target indices.
+        // A bend bone (thigh, upper arm, neck) is the main bone's sibling, under the same parent, and
+        // carries the skin and the twist bones; the human's own animation keys it, its post-processing
+        // does not follow the main bone, so left alone it stays in the NPC's pose and pulls the skin
+        // from the hip to the knee (docs/re/play_as_human.md 11.4).
+        struct Bend {
+            int bend;
+            int main;
+        };
+        std::vector<Bend> gEvalBends;
         // 0: the source's local rotation as it is; 1: its motion from its rest pose onto the target's.
         // Switched live (console: wi <traced address> 0|1).
         uint32_t gRetargetMode = 0;
@@ -421,6 +431,12 @@ namespace AvatarMP::Game {
                     tq[1] = result.x;
                     tq[2] = result.y;
                     tq[3] = result.z;
+                }
+                // Bend bones: the main bone's rotation, as retargeted above.
+                for (const Bend &bend : gEvalBends) {
+                    if (bend.bend < static_cast<int>(count) && bend.main < static_cast<int>(count)) {
+                        std::memcpy(rotations + bend.bend * 4, rotations + bend.main * 4, sizeof(float) * 4);
+                    }
                 }
                 // Translations: the root and the pelvis carry the source's motion (climbing, jumping,
                 // crouching move the body off the agent's place), at the human's size; every other shared
@@ -638,7 +654,17 @@ namespace AvatarMP::Game {
             BuildPairs(target, source);
         }
         std::vector<int> excluded;
+        std::vector<Bend> bends;
         if (target) {
+            static const char *const kBends[][2] = {{"L_upperLeg_bend01", "L_upperLeg"}, {"R_upperLeg_bend01", "R_upperLeg"}, {"L_upperArm_bend01", "L_upperArm"},
+                {"R_upperArm_bend01", "R_upperArm"}, {"C_neck_bend01", "C_neck_01"}};
+            for (const auto &names : kBends) {
+                const int bend = BoneIndex(target, names[0]), main = BoneIndex(target, names[1]);
+                if (bend >= 0 && main >= 0) {
+                    bends.push_back({bend, main});
+                }
+            }
+            Core::Trace("retarget: %zu bend bones follow their main bone", bends.size());
             static const char *const kHelpers[] = {"C_neck_twist01", "C_neck_twist02", "C_neck_bend01", "L_lowerArm_twist01", "L_lowerArm_twist02", "L_lowerArm_twist03",
                 "R_lowerArm_twist01", "R_lowerArm_twist02", "R_lowerArm_twist03", "L_upperArm_twist01", "L_upperArm_twist02", "R_upperArm_twist01", "R_upperArm_twist02",
                 "L_upperArm_bend01", "R_upperArm_bend01", "L_lowerLeg_twist01", "L_lowerLeg_twist02", "L_lowerLeg_twist03", "R_lowerLeg_twist01", "R_lowerLeg_twist02",
@@ -670,6 +696,7 @@ namespace AvatarMP::Game {
             gEvalTargetRestTranslations = gTargetRestTranslations;
             gEvalHeightRatio            = gHeightRatio;
             gEvalTargetPelvis           = gTargetPelvis;
+            gEvalBends                  = bends;
             gEvalSourceRoot             = gPairs.empty() ? -1 : gPairs.front().source; // the root marker
             gSourceTranslations.clear();
             gEvalApplied = 0;
