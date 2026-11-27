@@ -13,6 +13,10 @@ namespace AvatarMP {
     class Server;
 }
 
+namespace AvatarMP::Shared::RPC {
+    struct WorldEdit;
+}
+
 namespace AvatarMP::Features::World {
     // The world's population as the server's admin decides it (docs/design/world_sync.md):
     // server.json "world_population" ("native": each game peoples its world; "server": only the
@@ -51,12 +55,13 @@ namespace AvatarMP::Features::World {
             float position[3] {};
             float heading = 0.0f;
             float scale   = 1.0f;
+            float rotation[4] {0.0f, 0.0f, 0.0f, 1.0f}; // quaternion x, y, z, w (heading: its yaw)
             bool saved    = false; // from world.json or the editor: written back to world.json
         };
         bool ShareEntityStates();
         uint64_t Make(const Npc &npc);
         uint64_t Make(const Prop &prop);
-        void ApplyPropEdit(uint8_t action, uint64_t id, const std::string &name, const float position[3], float heading, float scale, const std::string &nickname);
+        void ApplyPropEdit(const Shared::RPC::WorldEdit &edit, float scale, const std::string &nickname);
         void RespawnDead();
         void Save();
 

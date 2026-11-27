@@ -15,6 +15,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <string>
 
@@ -41,10 +42,23 @@ namespace AvatarMP::Features::World {
         }
 
         // {"name": prop, "position": [x, y, z], "heading": radians, "scale": 1}
-        bool ReadProp(const nlohmann::json &entry, std::string &name, float position[3], float &heading, float &scale) {
+        bool ReadProp(const nlohmann::json &entry, std::string &name, float position[3], float &heading, float &scale, float rotation[4]) {
             if (!entry.is_object() || !entry.contains("name") || !entry["name"].is_string()) {
                 return false;
             }
+            // "rotation": [x, y, z, w]; without it, the heading about the vertical axis.
+            const float h = entry.contains("heading") && entry["heading"].is_number() ? entry["heading"].get<float>() : 0.0f;
+            glm::quat q   = glm::angleAxis(h, glm::vec3(0.0f, 1.0f, 0.0f));
+            if (entry.contains("rotation") && entry["rotation"].is_array() && entry["rotation"].size() == 4 && std::all_of(entry["rotation"].begin(), entry["rotation"].end(), [](const auto &v) { return v.is_number(); })) {
+                const glm::quat r(entry["rotation"][3].get<float>(), entry["rotation"][0].get<float>(), entry["rotation"][1].get<float>(), entry["rotation"][2].get<float>());
+                if (glm::length(r) > 0.5f) {
+                    q = glm::normalize(r);
+                }
+            }
+            rotation[0] = q.x;
+            rotation[1] = q.y;
+            rotation[2] = q.z;
+            rotation[3] = q.w;
             scale = entry.contains("scale") && entry["scale"].is_number() ? std::clamp(entry["scale"].get<float>(), 0.05f, 20.0f) : 1.0f;
             nlohmann::json asNpc = entry;
             asNpc["config"]      = entry["name"];
@@ -139,7 +153,7 @@ namespace AvatarMP::Features::World {
                 auto &world = replication->GetWorld();
                 std::lock_guard lock(_mutex);
                 if (edit.action >= Shared::RPC::WorldEdit::AddProp && edit.action <= Shared::RPC::WorldEdit::MoveProp) {
-                    ApplyPropEdit(edit.action, edit.id, edit.config, edit.position, edit.heading, std::clamp(edit.scale, 0.05f, 20.0f), nickname);
+                    ApplyPropEdit(edit, std::clamp(edit.scale, 0.05f, 20.0f), nickname);
                 }
                 else if (edit.action == Shared::RPC::WorldEdit::AddNpc && !edit.config.empty()) {
                     Npc npc;
@@ -208,55 +222,73 @@ namespace AvatarMP::Features::World {
         entity->heading         = prop.heading;
         entity->scale           = prop.scale;
         entity->position        = glm::vec3(prop.position[0], prop.position[1], prop.position[2]);
-        entity->rotation        = glm::angleAxis(prop.heading, glm::vec3(0.0f, 1.0f, 0.0f));
+        entity->rotation        = glm::quat(prop.rotation[3], prop.rotation[0], prop.rotation[1], prop.rotation[2]);
         entity->streaming.range = Shared::Entities::WorldPropEntity::kStreamRange;
         _props[entity.Id()]     = prop;
         return entity.Id();
     }
 
+    namespace {
+        // The edit's rotation (a unit quaternion), else the heading about the vertical axis.
+        glm::quat RotationOf(const Shared::RPC::WorldEdit &edit) {
+            const glm::quat q(edit.rotation[3], edit.rotation[0], edit.rotation[1], edit.rotation[2]);
+            const float length = glm::length(q);
+            if (length > 0.5f && length < 1.5f && std::isfinite(length)) {
+                return glm::normalize(q);
+            }
+            return glm::angleAxis(edit.heading, glm::vec3(0.0f, 1.0f, 0.0f));
+        }
+    } // namespace
+
     // Under _mutex, on the tick thread.
-    void WorldModule::ApplyPropEdit(uint8_t action, uint64_t id, const std::string &name, const float position[3], float heading, float scale, const std::string &nickname) {
+    void WorldModule::ApplyPropEdit(const Shared::RPC::WorldEdit &edit, float scale, const std::string &nickname) {
         auto *replication = Replication(_server);
         if (!replication) {
             return;
         }
-        auto &world = replication->GetWorld();
-        auto log    = Framework::Logging::GetLogger("AvatarMP");
-        if (action == Shared::RPC::WorldEdit::AddProp) {
-            if (name.empty()) {
+        auto &world          = replication->GetWorld();
+        auto log             = Framework::Logging::GetLogger("AvatarMP");
+        const glm::quat turn = RotationOf(edit);
+        const auto fill      = [&](Prop &prop) {
+            std::copy(std::begin(edit.position), std::end(edit.position), std::begin(prop.position));
+            prop.heading     = edit.heading;
+            prop.scale       = scale;
+            prop.rotation[0] = turn.x;
+            prop.rotation[1] = turn.y;
+            prop.rotation[2] = turn.z;
+            prop.rotation[3] = turn.w;
+        };
+        if (edit.action == Shared::RPC::WorldEdit::AddProp) {
+            if (edit.config.empty()) {
                 return;
             }
             Prop prop;
-            prop.name = name;
-            std::copy(position, position + 3, std::begin(prop.position));
-            prop.heading = heading;
-            prop.scale   = scale;
-            prop.saved   = true;
+            prop.name = edit.config;
+            fill(prop);
+            prop.saved = true;
             if (const uint64_t made = Make(prop)) {
-                log->info("{} put prop {} ({}) in the world", nickname, made, name);
+                log->info("{} put prop {} ({}) in the world", nickname, made, prop.name);
             }
             return;
         }
-        const auto found = _props.find(id);
+        const auto found = _props.find(edit.id);
         if (found == _props.end()) {
             return;
         }
-        if (action == Shared::RPC::WorldEdit::RemoveProp) {
-            world.Destroy(id);
-            log->info("{} removed prop {} ({})", nickname, id, found->second.name);
+        if (edit.action == Shared::RPC::WorldEdit::RemoveProp) {
+            world.Destroy(edit.id);
+            log->info("{} removed prop {} ({})", nickname, edit.id, found->second.name);
             _props.erase(found);
         }
-        else if (auto prop = world.Write<Shared::Entities::WorldPropEntity>(id)) {
-            prop->position = glm::vec3(position[0], position[1], position[2]);
-            prop->heading  = heading;
-            prop->rotation = glm::angleAxis(heading, glm::vec3(0.0f, 1.0f, 0.0f));
-            prop->scale    = scale;
+        else if (auto prop = world.Write<Shared::Entities::WorldPropEntity>(edit.id)) {
+            fill(found->second);
+            found->second.saved = true;
+            prop->position      = glm::vec3(edit.position[0], edit.position[1], edit.position[2]);
+            prop->heading       = edit.heading;
+            prop->rotation      = turn;
+            prop->scale         = scale;
             ++prop->revision;
-            std::copy(position, position + 3, std::begin(found->second.position));
-            found->second.heading = heading;
-            found->second.scale   = scale;
-            found->second.saved   = true;
-            log->info("{} moved prop {} ({})", nickname, id, found->second.name);
+            log->info("{} moved prop {} ({})", nickname, edit.id, found->second.name);
         }
     }
 
@@ -266,6 +298,11 @@ namespace AvatarMP::Features::World {
         prop.name = name;
         std::copy(position, position + 3, std::begin(prop.position));
         prop.heading = heading;
+        const glm::quat q = glm::angleAxis(heading, glm::vec3(0.0f, 1.0f, 0.0f));
+        prop.rotation[0]  = q.x;
+        prop.rotation[1]  = q.y;
+        prop.rotation[2]  = q.z;
+        prop.rotation[3]  = q.w;
         const uint64_t id = Make(prop);
         Framework::Logging::GetLogger("AvatarMP")->info("test: prop {} ({}) at {:.1f} {:.1f} {:.1f}", id, name, position[0], position[1], position[2]);
         return id;
@@ -366,7 +403,8 @@ namespace AvatarMP::Features::World {
         nlohmann::json props = nlohmann::json::array();
         for (const auto &[id, prop] : _props) {
             if (prop.saved) {
-                props.push_back({{"name", prop.name}, {"position", {prop.position[0], prop.position[1], prop.position[2]}}, {"heading", prop.heading}, {"scale", prop.scale}});
+                props.push_back({{"name", prop.name}, {"position", {prop.position[0], prop.position[1], prop.position[2]}}, {"heading", prop.heading}, {"scale", prop.scale},
+                    {"rotation", {prop.rotation[0], prop.rotation[1], prop.rotation[2], prop.rotation[3]}}});
             }
         }
         std::ofstream(kWorldFile, std::ios::trunc) << nlohmann::json({{"npcs", npcs}, {"props", props}}).dump(4) << "\n";
@@ -386,7 +424,7 @@ namespace AvatarMP::Features::World {
         // [{"name": "Encounter_LM_RDA_Prop_Storage_Box_net", "position": [x, y, z], "heading": radians}, ...]
         for (const auto &entry : _server.GetModConfig().Get<nlohmann::json>("world_props")) {
             Prop prop;
-            if (!ReadProp(entry, prop.name, prop.position, prop.heading, prop.scale)) {
+            if (!ReadProp(entry, prop.name, prop.position, prop.heading, prop.scale, prop.rotation)) {
                 Framework::Logging::GetLogger("AvatarMP")->warn("world_props: skipped an entry (wants name and position [x, y, z]): {}", entry.dump());
                 continue;
             }
@@ -413,7 +451,7 @@ namespace AvatarMP::Features::World {
                 for (const auto &entry : file.contains("props") && file["props"].is_array() ? file["props"] : nlohmann::json::array()) {
                     Prop prop;
                     prop.saved = true;
-                    if (ReadProp(entry, prop.name, prop.position, prop.heading, prop.scale)) {
+                    if (ReadProp(entry, prop.name, prop.position, prop.heading, prop.scale, prop.rotation)) {
                         propsFromFile += Make(prop) ? 1 : 0;
                     }
                 }

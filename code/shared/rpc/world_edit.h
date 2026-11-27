@@ -28,6 +28,8 @@ namespace AvatarMP::Shared::RPC {
         float position[3] {};
         float heading = 0.0f;
         float scale   = 1.0f; // props only
+        // Props: their full rotation, a quaternion (x, y, z, w); all zero: only `heading`.
+        float rotation[4] {};
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
             bs->Serialize(write, action);
@@ -37,6 +39,9 @@ namespace AvatarMP::Shared::RPC {
             }
             bs->Serialize(write, heading);
             bs->Serialize(write, scale);
+            for (float &value : rotation) {
+                bs->Serialize(write, value);
+            }
             uint32_t size = static_cast<uint32_t>(config.size());
             bs->Serialize(write, size);
             if (write) {

@@ -60,6 +60,8 @@
 #include <networking/replication/replication_manager.h>
 
 #include <glm/gtc/quaternion.hpp>
+#define GLM_ENABLE_EXPERIMENTAL
+#include <glm/gtx/euler_angles.hpp>
 
 #include <fmt/format.h>
 #include <imgui.h>
@@ -1292,7 +1294,7 @@ namespace AvatarMP::Core {
         Trace("world editor: action %u, NPC %llu, config %s", action, static_cast<unsigned long long>(id), config.c_str());
     }
 
-    void Application::SendWorldEditAt(uint8_t action, uint64_t id, const std::string &config, const float position[3], float heading, float scale) {
+    void Application::SendWorldEditAt(uint8_t action, uint64_t id, const std::string &config, const float position[3], float heading, float scale, const float *rotation) {
         auto *net = GetNetworkingEngine()->GetNetworkClient();
         if (!net || net->GetConnectionState() != Framework::Networking::PeerState::CONNECTED) {
             return;
@@ -1304,6 +1306,9 @@ namespace AvatarMP::Core {
         std::copy(position, position + 3, std::begin(edit.position));
         edit.heading = heading;
         edit.scale   = scale;
+        if (rotation) {
+            std::copy(rotation, rotation + 4, std::begin(edit.rotation));
+        }
         net->BroadcastRPC(edit);
         Trace("world editor: action %u on %llu (%s) to %.2f %.2f %.2f heading %.3f scale %.2f", action, static_cast<unsigned long long>(id), config.c_str(), position[0], position[1], position[2], heading, scale);
     }
@@ -1322,20 +1327,21 @@ namespace AvatarMP::Core {
             float position[3] {};
             float heading = 0.0f;
             float scale   = 1.0f;
+            glm::quat rotation = glm::identity<glm::quat>();
         };
         const auto find = [&](GizmoKind kind, uint64_t id) {
             Target t;
             if (kind == GizmoKind::Prop) {
                 for (const auto &p : _worldService.StreamedProps()) {
                     if (p.id == id) {
-                        t = {true, p.name, {p.position[0], p.position[1], p.position[2]}, p.heading, p.scale};
+                        t = {true, p.name, {p.position[0], p.position[1], p.position[2]}, p.heading, p.scale, glm::quat(p.rotation[3], p.rotation[0], p.rotation[1], p.rotation[2])};
                     }
                 }
             }
             else if (kind == GizmoKind::Npc) {
                 for (const auto &n : _worldService.Streamed()) {
                     if (n.id == id) {
-                        t = {true, n.config, {n.position[0], n.position[1], n.position[2]}, n.heading};
+                        t = {true, n.config, {n.position[0], n.position[1], n.position[2]}, n.heading, 1.0f, glm::angleAxis(n.heading, glm::vec3(0.0f, 1.0f, 0.0f))};
                     }
                 }
             }
@@ -1393,14 +1399,24 @@ namespace AvatarMP::Core {
         _gizmoName = target.name;
         // Rows: right, up, forward (the heading about the vertical axis, as SpawnProp lays a prop),
         // then the position. Rebuilt from the server's place unless being dragged.
-        if (!_gizmoDragging) {
-            const float k = target.scale, c = std::cos(target.heading) * k, s = std::sin(target.heading) * k;
-            const float m[16] {c, 0.0f, -s, 0.0f, 0.0f, k, 0.0f, 0.0f, s, 0.0f, c, 0.0f, target.position[0], target.position[1], target.position[2], 1.0f};
-            std::memcpy(_gizmoMatrix, m, sizeof(m));
+        // Rows: where the rotation takes each axis (glm's columns), times the scale; then the position.
+        if (!_gizmoDragging && !_inspectEditing && GetTickCount64() >= _gizmoHoldUntil) {
+            const glm::mat3 r = glm::mat3_cast(target.rotation);
+            for (int i = 0; i < 3; ++i) {
+                for (int j = 0; j < 3; ++j) {
+                    _gizmoMatrix[i * 4 + j] = r[i][j] * target.scale;
+                }
+                _gizmoMatrix[i * 4 + 3] = 0.0f;
+            }
+            _gizmoMatrix[12] = target.position[0];
+            _gizmoMatrix[13] = target.position[1];
+            _gizmoMatrix[14] = target.position[2];
+            _gizmoMatrix[15] = 1.0f;
         }
         // Arrows to move and the ring to turn together; or the scale handles (props).
         const bool scaling           = _gizmoOp == GizmoOp::Scale && _gizmoKind == GizmoKind::Prop;
-        const ImGuizmo::OPERATION op = scaling ? ImGuizmo::SCALE : (ImGuizmo::TRANSLATE | ImGuizmo::ROTATE_Y);
+        // A prop turns about all three axes; an NPC about the vertical one only.
+        const ImGuizmo::OPERATION op = scaling ? ImGuizmo::SCALE : (ImGuizmo::TRANSLATE | (_gizmoKind == GizmoKind::Prop ? ImGuizmo::ROTATE : ImGuizmo::ROTATE_Y));
         ImGuizmo::Manipulate(view, projection, op, ImGuizmo::LOCAL, _gizmoMatrix);
         const auto poseOf = [&](float at[3], float &heading, float &scale) {
             heading = std::atan2(_gizmoMatrix[8], _gizmoMatrix[10]);
@@ -1419,28 +1435,120 @@ namespace AvatarMP::Core {
             scale = std::clamp(scale, 0.05f, 20.0f);
         };
         const bool using_ = ImGuizmo::IsUsing();
-        float at[3] {}, heading = 0.0f, scale = 1.0f;
-        poseOf(at, heading, scale);
-        if (using_) {
-            _gizmoDragging = true;
-            if (_gizmoKind == GizmoKind::Prop) {
-                _worldService.PreviewProp(_gizmoId, at, heading, scale); // follows the gizmo in our game
-            }
-        }
-        else if (_gizmoDragging) {
-            // Let go: the new place to the server (which moves it for everyone).
-            _gizmoDragging = false;
-            if (_gizmoKind == GizmoKind::Prop) {
-                _worldService.PreviewProp(_gizmoId, at, heading, scale);
-                _worldService.ReleasePropPreview(_gizmoId);
-            }
-            SendWorldEditAt(_gizmoKind == GizmoKind::Prop ? Shared::RPC::WorldEdit::MoveProp : Shared::RPC::WorldEdit::MoveNpc, _gizmoId, target.name, at, heading, scale);
-        }
         float x = 0.0f, y = 0.0f, depth = 0.0f;
         if (Game::WorldToScreen(target.position, screen.x, screen.y, x, y, depth)) {
             ImGui::GetWindowDrawList()->AddText(ImVec2(x + 12.0f, y - 28.0f), IM_COL32(255, 230, 120, 255), target.name.c_str());
         }
         ImGui::End();
+
+        // The panel beside the editor: the selected object's values, to set them exactly. Shown as
+        // the gizmo has them, unless being edited; an edit moves the object as a drag does.
+        const bool isProp = _gizmoKind == GizmoKind::Prop;
+        bool panelChanged = false, panelDone = false, panelActive = false;
+        {
+            float at[3] {}, heading = 0.0f, scale = 1.0f;
+            poseOf(at, heading, scale);
+            if (!_inspectEditing) {
+                std::copy(at, at + 3, _inspectPos);
+                glm::mat4 rotation(1.0f);
+                for (int i = 0; i < 3; ++i) {
+                    rotation[i] = glm::vec4(glm::normalize(glm::vec3(_gizmoMatrix[i * 4], _gizmoMatrix[i * 4 + 1], _gizmoMatrix[i * 4 + 2])), 0.0f);
+                }
+                float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
+                glm::extractEulerAngleYXZ(rotation, yaw, pitch, roll);
+                _inspectAngles[0] = glm::degrees(yaw);
+                _inspectAngles[1] = glm::degrees(pitch);
+                _inspectAngles[2] = glm::degrees(roll);
+                _inspectScale     = scale;
+            }
+            ImGui::SetNextWindowPos(ImVec2(screen.x - 400.0f, 140.0f), ImGuiCond_FirstUseEver);
+            if (ImGui::Begin("Selected", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing)) {
+                ImGui::TextUnformatted(target.name.c_str());
+                ImGui::TextDisabled("%s %llu: drag a value or Ctrl+click it to type", isProp ? "prop" : "NPC", static_cast<unsigned long long>(_gizmoId));
+                const auto track = [&](bool changed) {
+                    panelChanged |= changed;
+                    panelDone |= ImGui::IsItemDeactivatedAfterEdit();
+                    panelActive |= ImGui::IsItemActive();
+                };
+                ImGui::SetNextItemWidth(260.0f);
+                track(ImGui::DragFloat3("Position (m)", _inspectPos, 0.02f, 0.0f, 0.0f, "%.2f"));
+                ImGui::SetNextItemWidth(260.0f);
+                if (isProp) {
+                    track(ImGui::DragFloat3("Yaw / pitch / roll", _inspectAngles, 0.5f, -360.0f, 360.0f, "%.1f deg"));
+                    ImGui::SetNextItemWidth(260.0f);
+                    track(ImGui::DragFloat("Scale", &_inspectScale, 0.01f, 0.05f, 20.0f, "%.2f"));
+                }
+                else {
+                    track(ImGui::DragFloat("Heading", &_inspectAngles[0], 0.5f, -360.0f, 360.0f, "%.1f deg"));
+                }
+                if (ImGui::SmallButton("Deselect")) {
+                    _gizmoKind = GizmoKind::None;
+                }
+            }
+            ImGui::End();
+            _inspectEditing = panelActive;
+            if (panelChanged) {
+                // The panel's values into the gizmo's matrix.
+                const float yaw = glm::radians(_inspectAngles[0]);
+                const glm::mat4 rotation = isProp ? glm::eulerAngleYXZ(yaw, glm::radians(_inspectAngles[1]), glm::radians(_inspectAngles[2])) : glm::eulerAngleY(yaw);
+                const float k            = isProp ? std::clamp(_inspectScale, 0.05f, 20.0f) : 1.0f;
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        _gizmoMatrix[i * 4 + j] = rotation[i][j] * k;
+                    }
+                }
+                _gizmoMatrix[12] = _inspectPos[0];
+                _gizmoMatrix[13] = _inspectPos[1];
+                _gizmoMatrix[14] = _inspectPos[2];
+            }
+        }
+        if (_gizmoKind == GizmoKind::None) {
+            return;
+        }
+
+        float at[3] {}, heading = 0.0f, scale = 1.0f;
+        poseOf(at, heading, scale);
+        if (panelChanged || panelActive) {
+            scale = isProp ? std::clamp(_inspectScale, 0.05f, 20.0f) : 1.0f;
+        }
+        // The rotation: the rows normalised (the scale out), as glm's columns.
+        glm::mat3 basis;
+        for (int i = 0; i < 3; ++i) {
+            basis[i] = glm::normalize(glm::vec3(_gizmoMatrix[i * 4], _gizmoMatrix[i * 4 + 1], _gizmoMatrix[i * 4 + 2]));
+        }
+        const glm::quat turn = glm::normalize(glm::quat_cast(basis));
+        float rows[9];
+        const glm::mat3 r = glm::mat3_cast(turn);
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                rows[i * 3 + j] = r[i][j] * scale;
+            }
+        }
+        const auto commit = [&]() {
+            if (isProp) {
+                _worldService.PreviewProp(_gizmoId, at, rows);
+                _worldService.ReleasePropPreview(_gizmoId);
+            }
+            const float rotation[4] {turn.x, turn.y, turn.z, turn.w};
+            SendWorldEditAt(isProp ? Shared::RPC::WorldEdit::MoveProp : Shared::RPC::WorldEdit::MoveNpc, _gizmoId, target.name, at, heading, scale, isProp ? rotation : nullptr);
+            // The server's new place takes a moment: the matrix is not rebuilt from the old one meanwhile.
+            _gizmoHoldUntil = GetTickCount64() + 600;
+        };
+        if (using_ || panelActive || panelChanged) {
+            _gizmoDragging = true;
+            if (isProp) {
+                _worldService.PreviewProp(_gizmoId, at, rows); // follows the gizmo (or the panel) in our game
+            }
+            if (panelDone) {
+                _gizmoDragging = false;
+                commit();
+            }
+        }
+        else if (_gizmoDragging || panelDone) {
+            // Let go: the new place to the server (which moves it for everyone).
+            _gizmoDragging = false;
+            commit();
+        }
     }
 
     void Application::DrawWorldEditor() {

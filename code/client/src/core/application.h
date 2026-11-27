@@ -128,7 +128,7 @@ namespace AvatarMP::Core {
         // F7: the world editor (docs/design/world_sync.md): the server's NPCs put, moved, removed.
         void DrawWorldEditor();
         void SendWorldEdit(uint8_t action, uint64_t id, const std::string &config, bool atPlayer);
-        void SendWorldEditAt(uint8_t action, uint64_t id, const std::string &config, const float position[3], float heading, float scale = 1.0f);
+        void SendWorldEditAt(uint8_t action, uint64_t id, const std::string &config, const float position[3], float heading, float scale = 1.0f, const float *rotation = nullptr);
         // The world editor's gizmo (ImGuizmo) on the selected server object: moved or turned, the new
         // place goes to the server when the mouse is let go.
         enum class GizmoKind : uint8_t { None, Prop, Npc };
@@ -139,6 +139,13 @@ namespace AvatarMP::Core {
         std::string _gizmoName;
         float _gizmoMatrix[16] {};
         bool _gizmoDragging  = false;
+        uint64_t _gizmoHoldUntil = 0; // after a placement is sent: not rebuilt from the server's old one
+        // The "Selected" panel's values (position, yaw/pitch/roll in degrees, scale) and whether one
+        // is being edited.
+        float _inspectPos[3] {};
+        float _inspectAngles[3] {};
+        float _inspectScale  = 1.0f;
+        bool _inspectEditing = false;
         enum class GizmoOp : uint8_t { Move, Turn, Scale };
         GizmoOp _gizmoOp     = GizmoOp::Move; // W, E, R (scale: props only)
         bool _worldEditorVisible = false;

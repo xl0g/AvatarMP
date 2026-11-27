@@ -51,6 +51,18 @@ namespace AvatarMP::Features::World {
                         w.heading     = prop->heading;
                         w.scale       = prop->scale;
                         w.revision    = prop->revision;
+                        const glm::quat q = glm::normalize(prop->rotation);
+                        w.rotation[0]     = q.x;
+                        w.rotation[1]     = q.y;
+                        w.rotation[2]     = q.z;
+                        w.rotation[3]     = q.w;
+                        // Row i: where the rotation takes axis i (glm's column i), times the scale.
+                        const glm::mat3 m = glm::mat3_cast(q);
+                        for (int i = 0; i < 3; ++i) {
+                            for (int j = 0; j < 3; ++j) {
+                                w.rows[i * 3 + j] = m[i][j] * prop->scale;
+                            }
+                        }
                         w.position[0] = prop->position.x;
                         w.position[1] = prop->position.y;
                         w.position[2] = prop->position.z;
@@ -102,6 +114,7 @@ namespace AvatarMP::Features::World {
             seen.name    = w.name;
             seen.heading = w.heading;
             seen.scale   = w.scale;
+            std::copy(std::begin(w.rotation), std::end(w.rotation), std::begin(seen.rotation));
             std::copy(std::begin(w.position), std::end(w.position), std::begin(seen.position));
             const auto in = _propsIn.find(id);
             seen.spawned  = in != _propsIn.end() && in->second;
@@ -110,12 +123,11 @@ namespace AvatarMP::Features::World {
         return out;
     }
 
-    void WorldService::PreviewProp(uint64_t id, const float position[3], float heading, float scale) {
+    void WorldService::PreviewProp(uint64_t id, const float position[3], const float rows[9]) {
         std::lock_guard lock(_mutex);
         _preview.id = id;
         std::copy(position, position + 3, std::begin(_preview.position));
-        _preview.heading  = heading;
-        _preview.scale    = scale;
+        std::copy(rows, rows + 9, std::begin(_preview.rows));
         _preview.released = false;
     }
 
@@ -154,14 +166,17 @@ namespace AvatarMP::Features::World {
             if (w != wanted.end() && s != _spawnedProps.end() && (s->second.uid[0] || s->second.uid[1]) && ms - s->second.madeAt >= 100) {
                 SpawnedProp &made = s->second;
                 const float dx = made.position[0] - preview.position[0], dy = made.position[1] - preview.position[1], dz = made.position[2] - preview.position[2];
-                if (dx * dx + dy * dy + dz * dz > 1e-4f || std::abs(made.heading - preview.heading) > 1e-3f || std::abs(made.scale - preview.scale) > 1e-3f) {
+                float turned   = 0.0f;
+                for (int i = 0; i < 9; ++i) {
+                    turned = std::max(turned, std::abs(made.rows[i] - preview.rows[i]));
+                }
+                if (dx * dx + dy * dy + dz * dz > 1e-4f || turned > 1e-3f) {
                     Game::DespawnProp(made.uid);
                     made.uid[0] = made.uid[1] = 0;
-                    Game::SpawnProp(w->second.name, preview.position, preview.heading, made.uid, preview.scale);
+                    Game::SpawnPropRows(w->second.name, preview.position, preview.rows, made.uid);
                     std::copy(std::begin(preview.position), std::end(preview.position), std::begin(made.position));
-                    made.heading = preview.heading;
-                    made.scale   = preview.scale;
-                    made.madeAt  = ms;
+                    std::copy(std::begin(preview.rows), std::end(preview.rows), std::begin(made.rows));
+                    made.madeAt = ms;
                 }
             }
         }
@@ -192,14 +207,12 @@ namespace AvatarMP::Features::World {
             // Being previewed: made where the gizmo has it.
             const bool previewed = preview.id == id;
             const float *at      = previewed ? preview.position : w.position;
-            const float heading  = previewed ? preview.heading : w.heading;
-            const float scale    = previewed ? preview.scale : w.scale;
+            const float *rows    = previewed ? preview.rows : w.rows;
             std::copy(at, at + 3, std::begin(s.position));
-            s.heading = heading;
-            s.scale   = scale;
-            s.madeAt  = ms;
+            std::copy(rows, rows + 9, std::begin(s.rows));
+            s.madeAt = ms;
             Core::Crumb("server prop spawn", id);
-            const std::string result = Game::SpawnProp(w.name, at, heading, s.uid, scale);
+            const std::string result = Game::SpawnPropRows(w.name, at, rows, s.uid);
             Core::Trace("world: server prop %llu (%s) at %.1f %.1f %.1f: %s", static_cast<unsigned long long>(id), w.name.c_str(), w.position[0], w.position[1], w.position[2], result.c_str());
             break; // one a tick
         }

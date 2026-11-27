@@ -1822,6 +1822,12 @@ namespace AvatarMP::Game {
     }
 
     std::string SpawnProp(const std::string &name, const float position[3], float heading, uint64_t uid[2], float scale) {
+        const float c = std::cos(heading) * scale, s = std::sin(heading) * scale;
+        const float rows[9] {c, 0.0f, -s, 0.0f, scale, 0.0f, s, 0.0f, c};
+        return SpawnPropRows(name, position, rows, uid);
+    }
+
+    std::string SpawnPropRows(const std::string &name, const float position[3], const float rows9[9], uint64_t uid[2]) {
         uid[0] = uid[1]      = 0;
         const uintptr_t world = PlayingWorld();
         uintptr_t system      = 0;
@@ -1838,10 +1844,9 @@ namespace AvatarMP::Game {
         }
         alignas(16) uint8_t request[0x90] {};
         std::memcpy(request + 0x10, reinterpret_cast<const void *>(gBase + kInvalidEntityRva), 4);
-        // Rotation rows about the vertical axis by heading (the identity's layout: rows at +0x20,
-        // +0x30, +0x40), times a uniform scale (whether the prop system honours it: to see).
-        const float c = std::cos(heading) * scale, s = std::sin(heading) * scale;
-        const float rows[3][4] {{c, 0.0f, -s, 0.0f}, {0.0f, scale, 0.0f, 0.0f}, {s, 0.0f, c, 0.0f}};
+        // The rotation rows (the identity's layout: rows at +0x20, +0x30, +0x40), a scale in them
+        // (whether the prop system honours it: to see).
+        const float rows[3][4] {{rows9[0], rows9[1], rows9[2], 0.0f}, {rows9[3], rows9[4], rows9[5], 0.0f}, {rows9[6], rows9[7], rows9[8], 0.0f}};
         std::memcpy(request + 0x20, rows, sizeof(rows));
         const float at[4] {position[0], position[1], position[2], 1.0f};
         std::memcpy(request + 0x50, at, sizeof(at));

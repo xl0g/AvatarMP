@@ -95,6 +95,9 @@ namespace AvatarMP::Game {
     // and despawned by its uid.
     std::vector<std::string> PropNames();
     std::string SpawnProp(const std::string &name, const float position[3], float heading, uint64_t uid[2], float scale = 1.0f);
+    // The same with the prop's full matrix: `rows` its right, up and forward rows (rotation times
+    // scale), row vectors as the game lays them.
+    std::string SpawnPropRows(const std::string &name, const float position[3], const float rows[9], uint64_t uid[2]);
     bool DespawnProp(const uint64_t uid[2]);
     // Game's server thread: the NPC of a spawn record plays an animation state of its graph in a loop
     // (given again whenever it ends; empty: back to its own behaviour), docs/re/npc_activities.md.
