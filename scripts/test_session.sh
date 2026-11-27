@@ -60,7 +60,7 @@ done
 [[ "$timeout" =~ ^[0-9]+$ ]] || { echo "--timeout takes whole seconds" >&2; exit 2; }
 # The phases, in order (each a phase_<name> function below). A name not in it is a mistake: run
 # silently as nothing, it would make every commit look good.
-all_phases=(spawn gender_female gender_male items outfit_remove respawn ride ride_nocopy ikran)
+all_phases=(spawn walk gender_female gender_male items outfit_remove respawn ride ride_nocopy ikran)
 for phase in "${phases[@]}"; do
     [[ " ${all_phases[*]} " == *" $phase "* ]] || { echo "unknown phase '$phase' (phases: ${all_phases[*]})" >&2; exit 2; }
 done
@@ -126,7 +126,7 @@ sleep 10
 mkdir -p "$results" "$recordings"
 rm -f "$results/refused.txt"
 # An older checkout (git bisect) may lack a recording: its phase then shows no checks.
-for rec in ride_direhorse:scenario_ride ride_ikran:scenario_ikran; do
+for rec in walk:scenario_walk ride_direhorse:scenario_ride ride_ikran:scenario_ikran; do
     if [[ -f "$repo/tests/recordings/${rec%%:*}.rec" ]]; then
         cp -f "$repo/tests/recordings/${rec%%:*}.rec" "$recordings/${rec#*:}.rec"
     else
@@ -152,6 +152,10 @@ run_phase() {
 }
 
 phase_spawn() { send "rec stop"; send "bot off"; hold 3; send "items ${look_a[*]}"; send "bot stand"; hold 20; }
+# A real player's walk replayed beside us: the replica must walk with it (replica.walk: its on-foot
+# block follows the character's; replica.place: it stands where the character is). Both slid in idle
+# until 2026-11-27 (docs/re/native/replication.md 6.4).
+phase_walk() { send "bot off"; hold 2; send "rec play scenario_walk.rec $nick here"; hold 30; send "rec stop"; hold 4; }
 phase_gender_female() { send "bot look female"; hold 15; }
 phase_gender_male() { send "bot look male"; hold 15; }
 phase_items() {
@@ -214,6 +218,9 @@ python3 -I - "$results/checks.log" "$marks" "$commit" "$results/summary.json" "$
 import json, re, sys, time
 from collections import OrderedDict
 
+# Checks that must pass in their phase whatever the baseline says (they guard fixed bugs): a
+# failure, or no line of them at all, is a regression.
+MUST_PASS = {'walk': ['replica.walk', 'replica.place', 'replica.shown']}
 # A failure count "grew a lot": at least FAIL_FACTOR times the baseline's and FAIL_SLACK more.
 FAIL_FACTOR, FAIL_SLACK = 2, 10
 # Exceptions are counted, not judged (the game raises a few by itself): new ones are more than
@@ -278,9 +285,19 @@ def main():
     print('ALL PASS' if verdict_ok else 'SOME CHECKS FAILED')
 
     regressions, untestable, out = [], [], []
+    for phase, checks in MUST_PASS.items():
+        if phase not in summary['phases']:
+            continue
+        for check in checks:
+            c = summary['phases'][phase].get(check)
+            if c is None or c['pass'] + c['fail'] == 0:
+                regressions.append(f'{phase} {check}: must pass, did not run')
+            elif c['fail']:
+                regressions.append(f'{phase} {check}: must pass, fails: pass {c["pass"]} fail {c["fail"]}  worst: {c["worst"]}')
     if baseline_path:
         base = json.load(open(baseline_path, encoding='utf-8'))
-        regressions, untestable = compare(base, summary)
+        found, untestable = compare(base, summary)
+        regressions += found
         out.append(f'== REGRESSIONS against {base.get("commit", "?")} ({baseline_path})')
         skipped = [p for p in base.get('phases', {}) if p not in summary['phases']]
         new = [p for p in summary['phases'] if p not in base.get('phases', {})]
@@ -293,7 +310,8 @@ def main():
             out.append('   cannot be compared (no checks ran in them here): ' + ' '.join(untestable))
         summary['baseline'] = OrderedDict(commit=base.get('commit'), path=baseline_path)
     else:
-        out.append('== REGRESSIONS: no baseline (scripts/test_session.sh --save-baseline on a good commit)')
+        out.append('== REGRESSIONS: no baseline (scripts/test_session.sh --save-baseline on a good commit); must-pass checks:')
+        out += [f'   {r}' for r in regressions] or ['   none']
     summary['regressions'] = regressions
     summary['untestable'] = untestable
     with open(json_out, 'w', encoding='utf-8') as f:
