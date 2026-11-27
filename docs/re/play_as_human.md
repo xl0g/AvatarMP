@@ -369,3 +369,24 @@ with the same animations).
 - Reflected struct with `myGear` (+0), `myCustomizationItems` (+0x10), `myMainGraphObject` (+0x20),
   `myBodyGraphObject` (+0x30), `myAnimationState`, `myFlyingAnimationState`, `myMTXKnifeItemType`,
   `myIsMale` (+0x70): registration `0x143B76BB0` (character creation menus, probably the preview).
+
+### 10.2 What the body is made of, and two live swaps (2026-11-27) [code + live]
+
+- **The visual is made once, when the agent is made**, from the rig string `agent+0x980` (copied from the
+  character entry's `def+0x260` by the body rebuild): `0x1437A6D60` (a client agent virtual) creates it
+  with `0x143707BB0` only while `*(*(agent+0x9E0)+0x10)` is empty. Changing the type or the entry of an
+  existing agent changes nothing visible (the Solek switch of §10 included) [code + live].
+- Rig per character type (`def+0x260`): Adult (1) `blue/graph objects/character/p_body_01_m_rig` (female
+  adult too), 2 `.../character/p_kinglorqueen_character`, Solek (3, 4)
+  `dlc3/graph objects/character/p_character_solek`. Human NPC `human_resistance_male`:
+  rig `blue/graph objects/character/ca_rda_trp_01` (`agent+0x980`), body gear `gear/cus_09_npc`.
+- Live, entry strings rewritten in place (their 64-byte buffers), a bot spawned after (its replica is
+  made by the same remote-player path a real player's is), then restored:
+  - rig `ca_rda_trp_01` + body `cus_09_npc`: the game made the server character but **no client
+    replica at all** (the human rig is not a player rig);
+  - player rig kept + body `cus_09_npc`: replica made, **no body drawn**, Na'vi head (a gear item) shown.
+  So a human NPC's body does not draw on the player rig: its skinning does not fit the Na'vi player
+  skeleton as it is.
+- Consequence: the modder's "shrink and retarget" is an **asset** change (a human body mesh skinned to
+  the Na'vi player skeleton, scaled), not a runtime switch. Runtime part for us afterwards: the new
+  body graph in the character entry (or the gear) of human players, and a scale.
