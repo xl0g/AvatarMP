@@ -495,6 +495,15 @@ namespace AvatarMP::Game {
         // Each paired target bone's main child direction at rest: the target's (its child's reference
         // local translation) and the source's (its paired child's), true axes, 3 a bone (0: none).
         std::vector<float> gEvalChildTarget, gEvalChildSource;
+        // Limb roots (upper arms, thighs): their re-aiming turn is applied to the whole limb below them,
+        // so knees, elbows and wrists keep the human's hinge (re-aiming each bone on its own twisted
+        // the knees). By target bone: 1 = a limb root.
+        std::vector<char> gEvalLimbRoot;
+        std::vector<Quat> gTargetSwing;
+        // Feet: their turn about the shin (relative to their rest) is dropped; the engine spread it over
+        // the shin's twist bones, which wrung the lower leg (play_as_human.md 11.6). By target bone:
+        // the rest local rotation, w = 0 for none.
+        std::vector<Quat> gEvalNoTwistRest;
         int gDebugBone = -1;           // a target bone traced: what we write, what the final pose holds
         float gDebugWritten[4] {};
         uint32_t gDebugCount = 0;
@@ -623,6 +632,7 @@ namespace AvatarMP::Game {
                 Rotate(Conj(markerRot), d, gSourcePositions.data() + b * 3); // in the marker's frame
             }
             gTargetWorld.assign(count, Quat {0, 0, 0, 1});
+            gTargetSwing.assign(count, Quat {0, 0, 0, 1});
             for (const int b : gEvalTargetOrder) {
                 const int p       = gEvalTargetParents[b];
                 const Quat parent = p >= 0 ? gTargetWorld[p] : Quat {0, 0, 0, 1};
@@ -633,6 +643,7 @@ namespace AvatarMP::Game {
                 }
                 if (s < 0) {
                     gTargetWorld[b] = Mul(parent, Normalized(FromPose(tq)));
+                    gTargetSwing[b] = (p >= 0 && static_cast<size_t>(p) < gTargetSwing.size()) ? gTargetSwing[p] : Quat {0, 0, 0, 1};
                     continue;
                 }
                 // The source's marker is drawn over its whole model, the pelvis (a root of its own)
@@ -640,16 +651,32 @@ namespace AvatarMP::Game {
                 const Quat sourceWorld = gSourceWorld[s];
                 // The source's motion from its rest, on the target's rest: at rest, the target is at rest.
                 Quat world = Normalized(Mul(sourceWorld, gEvalCorrections[b]));
-                if (static_cast<size_t>(b * 3 + 2) < gEvalChildTarget.size()) {
+                // The limb's turn from its root, inherited down the limb.
+                const Quat inherited = (p >= 0 && static_cast<size_t>(p) < gTargetSwing.size()) ? gTargetSwing[p] : Quat {0, 0, 0, 1};
+                gTargetSwing[b] = inherited;
+                world = Normalized(Mul(inherited, world));
+                const bool limbRoot = static_cast<size_t>(b) < gEvalLimbRoot.size() && gEvalLimbRoot[b];
+                if (limbRoot && static_cast<size_t>(b * 3 + 2) < gEvalChildTarget.size()) {
                     const float *ct = gEvalChildTarget.data() + b * 3, *cs = gEvalChildSource.data() + b * 3;
                     if (ct[0] * ct[0] + ct[1] * ct[1] + ct[2] * ct[2] > 1e-6f && cs[0] * cs[0] + cs[1] * cs[1] + cs[2] * cs[2] > 1e-6f) {
                         float dt[3], dn[3];
                         Rotate(world, ct, dt);
                         Rotate(sourceWorld, cs, dn);
-                        world = Normalized(Mul(FromTo(dt, dn), world));
+                        const Quat swing = FromTo(dt, dn);
+                        world = Normalized(Mul(swing, world));
+                        gTargetSwing[b] = Normalized(Mul(swing, inherited));
                     }
                 }
-                ToPose(Normalized(Mul(Conj(parent), world)), tq);
+                Quat local = Normalized(Mul(Conj(parent), world));
+                if (static_cast<size_t>(b) < gEvalNoTwistRest.size() && gEvalNoTwistRest[b].w != 0.0f) {
+                    // local = d * rest (d in the shin's frame); d's twist about the shin's axis (y) dropped.
+                    const Quat rest = gEvalNoTwistRest[b];
+                    const Quat d    = Mul(local, Conj(rest));
+                    const Quat twist = Normalized(Quat {0.0f, d.y, 0.0f, d.w});
+                    local            = Normalized(Mul(Mul(d, Conj(twist)), rest));
+                    world            = Normalized(Mul(parent, local));
+                }
+                ToPose(local, tq);
                 if (b == gDebugBone) {
                     std::memcpy(gDebugWritten, tq, sizeof(gDebugWritten));
                 }
@@ -1104,7 +1131,7 @@ namespace AvatarMP::Game {
             // Limbs only: the trunk (pelvis, spine, neck, head) takes the source's motion from its rest as
             // it is, so the human keeps a human posture; the Na'vi's forward neck and long back, copied as
             // directions, raised its shoulders and tipped its head back (play_as_human.md 11.6).
-            static const char *const kMainChildren[][2] = {{"L_shoulder", "L_upperArm"}, {"R_shoulder", "R_upperArm"},
+            static const char *const kMainChildren[][2] = {{"C_neck_01", "C_neck_02"}, {"C_neck_02", "C_head"}, {"L_shoulder", "L_upperArm"}, {"R_shoulder", "R_upperArm"},
                 {"L_upperArm", "L_lowerArm"}, {"R_upperArm", "R_lowerArm"}, {"L_lowerArm", "L_hand"}, {"R_lowerArm", "R_hand"}, {"L_hand", "L_fingerMiddleBase_01"},
                 {"R_hand", "R_fingerMiddleBase_01"}, {"L_upperLeg", "L_lowerLeg"}, {"R_upperLeg", "R_lowerLeg"}, {"L_lowerLeg", "L_foot"}, {"R_lowerLeg", "R_foot"},
                 {"L_foot", "L_toeBase"}, {"R_foot", "R_toeBase"}, {"L_toeBase", "L_toe_End"}, {"R_toeBase", "R_toe_End"}};
@@ -1215,6 +1242,28 @@ namespace AvatarMP::Game {
                     gEvalTargetToSource[bone] = -1;
                 }
             }
+            gEvalNoTwistRest.assign(gEvalTargetParents.size(), Quat {0, 0, 0, 0});
+            {
+                const float *ref = nullptr;
+                uint32_t refCount = 0;
+                if (targetInstance && ReferenceRaw(targetInstance, &ref, &refCount)) {
+                    for (const char *name : {"L_foot", "R_foot"}) {
+                        const int bone = target ? BoneIndex(target, name) : -1;
+                        if (bone >= 0 && bone < static_cast<int>(refCount) && bone < static_cast<int>(gEvalNoTwistRest.size())) {
+                            float e[24];
+                            std::memcpy(e, ref + bone * 24, sizeof(e));
+                            gEvalNoTwistRest[bone] = Normalized(FromPose(e + 4));
+                        }
+                    }
+                }
+            }
+            gEvalLimbRoot.assign(gEvalTargetParents.size(), 0);
+            for (const char *name : {"C_neck_01", "C_neck_02", "L_upperArm", "R_upperArm", "L_upperLeg", "R_upperLeg", "L_foot", "R_foot", "L_hand", "R_hand"}) {
+                const int bone = target ? BoneIndex(target, name) : -1;
+                if (bone >= 0 && bone < static_cast<int>(gEvalLimbRoot.size())) {
+                    gEvalLimbRoot[bone] = 1;
+                }
+            }
             gEvalMainChild.assign(gEvalTargetParents.size(), -1);
             for (const auto &names : mainChildren) {
                 if (names.first >= 0 && names.first < static_cast<int>(gEvalMainChild.size())) {
@@ -1247,6 +1296,17 @@ namespace AvatarMP::Game {
                             std::memcpy(gEvalChildTarget.data() + b * 3, targetRef.local.data() + child * 3, sizeof(float) * 3);
                             std::memcpy(gEvalChildSource.data() + b * 3, sourceRef.local.data() + sourceChild * 3, sizeof(float) * 3);
                         }
+                    }
+                    // The head is aimed by its up axis: the human's C_head_target on the Na'vi's C_head_Target
+                    // (both straight up the head at rest). From the rest alone it looked up (the Na'vi
+                    // carries its head forward).
+                    const int head = target ? BoneIndex(target, "C_head") : -1, headUp = target ? BoneIndex(target, "C_head_target") : -1;
+                    const int sourceHeadUp = source ? BoneIndex(source, "C_head_Target") : -1;
+                    if (head >= 0 && headUp >= 0 && sourceHeadUp >= 0 && static_cast<size_t>(sourceHeadUp) * 3 + 2 < sourceRef.local.size()
+                        && static_cast<size_t>(headUp) * 3 + 2 < targetRef.local.size() && static_cast<size_t>(head) < gEvalLimbRoot.size()) {
+                        std::memcpy(gEvalChildTarget.data() + head * 3, targetRef.local.data() + headUp * 3, sizeof(float) * 3);
+                        std::memcpy(gEvalChildSource.data() + head * 3, sourceRef.local.data() + sourceHeadUp * 3, sizeof(float) * 3);
+                        gEvalLimbRoot[head] = 1;
                     }
                     Core::Trace("retarget: reference poses read: source %zu, target %zu", sourceRef.model.size(), targetRef.model.size());
                 }
