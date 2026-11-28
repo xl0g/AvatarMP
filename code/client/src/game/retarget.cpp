@@ -1081,8 +1081,10 @@ namespace AvatarMP::Game {
         std::vector<ExtraParent> extraParents;
         std::vector<std::pair<int, int>> mainChildren; // {bone, main child}, target indices
         if (target) {
-            static const char *const kMainChildren[][2] = {{"C_pelvis", "C_spine_01"}, {"C_spine_01", "C_spine_02"}, {"C_spine_02", "C_spine_03"}, {"C_spine_03", "C_spine_04"},
-                {"C_spine_04", "C_neck_01"}, {"C_neck_01", "C_neck_02"}, {"C_neck_02", "C_head"}, {"L_shoulder", "L_upperArm"}, {"R_shoulder", "R_upperArm"},
+            // Limbs only: the trunk (pelvis, spine, neck, head) takes the source's motion from its rest as
+            // it is, so the human keeps a human posture; the Na'vi's forward neck and long back, copied as
+            // directions, raised its shoulders and tipped its head back (play_as_human.md 11.6).
+            static const char *const kMainChildren[][2] = {{"L_shoulder", "L_upperArm"}, {"R_shoulder", "R_upperArm"},
                 {"L_upperArm", "L_lowerArm"}, {"R_upperArm", "R_lowerArm"}, {"L_lowerArm", "L_hand"}, {"R_lowerArm", "R_hand"}, {"L_hand", "L_fingerMiddleBase_01"},
                 {"R_hand", "R_fingerMiddleBase_01"}, {"L_upperLeg", "L_lowerLeg"}, {"R_upperLeg", "R_lowerLeg"}, {"L_lowerLeg", "L_foot"}, {"R_lowerLeg", "R_foot"},
                 {"L_foot", "L_toeBase"}, {"R_foot", "R_toeBase"}, {"L_toeBase", "L_toe_End"}, {"R_toeBase", "R_toe_End"}};
@@ -1170,6 +1172,19 @@ namespace AvatarMP::Game {
             for (const Pair &pair : gEvalPairs) {
                 if (pair.target >= 0 && pair.target < static_cast<int>(gEvalTargetToSource.size()) && pair.source >= 0 && pair.source < static_cast<int>(gEvalSourceParents.size())) {
                     gEvalTargetToSource[pair.target] = pair.source;
+                }
+            }
+            // The human's ring finger has no Na'vi counterpart (three fingers and a thumb): it follows the
+            // Na'vi's middle finger, else it kept the NPC's pose while the others moved.
+            for (const char *side : {"L", "R"}) {
+                for (const char *joint : {"Base_01", "_01", "_02", "_03"}) {
+                    char ring[48], middle[48];
+                    std::snprintf(ring, sizeof(ring), "%s_fingerRing%s", side, joint);
+                    std::snprintf(middle, sizeof(middle), "%s_fingerMiddle%s", side, joint);
+                    const int t = target ? BoneIndex(target, ring) : -1, sb = source ? BoneIndex(source, middle) : -1;
+                    if (t >= 0 && sb >= 0 && t < static_cast<int>(gEvalTargetToSource.size()) && gEvalTargetToSource[t] < 0) {
+                        gEvalTargetToSource[t] = sb;
+                    }
                 }
             }
             gEvalMainChild.assign(gEvalTargetParents.size(), -1);
