@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace AvatarMP::Game {
     // Runtime retarget, first test (docs/re/play_as_human.md 11): every frame, right after the
@@ -15,6 +16,8 @@ namespace AvatarMP::Game {
     void SetRetargetMode(uint32_t mode);
     // Test: the Na'vi left shown and the human 1.5 m to its right, to compare the two poses.
     void SetRetargetSideBySide(bool on);
+    // Test: retarget only these target bones (none: all).
+    void SetRetargetOnly(const std::vector<int> &bones);
     // The human follows the Na'vi: its server agent placed on `serverSource` every server tick, its
     // client replica (the retarget's target) on the source every frame. 0: off.
     void SetRetargetFollow(uintptr_t serverTarget, uintptr_t serverSource);

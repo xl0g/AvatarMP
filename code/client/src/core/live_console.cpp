@@ -790,7 +790,15 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // retarget <target> <source> [scale] | retarget off: the runtime retarget test on client
                 // agents (docs/re/play_as_human.md 11). AvatarMP/console/human.txt sets it all up.
                 uint64_t target = 0, source = 0;
-                if (words.size() > 2 && words[1] == "side") {
+                if (words.size() > 1 && words[1] == "only") {
+                    std::vector<int> bones;
+                    for (size_t i = 2; i < words.size(); ++i) {
+                        bones.push_back(std::atoi(words[i].c_str()));
+                    }
+                    Game::SetRetargetOnly(bones);
+                    Out("  retarget only %zu bones", bones.size());
+                }
+                else if (words.size() > 2 && words[1] == "side") {
                     Game::SetRetargetSideBySide(words[2] == "on");
                     Out("  side by side %s", words[2].c_str());
                 }

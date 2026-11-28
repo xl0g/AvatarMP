@@ -479,31 +479,6 @@ namespace AvatarMP::Game {
             }
             return q;
         }
-        // The skeleton's rest local transforms: *(instance+0x2840) = {entry *; u32 count}, 0x50 bytes a
-        // bone (4x4 row-major local matrix, then the scale).
-        bool RestRaw(uintptr_t instance, const float **data, uint32_t *count) {
-            __try {
-                *data  = *reinterpret_cast<const float *const *>(instance + 0x2840);
-                *count = *reinterpret_cast<const uint32_t *>(instance + 0x2848);
-                return *data && *count && *count < 2048;
-            }
-            __except (AVATARMP_EXCEPT) {
-                return false;
-            }
-        }
-        bool ReadRestRotations(uintptr_t instance, std::vector<Quat> &out) {
-            const float *data = nullptr;
-            uint32_t count    = 0;
-            out.clear();
-            if (!instance || !RestRaw(instance, &data, &count)) {
-                return false;
-            }
-            std::vector<float> copy(data, data + static_cast<size_t>(count) * 20);
-            for (uint32_t b = 0; b < count; ++b) {
-                out.push_back(Normalized(FromRestRows(copy.data() + b * 20)));
-            }
-            return true;
-        }
 
         // World-space retarget (mode 2, play_as_human.md 11.5): each paired target bone takes the world
         // rotation of its source bone, turned by the rest correction that makes its main child point
@@ -516,6 +491,16 @@ namespace AvatarMP::Game {
         std::vector<Quat> gEvalCorrections;    // by target bone, worked out on the first frame
         bool gEvalCorrectionsReady = false;
         std::vector<Quat> gSourceWorld, gTargetWorld;
+        std::vector<char> gEvalAllowed;
+        int gDebugBone = -1;           // a target bone traced: what we write, what the final pose holds
+        float gDebugWritten[4] {};
+        uint32_t gDebugCount = 0;
+        // The source's drawn pose: its agent's model-space bone matrices (*(*(agent+0x1A8)+0x4F8),
+        // 4x4 row-major, rows = axes, world space), the final pose; its local pose array holds the
+        // graph's raw output during the frame and its rest after (play_as_human.md 11.6).
+        uintptr_t gEvalSourceAgent = 0;
+        std::vector<float> gSourceDrawn;     // copied each target evaluation, 16 a bone
+        float gSourceMarkerLocal[4] = {1, 0, 0, 0}; // its marker's local rotation, as stored, from the graph output // test filter by target bone (empty: all), retarget only <words>
         std::vector<float> gSourcePositions; // the source's model-space bone positions, 3 a bone
         // The root markers. The Na'vi's pelvis is a root beside its marker, the human's hangs from
         // its marker; the Na'vi's marker (turns, root motion) is drawn over its whole model, so the
@@ -531,53 +516,92 @@ namespace AvatarMP::Game {
             return r;
         }
 
+        bool FinalRaw(uintptr_t instance, const float **data, uint32_t *count) {
+            __try {
+                *data  = *reinterpret_cast<const float *const *>(instance + 0x2840);
+                *count = *reinterpret_cast<const uint32_t *>(instance + 0x2848);
+                return *data && *count && *count < 2048;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        // An agent's drawn bone matrices (double-buffered: the pointer changes each frame).
+        bool DrawnRaw(uintptr_t agent, const float **data, uint32_t *count) {
+            __try {
+                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + kCharState);
+                const uintptr_t pose  = state ? *reinterpret_cast<const uintptr_t *>(state + kPose) : 0; // -> {float4x4 *; u32 count}
+                *data                 = pose ? *reinterpret_cast<const float *const *>(pose) : nullptr;
+                *count                = pose ? *reinterpret_cast<const uint32_t *>(pose + 8) : 0;
+                return *data && *count && *count < 2048;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        bool CopyDrawn(uintptr_t agent, std::vector<float> &out) {
+            const float *data = nullptr;
+            uint32_t count    = 0;
+            if (!agent || !DrawnRaw(agent, &data, &count)) {
+                return false;
+            }
+            out.assign(data, data + static_cast<size_t>(count) * 16);
+            return true;
+        }
+
         bool WorldRetarget(float *rotations, uint32_t count, const float *targetTranslations, uint32_t targetTranslationCount) {
             const size_t sourceCount = gSourceRotations.size() / 4;
             if (gEvalSourceParents.size() != sourceCount || gEvalTargetParents.size() != count || gEvalTargetToSource.size() != count
                 || gSourceTranslations.size() / 4 != sourceCount || !targetTranslations || targetTranslationCount != count || gEvalCorrections.size() != count) {
+                static uint32_t refused = 0;
+                if (refused++ % 600 == 0) {
+                    Core::Trace("retarget: world refused: source %zu, parents %zu/%zu, target %u, map %zu, translations %zu/%u, corrections %zu", sourceCount, gEvalSourceParents.size(),
+                        gEvalTargetParents.size(), count, gEvalTargetToSource.size(), gSourceTranslations.size() / 4, targetTranslationCount, gEvalCorrections.size());
+                }
                 return false;
             }
-            gSourceWorld.assign(sourceCount, Quat {0, 0, 0, 1});
-            for (const int b : gEvalSourceOrder) {
-                const Quat local = Normalized(FromPose(gSourceRotations.data() + b * 4));
-                const int p      = gEvalSourceParents[b];
-                gSourceWorld[b]  = p >= 0 ? Mul(gSourceWorld[p], local) : local;
+            // The source's drawn pose, relative to its marker, the marker's own rotation in front.
+            if (gEvalSourceMarker < 0 || !CopyDrawn(gEvalSourceAgent, gSourceDrawn) || gSourceDrawn.size() / 16 != sourceCount) {
+                static uint32_t refused = 0;
+                if (refused++ % 600 == 0) {
+                    Core::Trace("retarget: world refused: marker %d, agent %p, drawn %zu, source %zu", gEvalSourceMarker, reinterpret_cast<void *>(gEvalSourceAgent), gSourceDrawn.size() / 16, sourceCount);
+                }
+                return false;
             }
-            // Model-space positions (true axes), from the marker-relative frame.
+            const float *pm      = gSourceDrawn.data() + gEvalSourceMarker * 16;
+            const Quat markerRot = Normalized(FromRestRows(pm));
+            const Quat markerLocal = Normalized(FromPose(gSourceMarkerLocal));
+            gSourceWorld.assign(sourceCount, Quat {0, 0, 0, 1});
             gSourcePositions.assign(sourceCount * 3, 0.0f);
-            for (const int b : gEvalSourceOrder) {
-                const int p = gEvalSourceParents[b];
-                float t[3];
-                VecFromPose(gSourceTranslations.data() + b * 4, t);
-                float *out = gSourcePositions.data() + b * 3;
-                if (p < 0) {
-                    std::memcpy(out, t, sizeof(t));
-                    continue;
-                }
-                Rotate(gSourceWorld[p], t, out);
-                for (int k = 0; k < 3; ++k) {
-                    out[k] += gSourcePositions[p * 3 + k];
-                }
+            for (size_t b = 0; b < sourceCount; ++b) {
+                const float *m = gSourceDrawn.data() + b * 16;
+                gSourceWorld[b] = Normalized(Mul(markerLocal, Mul(Conj(markerRot), FromRestRows(m))));
+                const float d[3] = {m[12] - pm[12], m[13] - pm[13], m[14] - pm[14]};
+                Rotate(Conj(markerRot), d, gSourcePositions.data() + b * 3); // in the marker's frame
             }
             gTargetWorld.assign(count, Quat {0, 0, 0, 1});
             for (const int b : gEvalTargetOrder) {
                 const int p       = gEvalTargetParents[b];
                 const Quat parent = p >= 0 ? gTargetWorld[p] : Quat {0, 0, 0, 1};
-                const int s       = gEvalTargetToSource[b];
+                int s             = gEvalTargetToSource[b];
                 float *tq         = rotations + b * 4;
+                if (!gEvalAllowed.empty() && (b >= static_cast<int>(gEvalAllowed.size()) || !gEvalAllowed[b])) {
+                    s = -1;
+                }
                 if (s < 0) {
                     gTargetWorld[b] = Mul(parent, Normalized(FromPose(tq)));
                     continue;
                 }
                 // The source's marker is drawn over its whole model, the pelvis (a root of its own)
                 // included: bones outside the marker's tree get it in front.
-                Quat sourceWorld = gSourceWorld[s];
-                if (gEvalSourceMarker >= 0 && s != gEvalSourceMarker && static_cast<size_t>(s) < gEvalSourceRootOf.size() && gEvalSourceRootOf[s] != gEvalSourceMarker) {
-                    sourceWorld = Mul(gSourceWorld[gEvalSourceMarker], sourceWorld);
-                }
+                const Quat sourceWorld = gSourceWorld[s];
                 // The source's motion from its rest, on the target's rest: at rest, the target is at rest.
                 const Quat world = Normalized(Mul(sourceWorld, gEvalCorrections[b]));
                 ToPose(Normalized(Mul(Conj(parent), world)), tq);
+                if (b == gDebugBone) {
+                    std::memcpy(gDebugWritten, tq, sizeof(gDebugWritten));
+                }
                 gTargetWorld[b] = world;
             }
             return true;
@@ -626,8 +650,23 @@ namespace AvatarMP::Game {
             // The source's pose once its whole evaluation is done (graph, then its post-processing:
             // IK, look-at, corrective layers): its graph output alone is not the pose it is drawn
             // in, and copying that bent the human about (play_as_human.md 11.6).
-            if (instance == gSourceInstance) {
-                CaptureSource(instance);
+            if (instance == gTargetInstance && gDebugBone >= 0 && ++gDebugCount % 120 == 0) {
+                // The final local pose (+0x2840: 0x50 a bone, 4x4 rows then scale) against what we wrote.
+                const float *final = nullptr;
+                uint32_t finalCount = 0;
+                float now[4] {};
+                float *rotations = nullptr;
+                uint32_t count = 0;
+                if (RotationsOf(instance, &rotations, &count) && gDebugBone < static_cast<int>(count)) {
+                    std::memcpy(now, rotations + gDebugBone * 4, sizeof(now));
+                }
+                if (FinalRaw(instance, &final, &finalCount) && gDebugBone < static_cast<int>(finalCount)) {
+                    float rows[16];
+                    std::memcpy(rows, final + gDebugBone * 20, sizeof(rows));
+                    Quat q = Normalized(FromRestRows(rows));
+                    Core::Trace("retarget debug bone %d: wrote (w %.3f z %.3f y %.3f x %.3f), array now (%.3f %.3f %.3f %.3f), final (w %.3f x %.3f y %.3f z %.3f)", gDebugBone,
+                        gDebugWritten[0], gDebugWritten[1], gDebugWritten[2], gDebugWritten[3], now[0], now[1], now[2], now[3], q.w, q.x, q.y, q.z);
+                }
             }
         }
 
@@ -653,7 +692,13 @@ namespace AvatarMP::Game {
             std::lock_guard lock(gEvalMutex);
             float *rotations = nullptr;
             uint32_t count   = 0;
-            if (false) {
+            if (instance == gSourceInstance) {
+                // The graph's output: the marker's rotation and the translations (root motion) are
+                // read here; the bones' rotations come from the drawn pose (WorldRetarget).
+                CaptureSource(instance);
+                if (gEvalSourceMarker >= 0 && static_cast<size_t>(gEvalSourceMarker * 4 + 3) < gSourceRotations.size()) {
+                    std::memcpy(gSourceMarkerLocal, gSourceRotations.data() + gEvalSourceMarker * 4, sizeof(gSourceMarkerLocal));
+                }
             }
             else if (instance == gTargetInstance && !gSourceRotations.empty() && RotationsOf(instance, &rotations, &count)) {
                 // target = rest_target * (rest_source^-1 * source): the source's motion from its rest
@@ -663,8 +708,8 @@ namespace AvatarMP::Game {
                 TranslationsOf(instance, &ownTranslations, &ownTranslationCount);
                 const bool world = gRetargetMode == 2 && WorldRetarget(rotations, count, ownTranslations, ownTranslationCount);
                 for (const Pair &pair : gEvalPairs) {
-                    if (world) {
-                        break;
+                    if (world || gRetargetMode == 2) {
+                        break; // mode 2 refused this frame: the target keeps its own pose
                     }
                     if (pair.target >= static_cast<int>(count) || pair.source * 4 + 3 >= static_cast<int>(gSourceRotations.size()) || pair.source >= static_cast<int>(gEvalSourceRest.size())
                         || pair.target >= static_cast<int>(gEvalTargetRest.size())) {
@@ -952,8 +997,27 @@ namespace AvatarMP::Game {
         Core::Trace("retarget: side by side %s", on ? "on" : "off");
     }
 
+    void SetRetargetOnly(const std::vector<int> &bones) {
+        std::vector<char> allowed;
+        if (!bones.empty()) {
+            allowed.assign(2048, 0);
+            for (const int bone : bones) {
+                if (bone >= 0 && bone < 2048) {
+                    allowed[bone] = 1;
+                }
+            }
+        }
+        std::lock_guard evalLock(gEvalMutex);
+        gEvalAllowed = allowed;
+        Core::Trace("retarget: only %zu bones (0: all)", bones.size());
+    }
+
     void SetRetargetMode(uint32_t mode) {
         std::lock_guard evalLock(gEvalMutex);
+        if (mode >= 100) {
+            gDebugBone = static_cast<int>(mode) - 100; // retarget mode 100+bone: trace that bone
+            return;
+        }
         gRetargetMode = mode;
         Core::Trace("retarget: mode %u", mode);
     }
@@ -1068,53 +1132,17 @@ namespace AvatarMP::Game {
                     gEvalMainChild[names.first] = names.second;
                 }
             }
-            // Rest corrections: C = conj(sourceRestWorld) * targetRestWorld, so the target is at its rest
-            // when the source is at its own (roll included, not only the bones' directions).
-            {
-                std::vector<Quat> sourceRest, targetRest;
-                ReadRestRotations(sourceInstance, sourceRest);
-                ReadRestRotations(targetInstance, targetRest);
-                const auto restWorld = [](const std::vector<Quat> &local, const std::vector<int> &parents, const std::vector<int> &order) {
-                    std::vector<Quat> world(local.size(), Quat {0, 0, 0, 1});
-                    for (const int b : order) {
-                        if (b < 0 || static_cast<size_t>(b) >= local.size()) {
-                            continue;
-                        }
-                        const int p = parents[b];
-                        world[b]    = p >= 0 ? Mul(world[p], local[b]) : local[b];
-                    }
-                    return world;
-                };
-                gEvalCorrections.clear();
-                if (sourceRest.size() == gEvalSourceParents.size() && targetRest.size() == gEvalTargetParents.size()) {
-                    std::vector<Quat> sourceWorld = restWorld(sourceRest, gEvalSourceParents, gEvalSourceOrder);
-                    const std::vector<Quat> targetWorld = restWorld(targetRest, gEvalTargetParents, gEvalTargetOrder);
-                    const int marker = source ? BoneIndex(source, "Marker") : -1;
-                    gEvalCorrections.assign(targetWorld.size(), Quat {0, 0, 0, 1});
-                    for (size_t b = 0; b < targetWorld.size(); ++b) {
-                        const int sb = gEvalTargetToSource[b];
-                        if (sb < 0) {
-                            continue;
-                        }
-                        Quat sw = sourceWorld[sb];
-                        int root = sb;
-                        for (int guard = 0; guard < 512 && gEvalSourceParents[root] >= 0; ++guard) {
-                            root = gEvalSourceParents[root];
-                        }
-                        if (marker >= 0 && sb != marker && root != marker) {
-                            sw = Mul(sourceWorld[marker], sw);
-                        }
-                        gEvalCorrections[b] = Normalized(Mul(Conj(sw), targetWorld[b]));
-                    }
-                }
-                Core::Trace("retarget: rest corrections for %zu target bones (rests: source %zu, target %zu)", gEvalCorrections.size(), sourceRest.size(), targetRest.size());
-            }
+            // No rest correction: the two skeletons' bone frames agree (the local copy looked right),
+            // so each target bone takes its source bone's model-space rotation as it is. (The array at
+            // instance+0x2840 read as a rest pose is the current final local pose: 11.6.)
+            gEvalCorrections.assign(gEvalTargetParents.size(), Quat {0, 0, 0, 1});
             gEvalCorrectionsReady = true;
             gEvalTargetMarker     = target ? BoneIndex(target, "Marker") : -1;
             gEvalSourcePelvis     = source ? BoneIndex(source, "C_pelvis") : -1;
             gEvalSourceFeet[0]    = source ? BoneIndex(source, "L_foot") : -1;
             gEvalSourceFeet[1]    = source ? BoneIndex(source, "R_foot") : -1;
             gEvalSourceMarker = source ? BoneIndex(source, "Marker") : -1;
+            gEvalSourceAgent  = source;
             gEvalSourceRootOf.assign(gEvalSourceParents.size(), -1);
             for (size_t b = 0; b < gEvalSourceParents.size(); ++b) {
                 int root = static_cast<int>(b);
