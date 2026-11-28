@@ -1236,10 +1236,15 @@ namespace AvatarMP::Game {
             }
             // The weapon's world attachment root follows the Na'vi's weapon about (jumps of 60-90 degrees):
             // left to the human.
+            // The weapon bones too: on the Na'vi's, they pushed the coat out at the right hip (bisected
+            // by bone groups, 2026-11-28); held weapons will be attached separately.
             if (target) {
-                const int bone = BoneIndex(target, "C_weaponAttachmentWorld");
-                if (bone >= 0 && bone < static_cast<int>(gEvalTargetToSource.size())) {
-                    gEvalTargetToSource[bone] = -1;
+                for (const char *name : {"C_weaponAttachmentWorld", "C_weaponMain", "C_weaponAttachmentChest", "L_handWeapon", "R_handWeapon", "L_handWeapon_End",
+                         "R_handWeapon_End", "L_weaponAttachmentHand", "R_weaponAttachmentHand"}) {
+                    const int bone = BoneIndex(target, name);
+                    if (bone >= 0 && bone < static_cast<int>(gEvalTargetToSource.size())) {
+                        gEvalTargetToSource[bone] = -1;
+                    }
                 }
             }
             // Helper bones (expand, driver, twist, bend) are never copied: they stay fixed on their
