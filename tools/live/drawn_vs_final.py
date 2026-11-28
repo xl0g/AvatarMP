@@ -10,7 +10,8 @@ def qmul(a, b):
     return np.array([w1*w2-x1*x2-y1*y2-z1*z2, w1*x2+x1*w2+y1*z2-z1*y2, w1*y2-x1*z2+y1*w2+z1*x2, w1*z2+x1*y2-y1*x2+z1*w2])
 cj = lambda q: q * np.array([1, -1, -1, -1])
 def from_rows(r):
-    m = np.array(r[:12]).reshape(3, 4)[:, :3].T
+    m = np.array(r[:12], dtype=float).reshape(3, 4)[:, :3]
+    m = (m / np.linalg.norm(m, axis=1, keepdims=True)).T  # rows normalised: scale out
     w = np.sqrt(max(0, 1 + m[0,0] + m[1,1] + m[2,2])) / 2
     x = np.copysign(np.sqrt(max(0, 1 + m[0,0] - m[1,1] - m[2,2])) / 2, m[2,1] - m[1,2])
     y = np.copysign(np.sqrt(max(0, 1 - m[0,0] + m[1,1] - m[2,2])) / 2, m[0,2] - m[2,0])

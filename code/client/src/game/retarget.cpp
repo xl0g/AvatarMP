@@ -1046,8 +1046,9 @@ namespace AvatarMP::Game {
         std::atomic<uintptr_t> gServerTarget {0}, gServerSource {0};
         std::atomic<uintptr_t> gFollowTarget {0}, gFollowSource {0}; // client agents
         std::atomic<bool> gSideBySide {false}; // test: the Na'vi shown, the human beside it
-        std::atomic<float> gYawOffset {0.0f};
-        std::atomic<bool> gRebuildDrawn {true}; // retarget rebuild on|off  // test: the human turned this much from the Na'vi (radians)
+        std::atomic<float> gYawOffset {0.0f};    // test: the human turned this much from the Na'vi (radians)
+        std::atomic<bool> gRebuildDrawn {true};  // retarget rebuild on|off
+        std::atomic<bool> gNoNpcWeapon {true};   // retarget noweapon on|off (off: the NPC's weapon kept)
 
         // The follower's phantom bodies out of the physics world (docs/re/play_as_human.md 8.3): they
         // pushed our character back in a loop. Done every frame: a key change (stance) puts them back,
@@ -1079,7 +1080,7 @@ namespace AvatarMP::Game {
         // The Na'vi's own body hidden, what hangs from it (its weapon) left shown: the game's visibility
         // switch for a render component (0x142D23870) without its walk over the attached children
         // (*(rc+0x2D8)), which hid the weapon with the body (play_as_human.md 11.7).
-        void HideBodyOnly(uintptr_t agent) {
+        [[maybe_unused]] void HideBodyOnly(uintptr_t agent) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
                 const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
@@ -1202,11 +1203,12 @@ namespace AvatarMP::Game {
         // stayed where the NPC itself would aim, and its upper body turned that way, more the farther our
         // heading was from that direction (play_as_human.md 11.6).
         void HoldAimAhead(uintptr_t agent, float heading) {
-            static uintptr_t cachedAgent = 0, aim = 0, look = 0;
+            static uintptr_t cachedAgent = 0, aim = 0, look = 0, weapon = 0;
             if (agent != cachedAgent) {
                 cachedAgent = agent;
                 aim         = NpcVariable(agent, "AimVector");
                 look        = NpcVariable(agent, "LookAtVector");
+                weapon      = NpcVariable(agent, "NPC Weapon");
                 Core::Trace("retarget: NPC aim vector at %p, look vector at %p", reinterpret_cast<void *>(aim), reinterpret_cast<void *>(look));
             }
             const float ahead[3] = {std::sin(heading), 0.0f, std::cos(heading)};
@@ -1216,6 +1218,10 @@ namespace AvatarMP::Game {
                 }
                 if (look) {
                     std::memcpy(reinterpret_cast<void *>(look), ahead, sizeof(ahead));
+                }
+                // No weapon for the NPC's own graph: armed (6, a rifle), it held its arms and body to it.
+                if (weapon && gNoNpcWeapon.load()) {
+                    *reinterpret_cast<int32_t *>(weapon) = 0;
                 }
             }
             __except (AVATARMP_EXCEPT) {
@@ -1278,6 +1284,11 @@ namespace AvatarMP::Game {
         gEvalApplied = 0;
         Core::Trace("retarget: instances set by hand: target %p, source %p; mode switch at %p", reinterpret_cast<void *>(targetInstance), reinterpret_cast<void *>(sourceInstance),
             static_cast<void *>(&gRetargetMode));
+    }
+
+    void SetRetargetNoNpcWeapon(bool on) {
+        gNoNpcWeapon = on;
+        Core::Trace("retarget: NPC weapon variable held at none: %s", on ? "on" : "off");
     }
 
     void SetRetargetRebuild(bool on) {
@@ -1662,8 +1673,10 @@ namespace AvatarMP::Game {
                 HideAgent(agent, false);
             }
             else {
-                HideAgent(agent, false); // shown (its weapon with it)...
-                HideBodyOnly(agent);     // ...then its body alone hidden
+                // Whole Na'vi hidden, what hangs from it too: hiding the body alone (HideBodyOnly, for the
+                // weapon) left its braid and tail drawn about the human (dark shapes on its legs and
+                // shoulder, by camera angle), and did not show the weapon anyway.
+                HideAgent(agent, true);
             }
         }
         {

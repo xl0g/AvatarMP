@@ -20,6 +20,8 @@ namespace AvatarMP::Game {
     void SetRetargetYawOffset(float degrees);
     // The human's drawn matrices rebuilt from the retargeted pose after its update (default on).
     void SetRetargetRebuild(bool on);
+    // The NPC's own weapon variable held at none (default on).
+    void SetRetargetNoNpcWeapon(bool on);
     // Test: retarget only these target bones (none: all).
     void SetRetargetOnly(const std::vector<int> &bones);
     // The human follows the Na'vi: its server agent placed on `serverSource` every server tick, its
