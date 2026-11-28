@@ -502,7 +502,9 @@ namespace AvatarMP::Game {
         // 4x4 row-major, rows = axes, world space), the final pose; its local pose array holds the
         // graph's raw output during the frame and its rest after (play_as_human.md 11.6).
         uintptr_t gEvalSourceAgent = 0;
-        std::vector<float> gSourceDrawn;     // copied each target evaluation, 16 a bone
+        std::vector<float> gSourceDrawn;     // the snapshot in use, 16 a bone
+        std::vector<float> gSourceSnapshot;  // taken on the main thread right after the source's update
+        std::vector<Quat> gLastTargetWorld;  // last frame's target world rotations (jump detector)
         float gSourceMarkerLocal[4] = {1, 0, 0, 0}; // its marker's local rotation, as stored, from the graph output // test filter by target bone (empty: all), retarget only <words>
         std::vector<float> gSourcePositions; // the source's model-space bone positions, 3 a bone
         // The root markers. The Na'vi's pelvis is a root beside its marker, the human's hangs from
@@ -599,7 +601,10 @@ namespace AvatarMP::Game {
                 return false;
             }
             // The source's drawn pose, relative to its marker, the marker's own rotation in front.
-            if (gEvalSourceMarker < 0 || !CopyDrawn(gEvalSourceAgent, gSourceDrawn) || gSourceDrawn.size() / 16 != sourceCount) {
+            // The snapshot taken after the source's own update (RetargetAfterUpdate): read here, on the
+            // evaluation thread, the matrices were sometimes half written, and a bone jumped for a frame.
+            gSourceDrawn = gSourceSnapshot;
+            if (gEvalSourceMarker < 0 || gSourceDrawn.size() / 16 != sourceCount) {
                 static uint32_t refused = 0;
                 if (refused++ % 600 == 0) {
                     Core::Trace("retarget: world refused: marker %d, agent %p, drawn %zu, source %zu", gEvalSourceMarker, reinterpret_cast<void *>(gEvalSourceAgent), gSourceDrawn.size() / 16, sourceCount);
@@ -650,6 +655,21 @@ namespace AvatarMP::Game {
                 }
                 gTargetWorld[b] = world;
             }
+            // Jumps: a retargeted bone turning more than 30 degrees in one evaluation.
+            if (gLastTargetWorld.size() == gTargetWorld.size()) {
+                static uint32_t jumps = 0;
+                for (size_t b = 0; b < gTargetWorld.size(); ++b) {
+                    if (gEvalTargetToSource[b] < 0) {
+                        continue;
+                    }
+                    const Quat &a = gTargetWorld[b], &c = gLastTargetWorld[b];
+                    const float dot = std::fabs(a.x * c.x + a.y * c.y + a.z * c.z + a.w * c.w);
+                    if (dot < 0.966f && jumps++ < 200) { // 30 degrees
+                        Core::Trace("retarget: jump on target bone %zu: %.0f degrees in one evaluation", b, 2.0f * std::acos(std::min(1.0f, dot)) * 57.2958f);
+                    }
+                }
+            }
+            gLastTargetWorld = gTargetWorld;
             return true;
         }
 
@@ -1187,6 +1207,14 @@ namespace AvatarMP::Game {
                     }
                 }
             }
+            // The weapon's world attachment root follows the Na'vi's weapon about (jumps of 60-90 degrees):
+            // left to the human.
+            if (target) {
+                const int bone = BoneIndex(target, "C_weaponAttachmentWorld");
+                if (bone >= 0 && bone < static_cast<int>(gEvalTargetToSource.size())) {
+                    gEvalTargetToSource[bone] = -1;
+                }
+            }
             gEvalMainChild.assign(gEvalTargetParents.size(), -1);
             for (const auto &names : mainChildren) {
                 if (names.first >= 0 && names.first < static_cast<int>(gEvalMainChild.size())) {
@@ -1306,6 +1334,12 @@ namespace AvatarMP::Game {
         }
         if (agent == gFollowSource.load()) {
             HideAgent(agent, !gSideBySide.load());
+        }
+        {
+            std::lock_guard evalLock(gEvalMutex);
+            if (agent && agent == gEvalSourceAgent) {
+                CopyDrawn(agent, gSourceSnapshot);
+            }
         }
         // The human's replica on the Na'vi's place, every frame (after its own update, before drawing).
         if (agent == gFollowTarget.load()) {
