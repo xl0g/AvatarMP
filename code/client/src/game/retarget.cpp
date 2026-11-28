@@ -1070,7 +1070,7 @@ namespace AvatarMP::Game {
             }
         }
 
-        void MoveWeaponCarriers(uintptr_t navi, uintptr_t human) {
+        [[maybe_unused]] void MoveWeaponCarriers(uintptr_t navi, uintptr_t human) {
             const float *nd = nullptr, *hd = nullptr;
             uint32_t nc = 0, hc = 0;
             if (gEvalWeaponCarriers.empty() || !DrawnRaw(navi, &nd, &nc) || !DrawnRaw(human, &hd, &hc)) {
@@ -1524,10 +1524,8 @@ namespace AvatarMP::Game {
             std::lock_guard evalLock(gEvalMutex);
             if (agent && agent == gEvalSourceAgent) {
                 CopyDrawn(agent, gSourceSnapshot); // before the weapon bones are moved below
-                const uintptr_t human = gFollowTarget.load();
-                if (human && !gSideBySide.load()) {
-                    MoveWeaponCarriers(agent, human);
-                }
+                // Moving its weapon bones' drawn matrices onto the human did not move its weapon (tried
+                // 2026-11-28: the weapon is not drawn from them); MoveWeaponCarriers is kept unused.
             }
         }
         // The human's replica on the Na'vi's place, every frame (after its own update, before drawing).
