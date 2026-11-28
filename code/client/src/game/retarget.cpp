@@ -1040,6 +1040,7 @@ namespace AvatarMP::Game {
         std::atomic<uintptr_t> gServerTarget {0}, gServerSource {0};
         std::atomic<uintptr_t> gFollowTarget {0}, gFollowSource {0}; // client agents
         std::atomic<bool> gSideBySide {false}; // test: the Na'vi shown, the human beside it
+        std::atomic<float> gYawOffset {0.0f};  // test: the human turned this much from the Na'vi (radians)
 
         // The follower's phantom bodies out of the physics world (docs/re/play_as_human.md 8.3): they
         // pushed our character back in a loop. Done every frame: a key change (stance) puts them back,
@@ -1154,6 +1155,15 @@ namespace AvatarMP::Game {
     void RetargetServerTick() {
         const uintptr_t target = gServerTarget.load(), source = gServerSource.load();
         float at[3] {}, heading = 0.0f;
+        // The Na'vi as drawn (the client agent), not our server agent: that one's heading was tens of
+        // degrees off the drawn one, the human's server agent took it, and the NPC turned its upper body
+        // to it (aim, look), worse the farther from heading 0 (play_as_human.md 11.6).
+        const uintptr_t drawnSource = gFollowSource.load();
+        if (target && drawnSource && ReadPlace(drawnSource, at, &heading)) {
+            PlaceEntity(target, at, heading + gYawOffset.load());
+            DisablePhantoms(target);
+            return;
+        }
         if (target && source && ReadPlace(source, at, &heading)) {
             PlaceEntity(target, at, heading);
             // Its phantoms out of the server's physics too: on our place, they pushed our character,
@@ -1170,6 +1180,11 @@ namespace AvatarMP::Game {
         gEvalApplied = 0;
         Core::Trace("retarget: instances set by hand: target %p, source %p; mode switch at %p", reinterpret_cast<void *>(targetInstance), reinterpret_cast<void *>(sourceInstance),
             static_cast<void *>(&gRetargetMode));
+    }
+
+    void SetRetargetYawOffset(float degrees) {
+        gYawOffset = degrees / 57.2958f;
+        Core::Trace("retarget: human turned %.0f degrees from the source", degrees);
     }
 
     void SetRetargetSideBySide(bool on) {
@@ -1520,7 +1535,7 @@ namespace AvatarMP::Game {
         if (agent == gFollowTarget.load() && !gSideBySide.load()) {
             float at[3] {}, heading = 0.0f;
             if (ReadPlace(gFollowSource.load(), at, &heading)) {
-                PlaceEntity(agent, at, heading);
+                PlaceEntity(agent, at, heading + gYawOffset.load());
             }
         }
         std::lock_guard lock(gMutex);
@@ -1568,9 +1583,19 @@ namespace AvatarMP::Game {
                     static float worst = 0.0f;
                     const float dx = own[0] - at[0], dy = own[1] - at[1], dz = own[2] - at[2];
                     worst = std::max(worst, std::sqrt(dx * dx + dy * dy + dz * dz));
-                    if (++frames % 120 == 0) {
-                        Core::Trace("retarget: the replica's own update left it up to %.2f m from the source (last 120 frames)", worst);
-                        worst = 0.0f;
+                    static float worstTurn = 0.0f, atHeading = 0.0f;
+                    float turn = std::fabs(ownHeading - heading);
+                    while (turn > 3.14159265f) {
+                        turn = std::fabs(turn - 6.2831853f);
+                    }
+                    if (turn > worstTurn) {
+                        worstTurn = turn;
+                        atHeading = heading;
+                    }
+                    if (++frames % 60 == 0) {
+                        Core::Trace("retarget: the replica's own update moved it up to %.2f m and turned it up to %.0f degrees (source heading then %.0f)", worst,
+                            worstTurn * 57.2958f, atHeading * 57.2958f);
+                        worst = worstTurn = 0.0f;
                     }
                 }
                 if (gSideBySide.load()) {
@@ -1578,7 +1603,7 @@ namespace AvatarMP::Game {
                     at[0] += 1.5f * std::cos(heading);
                     at[2] -= 1.5f * std::sin(heading);
                 }
-                PlaceEntity(agent, at, heading);
+                PlaceEntity(agent, at, heading + gYawOffset.load());
             }
             DisablePhantoms(agent);
         }
