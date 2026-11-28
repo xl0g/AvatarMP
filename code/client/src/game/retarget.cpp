@@ -1242,6 +1242,49 @@ namespace AvatarMP::Game {
                     gEvalTargetToSource[bone] = -1;
                 }
             }
+            // Helper bones (expand, driver, twist, bend) are never copied: they stay fixed on their
+            // parent as the game keeps them. Copied, an expand bone was set against its bend parent's
+            // pose before the engine put the bend back on the main bone, and the skin it carries
+            // pinched (thighs, upper arms, back: play_as_human.md 11.6).
+            if (target) {
+                static const char *const kBases[] = {"C_spine_01", "C_spine_02", "C_spine_03", "C_spine_04", "C_neck", "C_neck_01", "C_neck_02", "C_head", "C_pelvis",
+                    "L_shoulder", "R_shoulder", "L_upperArm", "R_upperArm", "L_lowerArm", "R_lowerArm", "L_hand", "R_hand", "L_upperLeg", "R_upperLeg", "L_lowerLeg", "R_lowerLeg",
+                    "L_foot", "R_foot", "L_toeBase", "R_toeBase", "L_toe", "R_toe"};
+                static const char *const kSuffixes[] = {"expand", "driver", "twist", "bend"};
+                size_t dropped = 0;
+                for (const char *base : kBases) {
+                    for (const char *suffix : kSuffixes) {
+                        for (int k = 1; k <= 5; ++k) {
+                            char name[64];
+                            std::snprintf(name, sizeof(name), "%s_%s%02d", base, suffix, k);
+                            const int bone = BoneIndex(target, name);
+                            if (bone >= 0 && bone < static_cast<int>(gEvalTargetToSource.size()) && gEvalTargetToSource[bone] >= 0) {
+                                gEvalTargetToSource[bone] = -1;
+                                ++dropped;
+                            }
+                        }
+                    }
+                }
+                // The fingers' helpers.
+                for (const char *side : {"L", "R"}) {
+                    for (const char *finger : {"Thumb", "Index", "Middle", "Ring", "Pinky"}) {
+                        for (const char *joint : {"Base_01", "_01", "_02", "_03"}) {
+                            for (const char *suffix : kSuffixes) {
+                                for (int k = 1; k <= 2; ++k) {
+                                    char name[64];
+                                    std::snprintf(name, sizeof(name), "%s_finger%s%s_%s%02d", side, finger, joint, suffix, k);
+                                    const int bone = BoneIndex(target, name);
+                                    if (bone >= 0 && bone < static_cast<int>(gEvalTargetToSource.size()) && gEvalTargetToSource[bone] >= 0) {
+                                        gEvalTargetToSource[bone] = -1;
+                                        ++dropped;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Core::Trace("retarget: %zu helper bones left on their parents", dropped);
+            }
             gEvalNoTwistRest.assign(gEvalTargetParents.size(), Quat {0, 0, 0, 0});
             {
                 const float *ref = nullptr;
