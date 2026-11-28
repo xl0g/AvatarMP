@@ -8,6 +8,7 @@
 #include "game/keep_store.h"
 #include "game/mounts.h"
 #include "game/player_clone.h"
+#include "game/retarget.h"
 #include "game/server_world.h"
 
 #include <algorithm>
@@ -471,6 +472,8 @@ namespace AvatarMP::Core::LiveConsole {
   chars                       remote characters: cN server agent, rN replica, pN player id
   census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
   human on|follow [config] | human off   play as a human walked natively where our hidden Na'vi goes
+  retarget <target> <source> [scale] | retarget off   the runtime retarget test (client agents)
+  s rfollow <server target> <server source> | off      the human follows us, Na'vi hidden (run human: all of it)
   s walk <metres> <m/s>       the test NPC walks ahead by itself (native move order)
   pick <config> | canim <state>  the nearest client agent of a config; its graph asked into a state
   s anim [state]              the test NPC plays an animation state in a loop (none: stop)
@@ -782,6 +785,40 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     c.vars["npcr"] = record;
                 }
                 Out("  npca = 0x%llx (agent), npcr = 0x%llx (record)", static_cast<unsigned long long>(agent), static_cast<unsigned long long>(record));
+            }
+            else if (cmd == "retarget") {
+                // retarget <target> <source> [scale] | retarget off: the runtime retarget test on client
+                // agents (docs/re/play_as_human.md 11). AvatarMP/console/human.txt sets it all up.
+                uint64_t target = 0, source = 0;
+                if (words.size() > 1 && words[1] == "off") {
+                    Game::SetRetargetTest(0, 0, 0.72f);
+                    Out("  retarget off");
+                }
+                else if (words.size() < 3 || !eval(1, &target) || !eval(2, &source)) {
+                    error = "retarget <target> <source> [scale] | retarget off";
+                    return fail();
+                }
+                else {
+                    Game::SetRetargetTest(target, source, words.size() > 3 ? std::strtof(words[3].c_str(), nullptr) : 0.72f);
+                    Out("  retarget 0x%llx <- 0x%llx", static_cast<unsigned long long>(target), static_cast<unsigned long long>(source));
+                }
+            }
+            else if (cmd == "rfollow") {
+                // s rfollow <server target> <server source> | s rfollow off: the human's server agent
+                // follows ours, its replica ours every frame, the Na'vi hidden, the camera a human's.
+                uint64_t target = 0, source = 0;
+                if (words.size() > 1 && words[1] == "off") {
+                    Game::SetRetargetFollow(0, 0);
+                    Out("  follow off");
+                }
+                else if (words.size() < 3 || !eval(1, &target) || !eval(2, &source)) {
+                    error = "s rfollow <server target> <server source> | s rfollow off";
+                    return fail();
+                }
+                else {
+                    Game::SetRetargetFollow(target, source);
+                    Out("  follow on");
+                }
             }
             else if (cmd == "human") {
                 // human on [config] | human off: play as a human NPC walked natively where our Na'vi goes.

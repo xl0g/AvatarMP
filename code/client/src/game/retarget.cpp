@@ -670,6 +670,9 @@ namespace AvatarMP::Game {
         float at[3] {}, heading = 0.0f;
         if (target && source && ReadPlace(source, at, &heading)) {
             PlaceEntity(target, at, heading);
+            // Its phantoms out of the server's physics too: on our place, they pushed our character,
+            // which the game then put on top of what it was climbing.
+            DisablePhantoms(target);
         }
     }
 

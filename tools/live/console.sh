@@ -5,6 +5,7 @@
 #   tools/live/console.sh help
 #   tools/live/console.sh 'chars' 's block c0 11' 'p [local+0x7A8]'
 #   tools/live/console.sh < my_test.txt
+#   tools/live/console.sh < tools/live/human.txt    (play as the retargeted human, docs/re/play_as_human.md 11)
 # A line starting with "s " runs on the game's server thread. "clear" empties the queue.
 set -euo pipefail
 prefix=${AVATARMP_PREFIX:-$HOME/Games/Heroic/Prefixes/default/Title}

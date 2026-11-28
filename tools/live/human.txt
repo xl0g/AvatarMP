@@ -1,0 +1,5 @@
+s npc human_resistance_male
+wait 3000
+pick human_resistance_male
+retarget ca local 0.72
+s rfollow npca me
