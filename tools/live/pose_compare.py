@@ -64,7 +64,8 @@ def poses(human, hn, navi, nn):
             break
     out = []
     for part, count in zip(parts, (hn, hn, nn, nn)):
-        out.append(np.frombuffer(blob(part)[:count * 16], dtype='<f4').reshape(count, 4).astype(float))
+        # Lanes reversed in memory: rotations (w, z, y, x), translations (-, z, y, x).
+        out.append(np.frombuffer(blob(part)[:count * 16], dtype='<f4').reshape(count, 4).astype(float)[:, [0, 3, 2, 1]])
     return out
 
 def qmul(a, b):
@@ -122,3 +123,20 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+def legs(human, navi):
+    """Knee bend and thigh direction, both legs, both skeletons."""
+    hpar, hn = skeleton(human); npar, nnc = skeleton(navi)
+    hnames = names_of(repo / 'docs/re/skeletons/human_ca_rda_trp_01.txt')
+    nnames = {}
+    for line in open(repo / 'docs/re/skeletons/navi_player_adult.txt'):
+        p = line.split()
+        if len(p) >= 2 and p[0].isdigit(): nnames[int(p[0])] = p[1]
+    hidx = {v: k for k, v in hnames.items()}; nidx = {v: k for k, v in nnames.items()}
+    hq, ht, nq, nt = poses(human, hn, navi, nnc)
+    HW, HP = world(hq, ht, hpar); NW, NP = world(nq, nt, npar)
+    ang = lambda u, v: np.degrees(np.arccos(np.clip(u @ v / np.linalg.norm(u) / np.linalg.norm(v), -1, 1)))
+    for side in 'LR':
+        for P, idx, who in ((HP, hidx, 'human'), (NP, nidx, 'navi ')):
+            hip, knee, foot = P[idx[side + '_upperLeg']], P[idx[side + '_lowerLeg']], P[idx[side + '_foot']]
+            print('%s %s: knee bend %5.1f  thigh %s  shin %s' % (side, who, ang(knee - hip, foot - knee), ((knee - hip) / np.linalg.norm(knee - hip)).round(2), ((foot - knee) / np.linalg.norm(foot - knee)).round(2)))
