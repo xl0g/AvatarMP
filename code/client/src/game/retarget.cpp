@@ -636,13 +636,15 @@ namespace AvatarMP::Game {
                 const float rows[16] = {c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, 0, 0, 0, 1};
                 std::memcpy(entityRows, rows, sizeof(rows));
             }
-            const Quat entityRot = Normalized(FromRestRows(entityRows));
+            [[maybe_unused]] const Quat entityRot = Normalized(FromRestRows(entityRows));
             const Quat markerRot = Normalized(FromRestRows(pm)); // positions stay in the marker's frame
             gSourceWorld.assign(sourceCount, Quat {0, 0, 0, 1});
             gSourcePositions.assign(sourceCount * 3, 0.0f);
             for (size_t b = 0; b < sourceCount; ++b) {
                 const float *m = gSourceDrawn.data() + b * 16;
-                gSourceWorld[b] = Normalized(Mul(Conj(entityRot), FromRestRows(m)));
+                // Relative to the drawn marker (same snapshot): the entity heading read beside it was
+                // from another moment when turning fast, and the whole human jumped 55 degrees.
+                gSourceWorld[b] = Normalized(Mul(Conj(markerRot), FromRestRows(m)));
                 const float d[3] = {m[12] - pm[12], m[13] - pm[13], m[14] - pm[14]};
                 Rotate(Conj(markerRot), d, gSourcePositions.data() + b * 3); // in the marker's frame
             }
