@@ -790,7 +790,11 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // retarget <target> <source> [scale] | retarget off: the runtime retarget test on client
                 // agents (docs/re/play_as_human.md 11). AvatarMP/console/human.txt sets it all up.
                 uint64_t target = 0, source = 0;
-                if (words.size() > 1 && words[1] == "off") {
+                if (words.size() > 2 && words[1] == "mode") {
+                    Game::SetRetargetMode(static_cast<uint32_t>(std::strtoul(words[2].c_str(), nullptr, 10)));
+                    Out("  retarget mode %s", words[2].c_str());
+                }
+                else if (words.size() > 1 && words[1] == "off") {
                     Game::SetRetargetTest(0, 0, 0.72f);
                     Out("  retarget off");
                 }

@@ -58,7 +58,10 @@ def poses(human, hn, navi, nn):
             size = count * 16
             for off in range(0, size, 0x1000):
                 cmds.append('r [%s+%s]+0x%x 0x%x' % (inst, arr, off, min(0x1000, size - off)))
-    parts = console(*cmds).split('> echo PART')[1:]
+    for attempt in range(4):  # the console log is sometimes read before it is all written
+        parts = console(*cmds).split('> echo PART')[1:]
+        if len(parts) == 4 and all(len(blob(p)) >= c * 16 for p, c in zip(parts, (hn, hn, nn, nn))):
+            break
     out = []
     for part, count in zip(parts, (hn, hn, nn, nn)):
         out.append(np.frombuffer(blob(part)[:count * 16], dtype='<f4').reshape(count, 4).astype(float))
@@ -94,6 +97,10 @@ def main():
         if len(p) >= 2 and p[0].isdigit(): nnames[int(p[0])] = p[1]
     hidx = {v: k for k, v in hnames.items()}; nidx = {v: k for k, v in nnames.items()}
     hq, ht, nq, nt = poses(human, hn, navi, nnc)
+    # The Na'vi's marker is drawn over its whole model: its other roots (the pelvis) hang from it here.
+    marker = nidx.get('Marker')
+    if marker is not None:
+        npar = [marker if (p < 0 and i != marker and nnames.get(i) != 'CameraMarker') else p for i, p in enumerate(npar)]
     HW, HP = world(hq, ht, hpar); NW, NP = world(nq, nt, npar)
     rows = []
     for name, hi in hidx.items():

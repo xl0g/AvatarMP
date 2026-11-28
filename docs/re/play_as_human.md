@@ -500,9 +500,11 @@ the pose of the Na'vi bone of the same name (rotations as they are, the human's 
 - **Roots.**
   - The Na'vi's `C_pelvis` is a root, beside `Marker`. Na'vi parents: `-1 -1 1 1 1 1 -1 6 …`.
   - The human's pelvis hangs from `Marker`.
-  - The Na'vi's `Marker` carries a varying yaw (turns, root motion; 15 degrees in one sample).
-    Copied to the human, it turned the whole body and carried the pelvis off. The human's `Marker`
-    is now held at identity with no offset.
+  - The Na'vi's `Marker` carries a varying yaw and offset (turns, root motion; 15 degrees in one
+    sample), and it is drawn over the whole model.
+  - So the human's `Marker` takes the Na'vi's rotation and its offset unscaled. The Na'vi's other
+    roots get its marker in front when their world rotations are built.
+  - Holding the human's marker at identity (tried) lost the turn while moving.
 - **Pelvis translation.**
   - It is placed from the Na'vi's feet: `anchor + (pelvis - anchor) * legRatio`, with
     `anchor = (mean foot x, lowest foot y, mean foot z)` in the Na'vi's model space.

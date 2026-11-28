@@ -11,6 +11,8 @@ namespace AvatarMP::Game {
     // rotations of the target's pose.
     bool InitRetarget();
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale);
+    // 0 local copy, 1 rest-relative, 2 world space (the default).
+    void SetRetargetMode(uint32_t mode);
     // The human follows the Na'vi: its server agent placed on `serverSource` every server tick, its
     // client replica (the retarget's target) on the source every frame. 0: off.
     void SetRetargetFollow(uintptr_t serverTarget, uintptr_t serverSource);
