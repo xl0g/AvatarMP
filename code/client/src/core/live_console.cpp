@@ -790,7 +790,11 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // retarget <target> <source> [scale] | retarget off: the runtime retarget test on client
                 // agents (docs/re/play_as_human.md 11). AvatarMP/console/human.txt sets it all up.
                 uint64_t target = 0, source = 0;
-                if (words.size() > 2 && words[1] == "yaw") {
+                if (words.size() > 2 && words[1] == "rebuild") {
+                    Game::SetRetargetRebuild(words[2] == "on");
+                    Out("  rebuild %s", words[2].c_str());
+                }
+                else if (words.size() > 2 && words[1] == "yaw") {
                     Game::SetRetargetYawOffset(std::strtof(words[2].c_str(), nullptr));
                     Out("  human turned %s degrees", words[2].c_str());
                 }

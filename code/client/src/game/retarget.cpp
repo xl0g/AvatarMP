@@ -1040,7 +1040,8 @@ namespace AvatarMP::Game {
         std::atomic<uintptr_t> gServerTarget {0}, gServerSource {0};
         std::atomic<uintptr_t> gFollowTarget {0}, gFollowSource {0}; // client agents
         std::atomic<bool> gSideBySide {false}; // test: the Na'vi shown, the human beside it
-        std::atomic<float> gYawOffset {0.0f};  // test: the human turned this much from the Na'vi (radians)
+        std::atomic<float> gYawOffset {0.0f};
+        std::atomic<bool> gRebuildDrawn {true}; // retarget rebuild on|off  // test: the human turned this much from the Na'vi (radians)
 
         // The follower's phantom bodies out of the physics world (docs/re/play_as_human.md 8.3): they
         // pushed our character back in a loop. Done every frame: a key change (stance) puts them back,
@@ -1124,6 +1125,49 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The human's drawn matrices rebuilt from its final local pose (instance+0x2840, row-vector 4x4
+        // a bone, 0x50 apart) and its entity matrix (agent+0x40): the NPC's look/aim, applied after the
+        // pose on these matrices, turned its upper body toward its own target, more the farther the
+        // heading was from 0 (play_as_human.md 11.6).
+        void RebuildDrawn(uintptr_t agent, uintptr_t instance, const std::vector<int> &parents, const std::vector<int> &order) {
+            const float *finalRows = nullptr, *drawn = nullptr;
+            uint32_t finalCount = 0, drawnCount = 0;
+            if (!agent || !instance || !FinalRaw(instance, &finalRows, &finalCount) || !DrawnRaw(agent, &drawn, &drawnCount) || finalCount != drawnCount
+                || parents.size() != finalCount) {
+                return;
+            }
+            static std::vector<float> model;
+            model.assign(static_cast<size_t>(finalCount) * 16, 0.0f);
+            const auto mul = [](const float *a, const float *b, float *out) { // row-vector: out = a * b
+                for (int r = 0; r < 4; ++r) {
+                    for (int c = 0; c < 4; ++c) {
+                        out[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + a[r * 4 + 3] * b[12 + c];
+                    }
+                }
+            };
+            __try {
+                float entity[16];
+                std::memcpy(entity, reinterpret_cast<const void *>(agent + 0x40), sizeof(entity));
+                for (const int b : order) {
+                    float local[16];
+                    std::memcpy(local, finalRows + b * 20, sizeof(local));
+                    const int p = parents[b];
+                    if (p < 0) {
+                        std::memcpy(model.data() + b * 16, local, sizeof(local));
+                    }
+                    else {
+                        mul(local, model.data() + p * 16, model.data() + b * 16);
+                    }
+                }
+                float *out = const_cast<float *>(drawn);
+                for (uint32_t b = 0; b < finalCount; ++b) {
+                    mul(model.data() + b * 16, entity, out + b * 16);
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+
         bool ReadPlace(uintptr_t agent, float position[3], float *heading) {
             __try {
                 std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
@@ -1180,6 +1224,11 @@ namespace AvatarMP::Game {
         gEvalApplied = 0;
         Core::Trace("retarget: instances set by hand: target %p, source %p; mode switch at %p", reinterpret_cast<void *>(targetInstance), reinterpret_cast<void *>(sourceInstance),
             static_cast<void *>(&gRetargetMode));
+    }
+
+    void SetRetargetRebuild(bool on) {
+        gRebuildDrawn = on;
+        Core::Trace("retarget: drawn matrices rebuilt from the pose: %s", on ? "on" : "off");
     }
 
     void SetRetargetYawOffset(float degrees) {
@@ -1606,6 +1655,10 @@ namespace AvatarMP::Game {
                 PlaceEntity(agent, at, heading + gYawOffset.load());
             }
             DisablePhantoms(agent);
+            if (gRebuildDrawn.load()) {
+                std::lock_guard evalLock(gEvalMutex);
+                RebuildDrawn(agent, gTargetInstance, gEvalTargetParents, gEvalTargetOrder);
+            }
         }
         std::lock_guard lock(gMutex);
         if (agent != gTarget || !gSource || gPairs.empty()) {
