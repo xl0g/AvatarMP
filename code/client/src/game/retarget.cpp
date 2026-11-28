@@ -17,6 +17,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <utility>
+#include <cstdio>
 #include <vector>
 
 namespace AvatarMP::Game {
@@ -336,7 +337,7 @@ namespace AvatarMP::Game {
         float gEvalWeaponScale = 0.72f;
         // 0: the source's local rotation as it is; 1: its motion from its rest pose onto the target's.
         // Switched live (console: wi <traced address> 0|1).
-        uint32_t gRetargetMode = 0;
+        uint32_t gRetargetMode = 2; // 0 local copy, 1 rest-relative, 2 world (WorldRetarget)
 
         bool TranslationsOf(uintptr_t instance, float **data, uint32_t *count) {
             __try {
@@ -358,6 +359,129 @@ namespace AvatarMP::Game {
             __except (AVATARMP_EXCEPT) {
                 return false;
             }
+        }
+
+        // The skeleton's parent list, the game's (0x14181C1F0 on the skeleton resource, which is the
+        // animation instance here): *(instance+0x60)+0x80 = {int16 *parents; u32 count}, -1 the root.
+        bool ParentsRaw(uintptr_t instance, const int16_t **data, uint32_t *count) {
+            __try {
+                const uintptr_t list = *reinterpret_cast<const uintptr_t *>(instance + 0x60) + 0x80;
+                *data                = *reinterpret_cast<const int16_t *const *>(list);
+                *count               = *reinterpret_cast<const uint32_t *>(list + 8);
+                return *data && *count && *count < 2048;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        bool ReadParents(uintptr_t instance, std::vector<int> &out) {
+            const int16_t *data = nullptr;
+            uint32_t count      = 0;
+            out.clear();
+            if (!instance || !ParentsRaw(instance, &data, &count)) {
+                return false;
+            }
+            out.assign(data, data + count);
+            return true;
+        }
+        // Parents before children: the bones in an order where each comes after its parent.
+        std::vector<int> TopologicalOrder(const std::vector<int> &parents) {
+            std::vector<int> order, state(parents.size(), 0);
+            for (size_t i = 0; i < parents.size(); ++i) {
+                std::vector<int> chain;
+                for (int b = static_cast<int>(i); b >= 0 && b < static_cast<int>(parents.size()) && state[b] == 0; b = parents[b]) {
+                    state[b] = 1;
+                    chain.push_back(b);
+                }
+                order.insert(order.end(), chain.rbegin(), chain.rend());
+            }
+            return order;
+        }
+        Quat Normalized(const Quat &q) {
+            const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+            return n > 1e-6f ? Quat {q.x / n, q.y / n, q.z / n, q.w / n} : Quat {0, 0, 0, 1};
+        }
+        // The shortest rotation taking direction a to direction b.
+        Quat FromTo(const float *a, const float *b) {
+            const float la = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), lb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+            if (la < 1e-4f || lb < 1e-4f) {
+                return {0, 0, 0, 1};
+            }
+            const float u[3] = {a[0] / la, a[1] / la, a[2] / la}, v[3] = {b[0] / lb, b[1] / lb, b[2] / lb};
+            const float d = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+            if (d < -0.9999f) {
+                // Opposite: half a turn about any axis across u.
+                float axis[3] = {0, -u[2], u[1]};
+                if (std::fabs(u[0]) > 0.9f) {
+                    axis[0] = u[2];
+                    axis[1] = 0;
+                    axis[2] = -u[0];
+                }
+                const float n = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+                return {axis[0] / n, axis[1] / n, axis[2] / n, 0};
+            }
+            return Normalized({u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0], 1.0f + d});
+        }
+        Quat FromPose(const float *wxyz) {
+            return {wxyz[1], wxyz[2], wxyz[3], wxyz[0]};
+        }
+
+        // World-space retarget (mode 2, play_as_human.md 11.5): each paired target bone takes the world
+        // rotation of its source bone, turned by the rest correction that makes its main child point
+        // as the source's (the skeletons do not rest alike: 25 degrees at the lower back, 15 at the
+        // shoulders, the thumbs through an extra base bone). Unpaired target bones keep their own local
+        // rotation under the retargeted parent.
+        std::vector<int> gEvalSourceParents, gEvalTargetParents, gEvalSourceOrder, gEvalTargetOrder;
+        std::vector<int> gEvalTargetToSource;  // by target bone: its source bone, or -1
+        std::vector<int> gEvalMainChild;       // by target bone: the child its correction aims, or -1
+        std::vector<Quat> gEvalCorrections;    // by target bone, worked out on the first frame
+        bool gEvalCorrectionsReady = false;
+        std::vector<Quat> gSourceWorld, gTargetWorld;
+
+        bool WorldRetarget(float *rotations, uint32_t count, const float *targetTranslations, uint32_t targetTranslationCount) {
+            const size_t sourceCount = gSourceRotations.size() / 4;
+            if (gEvalSourceParents.size() != sourceCount || gEvalTargetParents.size() != count || gEvalTargetToSource.size() != count
+                || gSourceTranslations.size() / 4 != sourceCount || !targetTranslations || targetTranslationCount != count) {
+                return false;
+            }
+            if (!gEvalCorrectionsReady) {
+                gEvalCorrections.assign(count, Quat {0, 0, 0, 1});
+                for (uint32_t b = 0; b < count; ++b) {
+                    const int child = gEvalMainChild[b], s = gEvalTargetToSource[b];
+                    const int sourceChild = child >= 0 ? gEvalTargetToSource[child] : -1;
+                    if (s < 0 || sourceChild < 0) {
+                        continue;
+                    }
+                    // W_target * d_target = W_source * d_source  =>  W_target = W_source * R, R d_target = d_source.
+                    gEvalCorrections[b] = FromTo(targetTranslations + child * 4 + 1, gSourceTranslations.data() + sourceChild * 4 + 1);
+                }
+                gEvalCorrectionsReady = true;
+            }
+            gSourceWorld.assign(sourceCount, Quat {0, 0, 0, 1});
+            for (const int b : gEvalSourceOrder) {
+                const Quat local = Normalized(FromPose(gSourceRotations.data() + b * 4));
+                const int p      = gEvalSourceParents[b];
+                gSourceWorld[b]  = p >= 0 ? Mul(gSourceWorld[p], local) : local;
+            }
+            gTargetWorld.assign(count, Quat {0, 0, 0, 1});
+            for (const int b : gEvalTargetOrder) {
+                const int p          = gEvalTargetParents[b];
+                const Quat parent    = p >= 0 ? gTargetWorld[p] : Quat {0, 0, 0, 1};
+                const int s          = gEvalTargetToSource[b];
+                float *tq            = rotations + b * 4;
+                if (s < 0) {
+                    gTargetWorld[b] = Mul(parent, Normalized(FromPose(tq)));
+                    continue;
+                }
+                const Quat world = Mul(gSourceWorld[s], gEvalCorrections[b]);
+                const Quat local = Normalized(Mul(Conj(parent), world));
+                tq[0] = local.w;
+                tq[1] = local.x;
+                tq[2] = local.y;
+                tq[3] = local.z;
+                gTargetWorld[b] = world;
+            }
+            return true;
         }
 
         void __fastcall EvalHook(uintptr_t instance, uintptr_t frame, uintptr_t a3, uintptr_t a4) {
@@ -423,7 +547,14 @@ namespace AvatarMP::Game {
             else if (instance == gTargetInstance && !gSourceRotations.empty() && RotationsOf(instance, &rotations, &count)) {
                 // target = rest_target * (rest_source^-1 * source): the source's motion from its rest
                 // pose, put on the target's rest pose (the two skeletons do not rest alike).
+                float *ownTranslations = nullptr;
+                uint32_t ownTranslationCount = 0;
+                TranslationsOf(instance, &ownTranslations, &ownTranslationCount);
+                const bool world = gRetargetMode == 2 && WorldRetarget(rotations, count, ownTranslations, ownTranslationCount);
                 for (const Pair &pair : gEvalPairs) {
+                    if (world) {
+                        break;
+                    }
                     if (pair.target >= static_cast<int>(count) || pair.source * 4 + 3 >= static_cast<int>(gSourceRotations.size()) || pair.source >= static_cast<int>(gEvalSourceRest.size())
                         || pair.target >= static_cast<int>(gEvalTargetRest.size())) {
                         continue;
@@ -442,6 +573,9 @@ namespace AvatarMP::Game {
                     tq[3] = result.z;
                 }
                 for (const ExtraParent &extra : gEvalExtraParents) {
+                    if (world) {
+                        break; // the world retarget goes through the extra parent by itself
+                    }
                     if (extra.bone >= static_cast<int>(count) || extra.parent >= static_cast<int>(count)) {
                         continue;
                     }
@@ -697,7 +831,41 @@ namespace AvatarMP::Game {
         }
         std::vector<int> excluded, weaponBones;
         std::vector<ExtraParent> extraParents;
+        std::vector<std::pair<int, int>> mainChildren; // {bone, main child}, target indices
         if (target) {
+            static const char *const kMainChildren[][2] = {{"C_pelvis", "C_spine_01"}, {"C_spine_01", "C_spine_02"}, {"C_spine_02", "C_spine_03"}, {"C_spine_03", "C_spine_04"},
+                {"C_spine_04", "C_neck_01"}, {"C_neck_01", "C_neck_02"}, {"C_neck_02", "C_head"}, {"L_shoulder", "L_upperArm"}, {"R_shoulder", "R_upperArm"},
+                {"L_upperArm", "L_lowerArm"}, {"R_upperArm", "R_lowerArm"}, {"L_lowerArm", "L_hand"}, {"R_lowerArm", "R_hand"}, {"L_hand", "L_fingerMiddleBase_01"},
+                {"R_hand", "R_fingerMiddleBase_01"}, {"L_upperLeg", "L_lowerLeg"}, {"R_upperLeg", "R_lowerLeg"}, {"L_lowerLeg", "L_foot"}, {"R_lowerLeg", "R_foot"},
+                {"L_foot", "L_toeBase"}, {"R_foot", "R_toeBase"}, {"L_toeBase", "L_toe_End"}, {"R_toeBase", "R_toe_End"}};
+            for (const auto &names : kMainChildren) {
+                const int bone = BoneIndex(target, names[0]), child = BoneIndex(target, names[1]);
+                if (bone >= 0 && child >= 0) {
+                    mainChildren.emplace_back(bone, child);
+                }
+            }
+            // The fingers: each joint aims the next one.
+            for (const char *side : {"L", "R"}) {
+                for (const char *finger : {"Thumb", "Index", "Middle", "Pinky", "Ring"}) {
+                    char names[6][48];
+                    std::snprintf(names[0], sizeof(names[0]), "%s_finger%sBase_01", side, finger);
+                    for (int j = 1; j <= 3; ++j) {
+                        std::snprintf(names[j], sizeof(names[j]), "%s_finger%s_0%d", side, finger, j);
+                    }
+                    std::snprintf(names[4], sizeof(names[4]), "%s_finger%s_End", side, finger);
+                    int previous = -1;
+                    for (int j = 0; j <= 4; ++j) {
+                        const int bone = BoneIndex(target, names[j]);
+                        if (bone < 0) {
+                            continue;
+                        }
+                        if (previous >= 0) {
+                            mainChildren.emplace_back(previous, bone);
+                        }
+                        previous = bone;
+                    }
+                }
+            }
             static const char *const kExtraParents[][2] = {{"L_fingerThumb_01", "L_fingerThumbBase_01"}, {"R_fingerThumb_01", "R_fingerThumbBase_01"}};
             for (const auto &names : kExtraParents) {
                 const int bone = BoneIndex(target, names[0]), parent = BoneIndex(target, names[1]);
@@ -743,6 +911,27 @@ namespace AvatarMP::Game {
             gEvalHeightRatio            = gHeightRatio;
             gEvalTargetPelvis           = gTargetPelvis;
             gEvalWeaponBones            = weaponBones;
+            // World retarget: both skeletons' parents, the pairs by target bone, each paired bone's
+            // main child (the one its rest correction aims: the spine over the legs, the neck over the
+            // shoulders, the middle finger over the others; else its farthest paired child).
+            ReadParents(sourceInstance, gEvalSourceParents);
+            ReadParents(targetInstance, gEvalTargetParents);
+            gEvalSourceOrder = TopologicalOrder(gEvalSourceParents);
+            gEvalTargetOrder = TopologicalOrder(gEvalTargetParents);
+            gEvalTargetToSource.assign(gEvalTargetParents.size(), -1);
+            for (const Pair &pair : gEvalPairs) {
+                if (pair.target >= 0 && pair.target < static_cast<int>(gEvalTargetToSource.size()) && pair.source >= 0 && pair.source < static_cast<int>(gEvalSourceParents.size())) {
+                    gEvalTargetToSource[pair.target] = pair.source;
+                }
+            }
+            gEvalMainChild.assign(gEvalTargetParents.size(), -1);
+            for (const auto &names : mainChildren) {
+                if (names.first >= 0 && names.first < static_cast<int>(gEvalMainChild.size())) {
+                    gEvalMainChild[names.first] = names.second;
+                }
+            }
+            gEvalCorrectionsReady = false;
+            Core::Trace("retarget: world mode: %zu source parents, %zu target parents, %zu main children", gEvalSourceParents.size(), gEvalTargetParents.size(), mainChildren.size());
             gEvalExtraParents           = extraParents;
             gEvalSourceLeg[0]           = source ? BoneIndex(source, "L_lowerLeg") : -1;
             gEvalSourceLeg[1]           = source ? BoneIndex(source, "L_foot") : -1;
