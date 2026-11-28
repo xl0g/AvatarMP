@@ -492,6 +492,9 @@ namespace AvatarMP::Game {
         bool gEvalCorrectionsReady = false;
         std::vector<Quat> gSourceWorld, gTargetWorld;
         std::vector<char> gEvalAllowed;
+        // Each paired target bone's main child direction at rest: the target's (its child's reference
+        // local translation) and the source's (its paired child's), true axes, 3 a bone (0: none).
+        std::vector<float> gEvalChildTarget, gEvalChildSource;
         int gDebugBone = -1;           // a target bone traced: what we write, what the final pose holds
         float gDebugWritten[4] {};
         uint32_t gDebugCount = 0;
@@ -514,6 +517,40 @@ namespace AvatarMP::Game {
             out[1] = r.y;
             out[2] = r.z;
             return r;
+        }
+
+        // The skeleton's reference pose: *(instance+0x1490) = {entry *; u32 count}, 0x60 bytes a bone:
+        // local translation, rotation, scale, then model translation, rotation, scale (lanes as the pose).
+        bool ReferenceRaw(uintptr_t instance, const float **data, uint32_t *count) {
+            __try {
+                *data  = *reinterpret_cast<const float *const *>(instance + 0x1490);
+                *count = *reinterpret_cast<const uint32_t *>(instance + 0x1498);
+                return *data && *count && *count < 2048;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        struct Reference {
+            std::vector<Quat> model;      // model-space rest rotation
+            std::vector<float> local;     // local rest translation, true axes, 3 a bone
+        };
+        bool ReadReference(uintptr_t instance, Reference &out) {
+            const float *data = nullptr;
+            uint32_t count    = 0;
+            out = {};
+            if (!instance || !ReferenceRaw(instance, &data, &count)) {
+                return false;
+            }
+            std::vector<float> copy(data, data + static_cast<size_t>(count) * 24);
+            for (uint32_t b = 0; b < count; ++b) {
+                const float *e = copy.data() + b * 24;
+                out.model.push_back(Normalized(FromPose(e + 16)));
+                float v[3];
+                VecFromPose(e, v);
+                out.local.insert(out.local.end(), v, v + 3);
+            }
+            return true;
         }
 
         bool FinalRaw(uintptr_t instance, const float **data, uint32_t *count) {
@@ -597,7 +634,16 @@ namespace AvatarMP::Game {
                 // included: bones outside the marker's tree get it in front.
                 const Quat sourceWorld = gSourceWorld[s];
                 // The source's motion from its rest, on the target's rest: at rest, the target is at rest.
-                const Quat world = Normalized(Mul(sourceWorld, gEvalCorrections[b]));
+                Quat world = Normalized(Mul(sourceWorld, gEvalCorrections[b]));
+                if (static_cast<size_t>(b * 3 + 2) < gEvalChildTarget.size()) {
+                    const float *ct = gEvalChildTarget.data() + b * 3, *cs = gEvalChildSource.data() + b * 3;
+                    if (ct[0] * ct[0] + ct[1] * ct[1] + ct[2] * ct[2] > 1e-6f && cs[0] * cs[0] + cs[1] * cs[1] + cs[2] * cs[2] > 1e-6f) {
+                        float dt[3], dn[3];
+                        Rotate(world, ct, dt);
+                        Rotate(sourceWorld, cs, dn);
+                        world = Normalized(Mul(FromTo(dt, dn), world));
+                    }
+                }
                 ToPose(Normalized(Mul(Conj(parent), world)), tq);
                 if (b == gDebugBone) {
                     std::memcpy(gDebugWritten, tq, sizeof(gDebugWritten));
@@ -1135,7 +1181,36 @@ namespace AvatarMP::Game {
             // No rest correction: the two skeletons' bone frames agree (the local copy looked right),
             // so each target bone takes its source bone's model-space rotation as it is. (The array at
             // instance+0x2840 read as a rest pose is the current final local pose: 11.6.)
+            // Rest corrections from the reference poses: C = conj(sourceRestModel) * targetRestModel keeps
+            // each bone's roll as the target's rest has it; its direction is put back on the source's
+            // by its main child (WorldRetarget). The plain world copy twisted the human's pelvis 25
+            // degrees about itself (play_as_human.md 11.6).
             gEvalCorrections.assign(gEvalTargetParents.size(), Quat {0, 0, 0, 1});
+            gEvalChildTarget.assign(gEvalTargetParents.size() * 3, 0.0f);
+            gEvalChildSource.assign(gEvalTargetParents.size() * 3, 0.0f);
+            {
+                Reference sourceRef, targetRef;
+                if (ReadReference(sourceInstance, sourceRef) && ReadReference(targetInstance, targetRef) && sourceRef.model.size() == gEvalSourceParents.size()
+                    && targetRef.model.size() == gEvalTargetParents.size()) {
+                    for (size_t b = 0; b < gEvalTargetToSource.size(); ++b) {
+                        const int sb = gEvalTargetToSource[b];
+                        if (sb < 0) {
+                            continue;
+                        }
+                        gEvalCorrections[b] = Normalized(Mul(Conj(sourceRef.model[sb]), targetRef.model[b]));
+                        const int child = gEvalMainChild[b];
+                        const int sourceChild = child >= 0 ? gEvalTargetToSource[child] : -1;
+                        if (child >= 0 && sourceChild >= 0) {
+                            std::memcpy(gEvalChildTarget.data() + b * 3, targetRef.local.data() + child * 3, sizeof(float) * 3);
+                            std::memcpy(gEvalChildSource.data() + b * 3, sourceRef.local.data() + sourceChild * 3, sizeof(float) * 3);
+                        }
+                    }
+                    Core::Trace("retarget: reference poses read: source %zu, target %zu", sourceRef.model.size(), targetRef.model.size());
+                }
+                else {
+                    Core::Trace("retarget: reference poses not read (source %zu, target %zu): plain world copy", sourceRef.model.size(), targetRef.model.size());
+                }
+            }
             gEvalCorrectionsReady = true;
             gEvalTargetMarker     = target ? BoneIndex(target, "Marker") : -1;
             gEvalSourcePelvis     = source ? BoneIndex(source, "C_pelvis") : -1;
