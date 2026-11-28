@@ -691,6 +691,16 @@ namespace AvatarMP::Game {
                     local            = Normalized(Mul(Mul(d, Conj(twist)), rest));
                     world            = Normalized(Mul(parent, local));
                 }
+                // Same hemisphere as the value the game had for this bone (its graph output): q and -q are
+                // one rotation, but the engine blends and splits these quaternions (twist bones) and a sign
+                // flip spun the bone a whole turn. Our values flipped sign with the source heading past
+                // +-120 degrees (the matrix-to-quaternion branch), and head, shoulders, legs jumped.
+                {
+                    const Quat before = FromPose(tq);
+                    if (before.x * local.x + before.y * local.y + before.z * local.z + before.w * local.w < 0.0f) {
+                        local = {-local.x, -local.y, -local.z, -local.w};
+                    }
+                }
                 ToPose(local, tq);
                 if (b == gDebugBone) {
                     std::memcpy(gDebugWritten, tq, sizeof(gDebugWritten));
@@ -705,7 +715,12 @@ namespace AvatarMP::Game {
                         continue;
                     }
                     const Quat &a = gTargetWorld[b], &c = gLastTargetWorld[b];
-                    const float dot = std::fabs(a.x * c.x + a.y * c.y + a.z * c.z + a.w * c.w);
+                    const float signedDot = a.x * c.x + a.y * c.y + a.z * c.z + a.w * c.w;
+                    const float dot       = std::fabs(signedDot);
+                    static uint32_t flips = 0;
+                    if (signedDot < 0.0f && flips++ < 50) {
+                        Core::Trace("retarget: sign flip on target bone %zu", b);
+                    }
                     if (dot < 0.966f && jumps++ < 200) { // 30 degrees
                         Core::Trace("retarget: jump on target bone %zu: %.0f degrees in one evaluation", b, 2.0f * std::acos(std::min(1.0f, dot)) * 57.2958f);
                     }
