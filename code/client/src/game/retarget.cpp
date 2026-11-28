@@ -669,12 +669,14 @@ namespace AvatarMP::Game {
                 // included: bones outside the marker's tree get it in front.
                 const Quat sourceWorld = gSourceWorld[s];
                 // The source's motion from its rest, on the target's rest: at rest, the target is at rest.
-                Quat world = Normalized(Mul(sourceWorld, gEvalCorrections[b]));
+                // Styles (retarget mode): 2 directions (re-aimed limbs and trunk), 3 rest motion only,
+                // 4 plain world copy.
+                Quat world = gRetargetMode == 4 ? sourceWorld : Normalized(Mul(sourceWorld, gEvalCorrections[b]));
                 // The limb's turn from its root, inherited down the limb.
                 const Quat inherited = (p >= 0 && static_cast<size_t>(p) < gTargetSwing.size()) ? gTargetSwing[p] : Quat {0, 0, 0, 1};
                 gTargetSwing[b] = inherited;
                 world = Normalized(Mul(inherited, world));
-                const bool limbRoot = static_cast<size_t>(b) < gEvalLimbRoot.size() && gEvalLimbRoot[b];
+                const bool limbRoot = gRetargetMode == 2 && static_cast<size_t>(b) < gEvalLimbRoot.size() && gEvalLimbRoot[b];
                 if (limbRoot && static_cast<size_t>(b * 3 + 2) < gEvalChildTarget.size()) {
                     const float *ct = gEvalChildTarget.data() + b * 3, *cs = gEvalChildSource.data() + b * 3;
                     if (ct[0] * ct[0] + ct[1] * ct[1] + ct[2] * ct[2] > 1e-6f && cs[0] * cs[0] + cs[1] * cs[1] + cs[2] * cs[2] > 1e-6f) {
@@ -868,10 +870,10 @@ namespace AvatarMP::Game {
                 float *ownTranslations = nullptr;
                 uint32_t ownTranslationCount = 0;
                 TranslationsOf(instance, &ownTranslations, &ownTranslationCount);
-                const bool world = gRetargetMode == 2 && WorldRetarget(rotations, count, ownTranslations, ownTranslationCount);
+                const bool world = gRetargetMode >= 2 && gRetargetMode <= 4 && WorldRetarget(rotations, count, ownTranslations, ownTranslationCount);
                 for (const Pair &pair : gEvalPairs) {
-                    if (world || gRetargetMode == 2) {
-                        break; // mode 2 refused this frame: the target keeps its own pose
+                    if (world || (gRetargetMode >= 2 && gRetargetMode <= 4)) {
+                        break; // world modes refused this frame: the target keeps its own pose
                     }
                     if (pair.target >= static_cast<int>(count) || pair.source * 4 + 3 >= static_cast<int>(gSourceRotations.size()) || pair.source >= static_cast<int>(gEvalSourceRest.size())
                         || pair.target >= static_cast<int>(gEvalTargetRest.size())) {
