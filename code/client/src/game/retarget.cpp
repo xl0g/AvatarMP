@@ -492,6 +492,8 @@ namespace AvatarMP::Game {
         bool gEvalCorrectionsReady = false;
         std::vector<Quat> gSourceWorld, gTargetWorld;
         std::vector<char> gEvalAllowed;
+        float gWrotePelvis[4] {};       // the pelvis local we wrote last (as stored)
+        uint32_t gWroteCount = 0;
         // Each paired target bone's main child direction at rest: the target's (its child's reference
         // local translation) and the source's (its paired child's), true axes, 3 a bone (0: none).
         std::vector<float> gEvalChildTarget, gEvalChildSource;
@@ -704,6 +706,10 @@ namespace AvatarMP::Game {
                     }
                 }
                 ToPose(local, tq);
+                if (b == gEvalTargetPelvis) {
+                    std::memcpy(gWrotePelvis, tq, sizeof(gWrotePelvis));
+                    ++gWroteCount;
+                }
                 if (b == gDebugBone) {
                     std::memcpy(gDebugWritten, tq, sizeof(gDebugWritten));
                 }
@@ -1168,6 +1174,54 @@ namespace AvatarMP::Game {
             }
         }
 
+        // A named animation variable's value inside an NPC's variable object
+        // (*(*(*(agent+0x1A8)+0x508)+0x18), 0x2B90 bytes; records: name at +0x08, value at +0x1C;
+        // docs/re/animation.md 1): its address, or 0.
+        uintptr_t NpcVariable(uintptr_t agent, const char *name) {
+            const size_t length = std::strlen(name);
+            __try {
+                const uintptr_t x    = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
+                const uintptr_t set  = x ? *reinterpret_cast<const uintptr_t *>(x + 0x508) : 0;
+                const uintptr_t vars = set ? *reinterpret_cast<const uintptr_t *>(set + 0x18) : 0;
+                if (!vars) {
+                    return 0;
+                }
+                const char *bytes = reinterpret_cast<const char *>(vars);
+                for (size_t at = 8; at + length + 1 < 0x2B90; ++at) {
+                    if (bytes[at] == name[0] && std::memcmp(bytes + at, name, length) == 0 && bytes[at + length] == 0) {
+                        return vars + at - 8 + 0x1C;
+                    }
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+            return 0;
+        }
+
+        // The NPC's aim and look directions (world space) held straight ahead of it: left to its AI they
+        // stayed where the NPC itself would aim, and its upper body turned that way, more the farther our
+        // heading was from that direction (play_as_human.md 11.6).
+        void HoldAimAhead(uintptr_t agent, float heading) {
+            static uintptr_t cachedAgent = 0, aim = 0, look = 0;
+            if (agent != cachedAgent) {
+                cachedAgent = agent;
+                aim         = NpcVariable(agent, "AimVector");
+                look        = NpcVariable(agent, "LookAtVector");
+                Core::Trace("retarget: NPC aim vector at %p, look vector at %p", reinterpret_cast<void *>(aim), reinterpret_cast<void *>(look));
+            }
+            const float ahead[3] = {std::sin(heading), 0.0f, std::cos(heading)};
+            __try {
+                if (aim) {
+                    std::memcpy(reinterpret_cast<void *>(aim), ahead, sizeof(ahead));
+                }
+                if (look) {
+                    std::memcpy(reinterpret_cast<void *>(look), ahead, sizeof(ahead));
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+
         bool ReadPlace(uintptr_t agent, float position[3], float *heading) {
             __try {
                 std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
@@ -1585,6 +1639,7 @@ namespace AvatarMP::Game {
             float at[3] {}, heading = 0.0f;
             if (ReadPlace(gFollowSource.load(), at, &heading)) {
                 PlaceEntity(agent, at, heading + gYawOffset.load());
+                HoldAimAhead(agent, heading + gYawOffset.load());
             }
         }
         std::lock_guard lock(gMutex);
@@ -1655,6 +1710,29 @@ namespace AvatarMP::Game {
                 PlaceEntity(agent, at, heading + gYawOffset.load());
             }
             DisablePhantoms(agent);
+            {
+                // Diagnostic: the pelvis we wrote, the instance's final pelvis now, the drawn pelvis now.
+                std::lock_guard evalLock(gEvalMutex);
+                static uint32_t frames = 0, lastWrote = 0;
+                const float *finalRows = nullptr, *drawn = nullptr;
+                uint32_t fc = 0, dc = 0;
+                if (++frames % 30 == 0 && gEvalTargetPelvis >= 0 && FinalRaw(gTargetInstance, &finalRows, &fc) && DrawnRaw(agent, &drawn, &dc) && gEvalTargetPelvis < static_cast<int>(fc)) {
+                    float fr[16], dr[16], d0[16];
+                    std::memcpy(fr, finalRows + gEvalTargetPelvis * 20, sizeof(fr));
+                    std::memcpy(dr, drawn + gEvalTargetPelvis * 16, sizeof(dr));
+                    std::memcpy(d0, drawn, sizeof(d0));
+                    const Quat wrote = Normalized(FromPose(gWrotePelvis)), fin = Normalized(FromRestRows(fr));
+                    const Quat drw = Normalized(Mul(Conj(Normalized(FromRestRows(d0))), Normalized(FromRestRows(dr))));
+                    const auto angle = [](const Quat &a, const Quat &b) {
+                        return 2.0f * std::acos(std::min(1.0f, std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w))) * 57.2958f;
+                    };
+                    float place[3] {}, heading = 0.0f;
+                    ReadPlace(agent, place, &heading);
+                    Core::Trace("retarget pelvis: heading %.0f, wrote vs final %.1f, final vs drawn %.1f, writes since %u", heading * 57.2958f, angle(wrote, fin), angle(fin, drw),
+                        gWroteCount - lastWrote);
+                    lastWrote = gWroteCount;
+                }
+            }
             if (gRebuildDrawn.load()) {
                 std::lock_guard evalLock(gEvalMutex);
                 RebuildDrawn(agent, gTargetInstance, gEvalTargetParents, gEvalTargetOrder);
