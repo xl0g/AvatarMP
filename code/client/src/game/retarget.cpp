@@ -514,6 +514,11 @@ namespace AvatarMP::Game {
         std::vector<float> gSourceDrawn;     // the snapshot in use, 16 a bone
         std::vector<float> gSourceSnapshot;  // taken on the main thread right after the source's update
         std::vector<Quat> gLastTargetWorld;  // last frame's target world rotations (jump detector)
+        // The Na'vi's weapon bones and the human's namesakes: {source bone, target bone}. After the
+        // Na'vi's update, its drawn matrices for these bones (what its weapon hangs from) are replaced by
+        // the human's, scaled to the human's size, so its weapon is drawn in the human's hands.
+        std::vector<std::pair<int, int>> gEvalWeaponCarriers;
+        float gEvalWeaponCarrierScale = 0.62f;
         float gSourceMarkerLocal[4] = {1, 0, 0, 0}; // its marker's local rotation, as stored, from the graph output // test filter by target bone (empty: all), retarget only <words>
         std::vector<float> gSourcePositions; // the source's model-space bone positions, 3 a bone
         // The root markers. The Na'vi's pelvis is a root beside its marker, the human's hangs from
@@ -1036,6 +1041,61 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The Na'vi's own body hidden, what hangs from it (its weapon) left shown: the game's visibility
+        // switch for a render component (0x142D23870) without its walk over the attached children
+        // (*(rc+0x2D8)), which hid the weapon with the body (play_as_human.md 11.7).
+        void HideBodyOnly(uintptr_t agent) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            __try {
+                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
+                const uintptr_t rc     = holder ? *reinterpret_cast<const uintptr_t *>(holder + 8) : 0;
+                if (!rc) {
+                    return;
+                }
+                uint8_t &flags = *reinterpret_cast<uint8_t *>(rc + 0x84);
+                if ((flags & 0x10) || !(flags & 2)) {
+                    return; // locked, or already hidden
+                }
+                flags &= 0xFD;
+                if (!(*reinterpret_cast<const uint8_t *>(rc + 0x86) & 4)) {
+                    *reinterpret_cast<uint8_t *>(rc + 0x85) |= 1;
+                }
+                *reinterpret_cast<uint8_t *>(rc + 0x10) &= 0x7F;
+                const uintptr_t scene = *reinterpret_cast<const uintptr_t *>(rc + 0x278);
+                if (scene) {
+                    reinterpret_cast<void(__fastcall *)(uintptr_t, uintptr_t, uint8_t)>(base + 0x2C2D460)(scene, rc, 0);
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+
+        void MoveWeaponCarriers(uintptr_t navi, uintptr_t human) {
+            const float *nd = nullptr, *hd = nullptr;
+            uint32_t nc = 0, hc = 0;
+            if (gEvalWeaponCarriers.empty() || !DrawnRaw(navi, &nd, &nc) || !DrawnRaw(human, &hd, &hc)) {
+                return;
+            }
+            __try {
+                float *out = const_cast<float *>(nd);
+                for (const auto &carrier : gEvalWeaponCarriers) {
+                    if (carrier.first < 0 || carrier.first >= static_cast<int>(nc) || carrier.second < 0 || carrier.second >= static_cast<int>(hc)) {
+                        continue;
+                    }
+                    float m[16];
+                    std::memcpy(m, hd + carrier.second * 16, sizeof(m));
+                    for (int k = 0; k < 12; ++k) {
+                        if (k % 4 != 3) {
+                            m[k] *= gEvalWeaponCarrierScale; // the three axis rows: the weapon at human size
+                        }
+                    }
+                    std::memcpy(out + carrier.first * 16, m, sizeof(m));
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+
         bool ReadPlace(uintptr_t agent, float position[3], float *heading) {
             __try {
                 std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
@@ -1290,6 +1350,17 @@ namespace AvatarMP::Game {
                 }
                 Core::Trace("retarget: %zu helper bones left on their parents", dropped);
             }
+            gEvalWeaponCarriers.clear();
+            if (target && source) {
+                for (const char *name : {"L_handWeapon", "R_handWeapon", "L_weaponAttachmentHand", "R_weaponAttachmentHand", "C_weaponAttachmentChest", "C_weaponMain",
+                         "C_weaponAttachmentWorld"}) {
+                    const int sb = BoneIndex(source, name), tb = BoneIndex(target, name);
+                    if (sb >= 0 && tb >= 0) {
+                        gEvalWeaponCarriers.emplace_back(sb, tb);
+                    }
+                }
+                Core::Trace("retarget: %zu weapon carrier bones", gEvalWeaponCarriers.size());
+            }
             gEvalNoTwistRest.assign(gEvalTargetParents.size(), Quat {0, 0, 0, 0});
             {
                 const float *ref = nullptr;
@@ -1441,12 +1512,22 @@ namespace AvatarMP::Game {
             return;
         }
         if (agent == gFollowSource.load()) {
-            HideAgent(agent, !gSideBySide.load());
+            if (gSideBySide.load()) {
+                HideAgent(agent, false);
+            }
+            else {
+                HideAgent(agent, false); // shown (its weapon with it)...
+                HideBodyOnly(agent);     // ...then its body alone hidden
+            }
         }
         {
             std::lock_guard evalLock(gEvalMutex);
             if (agent && agent == gEvalSourceAgent) {
-                CopyDrawn(agent, gSourceSnapshot);
+                CopyDrawn(agent, gSourceSnapshot); // before the weapon bones are moved below
+                const uintptr_t human = gFollowTarget.load();
+                if (human && !gSideBySide.load()) {
+                    MoveWeaponCarriers(agent, human);
+                }
             }
         }
         // The human's replica on the Na'vi's place, every frame (after its own update, before drawing).
