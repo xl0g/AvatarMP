@@ -487,3 +487,32 @@ the pose of the Na'vi bone of the same name (rotations as they are, the human's 
 - **Fix:** the weapon bones (`C_weaponMain`, `C_weaponAttachmentChest`, `L/R_handWeapon`,
   `L/R_weaponAttachmentHand`) take the source's translations too, times the test's scale (0.72).
   The capture afterwards shows clean legs.
+
+### 11.5 World-space retarget, roots, climbing (2026-11-28) [live]
+
+- **World-space retarget (mode 2, the default).**
+  - Each paired human bone takes the Na'vi bone's model-space rotation, times a rest correction.
+    The correction turns the human bone's main child offset onto the Na'vi's: spine over legs, neck
+    over shoulders, middle finger over the hand.
+  - Unpaired human bones keep their own local rotation under the retargeted parent.
+  - The plain local copy (mode 0) left the skeletons' rest differences in: 25 degrees at the lower
+    back, 15 at the shoulders, 100-130 at the thumbs, which hang from an extra base bone in the human.
+- **Roots.**
+  - The Na'vi's `C_pelvis` is a root, beside `Marker`. Na'vi parents: `-1 -1 1 1 1 1 -1 6 …`.
+  - The human's pelvis hangs from `Marker`.
+  - The Na'vi's `Marker` carries a varying yaw (turns, root motion; 15 degrees in one sample).
+    Copied to the human, it turned the whole body and carried the pelvis off. The human's `Marker`
+    is now held at identity with no offset.
+- **Pelvis translation.**
+  - It is placed from the Na'vi's feet: `anchor + (pelvis - anchor) * legRatio`, with
+    `anchor = (mean foot x, lowest foot y, mean foot z)` in the Na'vi's model space.
+  - Scaling from the entity's origin (11.3) lifted the human only 62% as high as a climb lifts the
+    Na'vi, so it sank into the ledge and was teleported up at the end.
+- **Measured.**
+  - Tool: `tools/live/pose_compare.py <human instance> <navi instance>` reads both poses in one console
+    batch. Reads spread over several calls compared different moments while running.
+  - Running: median bone direction difference 2-5 degrees.
+  - Feet at the Na'vi's foot heights (0.18 against 0.19 m).
+- **The skeleton is not what stretches the mesh.**
+  - Follow on and retarget off, the user saw no stretch ("ça bouge bien").
+  - Instance `+0x1470..+0x14A8` hold four more 411-entry arrays: masks, not a previous pose.

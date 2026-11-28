@@ -437,6 +437,19 @@ namespace AvatarMP::Game {
         std::vector<Quat> gEvalCorrections;    // by target bone, worked out on the first frame
         bool gEvalCorrectionsReady = false;
         std::vector<Quat> gSourceWorld, gTargetWorld;
+        std::vector<float> gSourcePositions; // the source's model-space bone positions, 3 a bone
+        // The target's root marker: its rotation and offset held at none. The Na'vi's pelvis is a
+        // root, beside its marker; the human's hangs from it, so the Na'vi's marker yaw (turns, root
+        // motion) turned the whole human and carried its pelvis off (play_as_human.md 11.5).
+        int gEvalTargetMarker = -1;
+        int gEvalSourceFeet[2] = {-1, -1}, gEvalSourcePelvis = -1;
+        Quat Rotate(const Quat &q, const float *v, float *out) {
+            const Quat r = Mul(Mul(q, Quat {v[0], v[1], v[2], 0}), Conj(q));
+            out[0] = r.x;
+            out[1] = r.y;
+            out[2] = r.z;
+            return r;
+        }
 
         bool WorldRetarget(float *rotations, uint32_t count, const float *targetTranslations, uint32_t targetTranslationCount) {
             const size_t sourceCount = gSourceRotations.size() / 4;
@@ -463,12 +476,32 @@ namespace AvatarMP::Game {
                 const int p      = gEvalSourceParents[b];
                 gSourceWorld[b]  = p >= 0 ? Mul(gSourceWorld[p], local) : local;
             }
+            gSourcePositions.assign(sourceCount * 3, 0.0f);
+            for (const int b : gEvalSourceOrder) {
+                const int p    = gEvalSourceParents[b];
+                const float *t = gSourceTranslations.data() + b * 4 + 1;
+                float *out     = gSourcePositions.data() + b * 3;
+                if (p < 0) {
+                    std::memcpy(out, t, sizeof(float) * 3);
+                    continue;
+                }
+                Rotate(gSourceWorld[p], t, out);
+                for (int k = 0; k < 3; ++k) {
+                    out[k] += gSourcePositions[p * 3 + k];
+                }
+            }
             gTargetWorld.assign(count, Quat {0, 0, 0, 1});
             for (const int b : gEvalTargetOrder) {
                 const int p          = gEvalTargetParents[b];
                 const Quat parent    = p >= 0 ? gTargetWorld[p] : Quat {0, 0, 0, 1};
                 const int s          = gEvalTargetToSource[b];
                 float *tq            = rotations + b * 4;
+                if (b == gEvalTargetMarker) {
+                    tq[0] = 1.0f;
+                    tq[1] = tq[2] = tq[3] = 0.0f;
+                    gTargetWorld[b] = Mul(parent, Quat {0, 0, 0, 1});
+                    continue;
+                }
                 if (s < 0) {
                     gTargetWorld[b] = Mul(parent, Normalized(FromPose(tq)));
                     continue;
@@ -622,6 +655,23 @@ namespace AvatarMP::Game {
                             t[1] = st[1] * gEvalWeaponScale;
                             t[2] = st[2] * gEvalWeaponScale;
                             t[3] = st[3] * gEvalWeaponScale;
+                            continue;
+                        }
+                        if (world && pair.target == gEvalTargetMarker) {
+                            t[1] = t[2] = t[3] = 0.0f;
+                            continue;
+                        }
+                        // World mode: the pelvis from the source's feet, its height above them at the
+                        // target's size: the feet stay on the source's (climbing lifts the human with
+                        // them), crouching still scales (play_as_human.md 11.5).
+                        if (world && pair.target == gEvalTargetPelvis && gEvalSourcePelvis >= 0 && gEvalSourceFeet[0] >= 0 && gEvalSourceFeet[1] >= 0
+                            && static_cast<size_t>(std::max({gEvalSourcePelvis, gEvalSourceFeet[0], gEvalSourceFeet[1]}) * 3 + 2) < gSourcePositions.size()) {
+                            const float *pelvis = gSourcePositions.data() + gEvalSourcePelvis * 3;
+                            const float *a = gSourcePositions.data() + gEvalSourceFeet[0] * 3, *b = gSourcePositions.data() + gEvalSourceFeet[1] * 3;
+                            const float anchor[3] = {(a[0] + b[0]) * 0.5f, std::min(a[1], b[1]), (a[2] + b[2]) * 0.5f};
+                            for (int k = 0; k < 3; ++k) {
+                                t[1 + k] = anchor[k] + (pelvis[k] - anchor[k]) * heightRatio;
+                            }
                             continue;
                         }
                         if ((pair.target == gEvalTargetPelvis || pair.source == gEvalSourceRoot) && pair.source * 4 + 3 < static_cast<int>(gSourceTranslations.size())) {
@@ -931,6 +981,13 @@ namespace AvatarMP::Game {
                 }
             }
             gEvalCorrectionsReady = false;
+            gEvalTargetMarker     = target ? BoneIndex(target, "Marker") : -1;
+            gEvalSourcePelvis     = source ? BoneIndex(source, "C_pelvis") : -1;
+            gEvalSourceFeet[0]    = source ? BoneIndex(source, "L_foot") : -1;
+            gEvalSourceFeet[1]    = source ? BoneIndex(source, "R_foot") : -1;
+            if (gEvalTargetMarker >= 0 && gEvalTargetMarker < static_cast<int>(gEvalTargetToSource.size())) {
+                gEvalTargetToSource[gEvalTargetMarker] = -1;
+            }
             Core::Trace("retarget: world mode: %zu source parents, %zu target parents, %zu main children", gEvalSourceParents.size(), gEvalTargetParents.size(), mainChildren.size());
             gEvalExtraParents           = extraParents;
             gEvalSourceLeg[0]           = source ? BoneIndex(source, "L_lowerLeg") : -1;

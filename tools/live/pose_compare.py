@@ -49,10 +49,20 @@ def skeleton(instance):
     parents = list(np.frombuffer(read_bytes('0x%x' % ptr, count * 2), dtype='<i2'))
     return parents, count
 
-def pose(instance, count):
-    q = np.frombuffer(read_bytes('[%s+0x1420]' % instance, count * 16), dtype='<f4').reshape(count, 4).astype(float)
-    t = np.frombuffer(read_bytes('[%s+0x1410]' % instance, count * 16), dtype='<f4').reshape(count, 4).astype(float)
-    return q, t
+def poses(human, hn, navi, nn):
+    """Both local poses in one console batch, so they come from the same moment."""
+    cmds = []
+    for inst, count in ((human, hn), (navi, nn)):
+        for arr in ('0x1420', '0x1410'):
+            cmds.append('echo PART')
+            size = count * 16
+            for off in range(0, size, 0x1000):
+                cmds.append('r [%s+%s]+0x%x 0x%x' % (inst, arr, off, min(0x1000, size - off)))
+    parts = console(*cmds).split('> echo PART')[1:]
+    out = []
+    for part, count in zip(parts, (hn, hn, nn, nn)):
+        out.append(np.frombuffer(blob(part)[:count * 16], dtype='<f4').reshape(count, 4).astype(float))
+    return out
 
 def qmul(a, b):
     w1, x1, y1, z1 = a; w2, x2, y2, z2 = b
@@ -83,7 +93,7 @@ def main():
         p = line.split()
         if len(p) >= 2 and p[0].isdigit(): nnames[int(p[0])] = p[1]
     hidx = {v: k for k, v in hnames.items()}; nidx = {v: k for k, v in nnames.items()}
-    hq, ht = pose(human, hn); nq, nt = pose(navi, nnc)
+    hq, ht, nq, nt = poses(human, hn, navi, nnc)
     HW, HP = world(hq, ht, hpar); NW, NP = world(nq, nt, npar)
     rows = []
     for name, hi in hidx.items():
