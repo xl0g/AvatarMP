@@ -513,6 +513,7 @@ namespace AvatarMP::Game {
         uintptr_t gEvalSourceAgent = 0;
         std::vector<float> gSourceDrawn;     // the snapshot in use, 16 a bone
         std::vector<float> gSourceSnapshot;  // taken on the main thread right after the source's update
+        float gSourceSnapshotHeading = 0.0f; // the source entity's heading at that moment (agent+0xA0)
         std::vector<Quat> gLastTargetWorld;  // last frame's target world rotations (jump detector)
         // The Na'vi's weapon bones and the human's namesakes: {source bone, target bone}. After the
         // Na'vi's update, its drawn matrices for these bones (what its weapon hangs from) are replaced by
@@ -625,14 +626,23 @@ namespace AvatarMP::Game {
                 }
                 return false;
             }
-            const float *pm      = gSourceDrawn.data() + gEvalSourceMarker * 16;
-            const Quat markerRot = Normalized(FromRestRows(pm));
-            const Quat markerLocal = Normalized(FromPose(gSourceMarkerLocal));
+            // Rotations relative to the source entity (its heading), so whatever turns the drawn body
+            // away from the entity (the aim with a weapon out, root motion) is kept; the marker's graph
+            // output missed the aim, and the human faced the entity's way (play_as_human.md 11.6).
+            const float *pm = gSourceDrawn.data() + gEvalSourceMarker * 16;
+            float entityRows[16] {};
+            {
+                const float c = std::cos(gSourceSnapshotHeading), sn = std::sin(gSourceSnapshotHeading);
+                const float rows[16] = {c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, 0, 0, 0, 1};
+                std::memcpy(entityRows, rows, sizeof(rows));
+            }
+            const Quat entityRot = Normalized(FromRestRows(entityRows));
+            const Quat markerRot = Normalized(FromRestRows(pm)); // positions stay in the marker's frame
             gSourceWorld.assign(sourceCount, Quat {0, 0, 0, 1});
             gSourcePositions.assign(sourceCount * 3, 0.0f);
             for (size_t b = 0; b < sourceCount; ++b) {
                 const float *m = gSourceDrawn.data() + b * 16;
-                gSourceWorld[b] = Normalized(Mul(markerLocal, Mul(Conj(markerRot), FromRestRows(m))));
+                gSourceWorld[b] = Normalized(Mul(Conj(entityRot), FromRestRows(m)));
                 const float d[3] = {m[12] - pm[12], m[13] - pm[13], m[14] - pm[14]};
                 Rotate(Conj(markerRot), d, gSourcePositions.data() + b * 3); // in the marker's frame
             }
@@ -1523,7 +1533,9 @@ namespace AvatarMP::Game {
         {
             std::lock_guard evalLock(gEvalMutex);
             if (agent && agent == gEvalSourceAgent) {
-                CopyDrawn(agent, gSourceSnapshot); // before the weapon bones are moved below
+                CopyDrawn(agent, gSourceSnapshot);
+                float place[3] {};
+                ReadPlace(agent, place, &gSourceSnapshotHeading);
                 // Moving its weapon bones' drawn matrices onto the human did not move its weapon (tried
                 // 2026-11-28: the weapon is not drawn from them); MoveWeaponCarriers is kept unused.
             }
