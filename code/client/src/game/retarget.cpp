@@ -1190,6 +1190,15 @@ namespace AvatarMP::Game {
         if (!agent) {
             return;
         }
+        // The human on the Na'vi's place before its update too: the update works out the world-space
+        // matrices its cloth and attachments use from where it stands then; placed only after, they
+        // stayed at its lagging network position while the body was drawn on ours (play_as_human.md 11.7).
+        if (agent == gFollowTarget.load() && !gSideBySide.load()) {
+            float at[3] {}, heading = 0.0f;
+            if (ReadPlace(gFollowSource.load(), at, &heading)) {
+                PlaceEntity(agent, at, heading);
+            }
+        }
         std::lock_guard lock(gMutex);
         if (agent != gTarget || gPairs.size() < 20 || !gHasWritten) {
             return;
@@ -1212,6 +1221,18 @@ namespace AvatarMP::Game {
         if (agent == gFollowTarget.load()) {
             float at[3] {}, heading = 0.0f;
             if (ReadPlace(gFollowSource.load(), at, &heading)) {
+                // How far its own update left it from where we put it (its network position lags).
+                float own[3] {}, ownHeading = 0.0f;
+                if (ReadPlace(agent, own, &ownHeading)) {
+                    static uint32_t frames = 0;
+                    static float worst = 0.0f;
+                    const float dx = own[0] - at[0], dy = own[1] - at[1], dz = own[2] - at[2];
+                    worst = std::max(worst, std::sqrt(dx * dx + dy * dy + dz * dz));
+                    if (++frames % 120 == 0) {
+                        Core::Trace("retarget: the replica's own update left it up to %.2f m from the source (last 120 frames)", worst);
+                        worst = 0.0f;
+                    }
+                }
                 if (gSideBySide.load()) {
                     // 1.5 m to the source's right, to see both poses together.
                     at[0] += 1.5f * std::cos(heading);
