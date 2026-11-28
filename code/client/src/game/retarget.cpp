@@ -684,6 +684,22 @@ namespace AvatarMP::Game {
                         const Quat swing = FromTo(dt, dn);
                         world = Normalized(Mul(swing, world));
                         gTargetSwing[b] = Normalized(Mul(swing, inherited));
+                        {
+                            // Diagnostic: a limb root's re-aiming turn changing by more than 30 degrees.
+                            static std::vector<Quat> lastSwing;
+                            static uint32_t logged = 0;
+                            if (lastSwing.size() != count) {
+                                lastSwing.assign(count, Quat {0, 0, 0, 1});
+                            }
+                            const Quat &l = lastSwing[b];
+                            const float dot = std::fabs(l.x * swing.x + l.y * swing.y + l.z * swing.z + l.w * swing.w);
+                            if (dot < 0.966f && logged++ < 60) {
+                                Core::Trace("retarget: swing jump on bone %d: %.0f deg; dt (%.2f %.2f %.2f) dn (%.2f %.2f %.2f) swing angle %.0f", b,
+                                    2.0f * std::acos(std::min(1.0f, dot)) * 57.2958f, dt[0], dt[1], dt[2], dn[0], dn[1], dn[2],
+                                    2.0f * std::acos(std::min(1.0f, std::fabs(swing.w))) * 57.2958f);
+                            }
+                            lastSwing[b] = swing;
+                        }
                     }
                 }
                 Quat local = Normalized(Mul(Conj(parent), world));
@@ -715,6 +731,21 @@ namespace AvatarMP::Game {
                 }
                 gTargetWorld[b] = world;
             }
+            // Source jumps, for comparison: the same 30 degrees on the Na'vi's own bones.
+            {
+                static std::vector<Quat> lastSource;
+                static uint32_t sourceJumps = 0;
+                if (lastSource.size() == gSourceWorld.size()) {
+                    for (size_t b = 0; b < gSourceWorld.size(); ++b) {
+                        const Quat &a = gSourceWorld[b], &c = lastSource[b];
+                        const float dot = std::fabs(a.x * c.x + a.y * c.y + a.z * c.z + a.w * c.w);
+                        if (dot < 0.966f && sourceJumps++ < 300) {
+                            Core::Trace("retarget: source jump on bone %zu: %.0f degrees", b, 2.0f * std::acos(std::min(1.0f, dot)) * 57.2958f);
+                        }
+                    }
+                }
+                lastSource = gSourceWorld;
+            }
             // Jumps: a retargeted bone turning more than 30 degrees in one evaluation.
             if (gLastTargetWorld.size() == gTargetWorld.size()) {
                 static uint32_t jumps = 0;
@@ -729,7 +760,7 @@ namespace AvatarMP::Game {
                     if (signedDot < 0.0f && flips++ < 50) {
                         Core::Trace("retarget: sign flip on target bone %zu", b);
                     }
-                    if (dot < 0.966f && jumps++ < 200) { // 30 degrees
+                    if (dot < 0.966f && jumps++ < 300) { // 30 degrees
                         Core::Trace("retarget: jump on target bone %zu: %.0f degrees in one evaluation", b, 2.0f * std::acos(std::min(1.0f, dot)) * 57.2958f);
                     }
                 }
@@ -1347,7 +1378,8 @@ namespace AvatarMP::Game {
             // Limbs only: the trunk (pelvis, spine, neck, head) takes the source's motion from its rest as
             // it is, so the human keeps a human posture; the Na'vi's forward neck and long back, copied as
             // directions, raised its shoulders and tipped its head back (play_as_human.md 11.6).
-            static const char *const kMainChildren[][2] = {{"C_neck_01", "C_neck_02"}, {"C_neck_02", "C_head"}, {"L_shoulder", "L_upperArm"}, {"R_shoulder", "R_upperArm"},
+            static const char *const kMainChildren[][2] = {{"C_pelvis", "C_spine_01"}, {"C_spine_01", "C_spine_02"}, {"C_spine_02", "C_spine_03"}, {"C_spine_03", "C_spine_04"},
+                {"C_spine_04", "C_neck_01"}, {"C_neck_01", "C_neck_02"}, {"C_neck_02", "C_head"}, {"L_shoulder", "L_upperArm"}, {"R_shoulder", "R_upperArm"},
                 {"L_upperArm", "L_lowerArm"}, {"R_upperArm", "R_lowerArm"}, {"L_lowerArm", "L_hand"}, {"R_lowerArm", "R_hand"}, {"L_hand", "L_fingerMiddleBase_01"},
                 {"R_hand", "R_fingerMiddleBase_01"}, {"L_upperLeg", "L_lowerLeg"}, {"R_upperLeg", "R_lowerLeg"}, {"L_lowerLeg", "L_foot"}, {"R_lowerLeg", "R_foot"},
                 {"L_foot", "L_toeBase"}, {"R_foot", "R_toeBase"}, {"L_toeBase", "L_toe_End"}, {"R_toeBase", "R_toe_End"}};
@@ -1533,7 +1565,8 @@ namespace AvatarMP::Game {
                 }
             }
             gEvalLimbRoot.assign(gEvalTargetParents.size(), 0);
-            for (const char *name : {"C_neck_01", "C_neck_02", "L_upperArm", "R_upperArm", "L_upperLeg", "R_upperLeg", "L_foot", "R_foot", "L_hand", "R_hand"}) {
+            for (const char *name : {"C_spine_01", "C_spine_02", "C_spine_03", "C_spine_04", "C_neck_01", "C_neck_02", "L_shoulder", "R_shoulder", "L_upperArm", "R_upperArm",
+                     "L_upperLeg", "R_upperLeg", "L_lowerLeg", "R_lowerLeg", "L_lowerArm", "R_lowerArm", "L_foot", "R_foot", "L_toeBase", "R_toeBase", "L_hand", "R_hand"}) {
                 const int bone = target ? BoneIndex(target, name) : -1;
                 if (bone >= 0 && bone < static_cast<int>(gEvalLimbRoot.size())) {
                     gEvalLimbRoot[bone] = 1;
