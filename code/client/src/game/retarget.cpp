@@ -337,7 +337,7 @@ namespace AvatarMP::Game {
         float gEvalWeaponScale = 0.72f;
         // 0: the source's local rotation as it is; 1: its motion from its rest pose onto the target's.
         // Switched live (console: wi <traced address> 0|1).
-        uint32_t gRetargetMode = 2; // 0 local copy, 1 rest-relative, 2 world (WorldRetarget)
+        uint32_t gRetargetMode = 5; // 0 local copy, 1 rest-relative, 2 world (WorldRetarget)
 
         bool TranslationsOf(uintptr_t instance, float **data, uint32_t *count) {
             __try {
@@ -607,6 +607,140 @@ namespace AvatarMP::Game {
             return true;
         }
 
+        // Chain IK retarget (retarget mode 5, play_as_human.md 11.8): each limb {upper, lower, end} in
+        // both skeletons. The human's end goes where the Na'vi's is from its upper joint, scaled to the
+        // limb's length; the middle joint bends in the Na'vi's plane; the end keeps its own orientation.
+        struct Limb {
+            int upper = -1, lower = -1, end = -1;       // target bones
+            int sUpper = -1, sLower = -1, sEnd = -1;    // source bones
+            bool foot = false;
+        };
+        std::vector<Limb> gEvalLimbs;
+        std::vector<char> gEvalIkSkip; // by target bone: an IK-solved upper/lower segment (no re-aiming)
+        std::vector<float> gTargetPositions; // the target's model positions this evaluation, 3 a bone
+
+        float Length(const float *v) {
+            return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        }
+
+        void SolveLimbs(float *rotations, uint32_t count, const float *targetTranslations) {
+            // Target model positions from the world rotations just written (root at its own translation).
+            gTargetPositions.assign(static_cast<size_t>(count) * 3, 0.0f);
+            for (const int b : gEvalTargetOrder) {
+                const int p = gEvalTargetParents[b];
+                float t[3];
+                VecFromPose(targetTranslations + b * 4, t);
+                float *out = gTargetPositions.data() + b * 3;
+                if (p < 0) {
+                    std::memcpy(out, t, sizeof(t));
+                    continue;
+                }
+                Rotate(gTargetWorld[p], t, out);
+                for (int k = 0; k < 3; ++k) {
+                    out[k] += gTargetPositions[p * 3 + k];
+                }
+            }
+            const auto sub = [](const float *a, const float *b, float *o) {
+                o[0] = a[0] - b[0];
+                o[1] = a[1] - b[1];
+                o[2] = a[2] - b[2];
+            };
+            for (const Limb &limb : gEvalLimbs) {
+                if (limb.upper < 0 || limb.lower < 0 || limb.end < 0 || limb.sUpper < 0 || limb.sLower < 0 || limb.sEnd < 0) {
+                    continue;
+                }
+                // Lengths: the target's segment translations, the source's.
+                float tl[3], te[3], sl[3], se[3];
+                VecFromPose(targetTranslations + limb.lower * 4, tl);
+                VecFromPose(targetTranslations + limb.end * 4, te);
+                VecFromPose(gSourceTranslations.data() + limb.sLower * 4, sl);
+                VecFromPose(gSourceTranslations.data() + limb.sEnd * 4, se);
+                const float a = Length(tl), bl = Length(te), sa = Length(sl), sb = Length(se);
+                if (a < 1e-3f || bl < 1e-3f || sa + sb < 1e-3f) {
+                    continue;
+                }
+                const float ratio = (a + bl) / (sa + sb);
+                const float *H  = gTargetPositions.data() + limb.upper * 3;
+                const float *sH = gSourcePositions.data() + limb.sUpper * 3;
+                const float *sK = gSourcePositions.data() + limb.sLower * 3;
+                const float *sE = gSourcePositions.data() + limb.sEnd * 3;
+                float T[3], P[3], d[3];
+                for (int k = 0; k < 3; ++k) {
+                    T[k] = H[k] + (sE[k] - sH[k]) * ratio;
+                    P[k] = H[k] + (sK[k] - sH[k]) * ratio;
+                }
+                sub(T, H, d);
+                float dist = Length(d);
+                if (dist < 1e-4f) {
+                    continue;
+                }
+                const float dir[3] = {d[0] / dist, d[1] / dist, d[2] / dist};
+                dist = std::max(std::fabs(a - bl) + 1e-3f, std::min(dist, a + bl - 1e-3f));
+                float pv[3];
+                sub(P, H, pv);
+                const float along = pv[0] * dir[0] + pv[1] * dir[1] + pv[2] * dir[2];
+                for (int k = 0; k < 3; ++k) {
+                    pv[k] -= dir[k] * along;
+                }
+                float pl = Length(pv);
+                if (pl < 1e-4f) {
+                    // No bend in the source: the current middle joint's side.
+                    sub(gTargetPositions.data() + limb.lower * 3, H, pv);
+                    const float al = pv[0] * dir[0] + pv[1] * dir[1] + pv[2] * dir[2];
+                    for (int k = 0; k < 3; ++k) {
+                        pv[k] -= dir[k] * al;
+                    }
+                    pl = Length(pv);
+                    if (pl < 1e-4f) {
+                        continue;
+                    }
+                }
+                const float cosA = std::max(-1.0f, std::min(1.0f, (a * a + dist * dist - bl * bl) / (2.0f * a * dist)));
+                const float sinA = std::sqrt(std::max(0.0f, 1.0f - cosA * cosA));
+                float K[3], Tc[3];
+                for (int k = 0; k < 3; ++k) {
+                    K[k]  = H[k] + dir[k] * a * cosA + pv[k] / pl * a * sinA;
+                    Tc[k] = H[k] + dir[k] * dist;
+                }
+                // Upper: its child offset turned onto H->K.
+                const int parent  = gEvalTargetParents[limb.upper];
+                const Quat parentWorld = parent >= 0 ? gTargetWorld[parent] : Quat {0, 0, 0, 1};
+                const Quat oldUpper = gTargetWorld[limb.upper], oldLower = gTargetWorld[limb.lower], endWorld = gTargetWorld[limb.end];
+                float cur[3], want[3];
+                Rotate(oldUpper, tl, cur);
+                sub(K, H, want);
+                const Quat upper = Normalized(Mul(FromTo(cur, want), oldUpper));
+                // Lower: its old local under the new upper, then its child offset turned onto K->T.
+                Quat lower = Normalized(Mul(upper, Mul(Conj(oldUpper), oldLower)));
+                Rotate(lower, te, cur);
+                sub(Tc, K, want);
+                lower = Normalized(Mul(FromTo(cur, want), lower));
+                gTargetWorld[limb.upper] = upper;
+                gTargetWorld[limb.lower] = lower;
+                // Locals, each in the hemisphere of the value written before.
+                const auto write = [&](int bone, const Quat &local) {
+                    float *tq = rotations + bone * 4;
+                    Quat q = Normalized(local);
+                    const Quat before = FromPose(tq);
+                    if (before.x * q.x + before.y * q.y + before.z * q.z + before.w * q.w < 0.0f) {
+                        q = {-q.x, -q.y, -q.z, -q.w};
+                    }
+                    ToPose(q, tq);
+                };
+                write(limb.upper, Mul(Conj(parentWorld), upper));
+                write(limb.lower, Mul(Conj(upper), lower));
+                Quat endLocal = Normalized(Mul(Conj(lower), endWorld));
+                if (limb.foot && static_cast<size_t>(limb.end) < gEvalNoTwistRest.size() && gEvalNoTwistRest[limb.end].w != 0.0f) {
+                    const Quat rest  = gEvalNoTwistRest[limb.end];
+                    const Quat dd    = Mul(endLocal, Conj(rest));
+                    const Quat twist = Normalized(Quat {0.0f, dd.y, 0.0f, dd.w});
+                    endLocal         = Normalized(Mul(Mul(dd, Conj(twist)), rest));
+                    gTargetWorld[limb.end] = Normalized(Mul(lower, endLocal));
+                }
+                write(limb.end, endLocal);
+            }
+        }
+
         bool WorldRetarget(float *rotations, uint32_t count, const float *targetTranslations, uint32_t targetTranslationCount) {
             const size_t sourceCount = gSourceRotations.size() / 4;
             if (gEvalSourceParents.size() != sourceCount || gEvalTargetParents.size() != count || gEvalTargetToSource.size() != count
@@ -675,9 +809,15 @@ namespace AvatarMP::Game {
                 Quat world = gRetargetMode == 4 ? sourceWorld : Normalized(Mul(sourceWorld, gEvalCorrections[b]));
                 // The limb's turn from its root, inherited down the limb.
                 const Quat inherited = (p >= 0 && static_cast<size_t>(p) < gTargetSwing.size()) ? gTargetSwing[p] : Quat {0, 0, 0, 1};
-                gTargetSwing[b] = inherited;
-                world = Normalized(Mul(inherited, world));
-                const bool limbRoot = gRetargetMode == 2 && static_cast<size_t>(b) < gEvalLimbRoot.size() && gEvalLimbRoot[b];
+                const bool ikLimb   = gRetargetMode == 5 && static_cast<size_t>(b) < gEvalIkSkip.size() && gEvalIkSkip[b];
+                const bool limbRoot = (gRetargetMode == 2 || gRetargetMode == 5) && !ikLimb && static_cast<size_t>(b) < gEvalLimbRoot.size() && gEvalLimbRoot[b];
+                // A re-aimed bone starts again from the source's pose and takes its own turn only: stacking
+                // its parents' turns on top made the bone's roll grow down the limb, and the human's
+                // bones turned up to 30 degrees more than the Na'vi's as soon as the pose moved.
+                gTargetSwing[b] = limbRoot ? Quat {0, 0, 0, 1} : inherited;
+                if (!limbRoot) {
+                    world = Normalized(Mul(inherited, world));
+                }
                 if (limbRoot && static_cast<size_t>(b * 3 + 2) < gEvalChildTarget.size()) {
                     const float *ct = gEvalChildTarget.data() + b * 3, *cs = gEvalChildSource.data() + b * 3;
                     if (ct[0] * ct[0] + ct[1] * ct[1] + ct[2] * ct[2] > 1e-6f && cs[0] * cs[0] + cs[1] * cs[1] + cs[2] * cs[2] > 1e-6f) {
@@ -686,7 +826,7 @@ namespace AvatarMP::Game {
                         Rotate(sourceWorld, cs, dn);
                         const Quat swing = FromTo(dt, dn);
                         world = Normalized(Mul(swing, world));
-                        gTargetSwing[b] = Normalized(Mul(swing, inherited));
+                        gTargetSwing[b] = swing;
                         {
                             // Diagnostic: a limb root's re-aiming turn changing by more than 30 degrees.
                             static std::vector<Quat> lastSwing;
@@ -733,6 +873,9 @@ namespace AvatarMP::Game {
                     std::memcpy(gDebugWritten, tq, sizeof(gDebugWritten));
                 }
                 gTargetWorld[b] = world;
+            }
+            if (gRetargetMode == 5) {
+                SolveLimbs(rotations, count, targetTranslations);
             }
             // Source jumps, for comparison: the same 30 degrees on the Na'vi's own bones.
             {
@@ -894,9 +1037,9 @@ namespace AvatarMP::Game {
                 float *ownTranslations = nullptr;
                 uint32_t ownTranslationCount = 0;
                 TranslationsOf(instance, &ownTranslations, &ownTranslationCount);
-                const bool world = gRetargetMode >= 2 && gRetargetMode <= 4 && WorldRetarget(rotations, count, ownTranslations, ownTranslationCount);
+                const bool world = gRetargetMode >= 2 && gRetargetMode <= 5 && WorldRetarget(rotations, count, ownTranslations, ownTranslationCount);
                 for (const Pair &pair : gEvalPairs) {
-                    if (world || (gRetargetMode >= 2 && gRetargetMode <= 4)) {
+                    if (world || (gRetargetMode >= 2 && gRetargetMode <= 5)) {
                         break; // world modes refused this frame: the target keeps its own pose
                     }
                     if (pair.target >= static_cast<int>(count) || pair.source * 4 + 3 >= static_cast<int>(gSourceRotations.size()) || pair.source >= static_cast<int>(gEvalSourceRest.size())
@@ -1592,6 +1735,27 @@ namespace AvatarMP::Game {
                         }
                     }
                 }
+            }
+            gEvalLimbs.clear();
+            gEvalIkSkip.assign(gEvalTargetParents.size(), 0);
+            if (target && source) {
+                static const char *const kLimbs[][3] = {{"L_upperLeg", "L_lowerLeg", "L_foot"}, {"R_upperLeg", "R_lowerLeg", "R_foot"},
+                    {"L_upperArm", "L_lowerArm", "L_hand"}, {"R_upperArm", "R_lowerArm", "R_hand"}};
+                for (const auto &names : kLimbs) {
+                    Limb limb;
+                    limb.upper  = BoneIndex(target, names[0]);
+                    limb.lower  = BoneIndex(target, names[1]);
+                    limb.end    = BoneIndex(target, names[2]);
+                    limb.sUpper = BoneIndex(source, names[0]);
+                    limb.sLower = BoneIndex(source, names[1]);
+                    limb.sEnd   = BoneIndex(source, names[2]);
+                    limb.foot   = std::strstr(names[2], "foot") != nullptr;
+                    if (limb.upper >= 0 && limb.lower >= 0 && limb.end >= 0 && limb.sUpper >= 0 && limb.sLower >= 0 && limb.sEnd >= 0) {
+                        gEvalLimbs.push_back(limb);
+                        gEvalIkSkip[limb.upper] = gEvalIkSkip[limb.lower] = 1;
+                    }
+                }
+                Core::Trace("retarget: %zu limbs for the chain IK", gEvalLimbs.size());
             }
             gEvalLimbRoot.assign(gEvalTargetParents.size(), 0);
             for (const char *name : {"C_spine_01", "C_spine_02", "C_spine_03", "C_spine_04", "C_neck_01", "C_neck_02", "L_shoulder", "R_shoulder", "L_upperArm", "R_upperArm",
