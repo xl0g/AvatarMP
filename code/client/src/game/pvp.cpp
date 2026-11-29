@@ -419,6 +419,89 @@ namespace AvatarMP::Game {
                 return false;
             }
         }
+
+        // --- Down instead of dead (docs/re/respawn.md 3) ---
+        // A character of ours never dies: a dead character's body does not come back on the client, and
+        // bringing it back crashed the game. It goes down (the game's "second wind" state, no component
+        // shut down) while its player is dead, and is revived when they live again.
+        constexpr uintptr_t kReviveVf = 0x238; // PlayerAgent::Revive(agent, const ReviveInfo*)
+
+        bool IsOurCharacter(uintptr_t agent) {
+            std::lock_guard lock(gAgentsMutex);
+            return std::find(gCharacterAgents.begin(), gCharacterAgents.end(), agent) != gCharacterAgents.end();
+        }
+
+        // SkipDowned(agent) 0x141F6E410: false lets an agent at zero health go down instead of dying.
+        using SkipDowned_t                = bool(__fastcall *)(uintptr_t);
+        SkipDowned_t SkipDowned_original  = nullptr;
+        bool __fastcall SkipDowned(uintptr_t agent) {
+            if (agent && IsOurCharacter(agent)) {
+                return false;
+            }
+            return SkipDowned_original(agent);
+        }
+
+        // 0 alive, 1 down, 2 dead, -1 unreadable.
+        int HealthStateOf(uintptr_t agent) {
+            __try {
+                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                if (!hc) {
+                    return -1;
+                }
+                const float health = static_cast<float>(*reinterpret_cast<const int *>(hc + 0x78)) + *reinterpret_cast<const float *>(hc + 0x130);
+                const float downed = static_cast<float>(*reinterpret_cast<const int *>(hc + 0x118)) + *reinterpret_cast<const float *>(hc + 0x13C);
+                return health > 0.0f ? 0 : downed > 0.0f ? 1 : 2;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
+            }
+        }
+
+        // Down: downed health armed, health to zero (SkipDowned answers false for ours). Also used every
+        // tick while down: the downed health bleeds out, and at zero the character would die.
+        bool KeepDown(uintptr_t agent, bool knockDown) {
+            if (!gSetDowned) {
+                return false;
+            }
+            __try {
+                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                if (!hc) {
+                    return false;
+                }
+                if (knockDown) {
+                    gSetDowned(hc, 1.0f);
+                    gSetHealth(hc, 0.0f, 1);
+                    return true;
+                }
+                // Held down: its bleed-out timer (hc+0x1D8, the server timer when it went down,
+                // HealthStateChanged 0x14090AA90) restarted. Calling SetDownedHealth instead replicates,
+                // and the replica replayed its fall every tick (it flickered between standing and lying).
+                const uint64_t now = **reinterpret_cast<const uint64_t *const *>(gBase + 0x99A1590);
+                *reinterpret_cast<uint64_t *>(hc + 0x1D8) = now;
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        bool ReviveFromDown(uintptr_t agent) {
+            __try {
+                alignas(16) uint8_t info[0x20] {};
+                const auto revive = reinterpret_cast<void(__fastcall *)(uintptr_t, void *)>((*reinterpret_cast<const uintptr_t *const *>(agent))[kReviveVf / 8]);
+                revive(agent, info);
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        // Per character: when it went down while its player was still alive for us (our own hit): revived
+        // if no death comes from its player within that time.
+        std::unordered_map<uintptr_t, ULONGLONG> gDownAt;
+        // Per character: the health of its player we last applied (SetHealth once per change).
+        std::unordered_map<uintptr_t, float> gAsked;
+        constexpr ULONGLONG kDownWaitMs = 2000;
     } // namespace
 
     bool InitPvp() {
@@ -430,6 +513,12 @@ namespace AvatarMP::Game {
         gSetHealth        = health == gBase + 0x9D7A80 ? reinterpret_cast<SetHealth_t>(health) : nullptr;
         gKill             = kill == gBase + 0xD13CB0 ? reinterpret_cast<Kill_t>(kill) : nullptr;
         Core::Trace("pvp: SetHealth %p, Kill %p", reinterpret_cast<void *>(gSetHealth), reinterpret_cast<void *>(gKill));
+        // Our characters go down instead of dying (docs/re/respawn.md 3.1).
+        const auto skipDowned = FindPattern("48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 48 8B EC 48 83 EC 60 83");
+        const bool downOk     = skipDowned == gBase + 0x1F6E410 && gSetDowned
+                            && MH_CreateHook(reinterpret_cast<void *>(skipDowned), reinterpret_cast<LPVOID>(&SkipDowned), reinterpret_cast<void **>(&SkipDowned_original)) == MH_OK
+                            && MH_EnableHook(reinterpret_cast<void *>(skipDowned)) == MH_OK;
+        Core::Trace("pvp: characters go down instead of dying: %s", downOk ? "hooked" : "NOT hooked");
         // Server relations: our character and another player's are not friends (damage allowed).
         const auto friendly   = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 84 C0 75 35 48 8B 8B 90 06 00 00");
         const bool friendlyOk = friendly == gBase + 0xD130A0
@@ -545,35 +634,65 @@ namespace AvatarMP::Game {
                 gMirrored[character.agent] = now;
                 continue;
             }
+            const int state = HealthStateOf(character.agent);
             {
                 std::lock_guard lock(gMutex);
-                // Dead for its player, or still dead here (not brought back yet): left where it fell.
-                gDead[character.playerId] = now <= 0.0f;
-                if (now <= 0.0f && std::find(gDiedAgents.begin(), gDiedAgents.end(), character.agent) == gDiedAgents.end()) {
+                // Down or dead here: left where it fell (no pose placement). Only a real death (the
+                // down state failed) has the character replaced (HasDied).
+                gDead[character.playerId] = state == 1 || state == 2;
+                if (state == 2 && std::find(gDiedAgents.begin(), gDiedAgents.end(), character.agent) == gDiedAgents.end()) {
                     gDiedAgents.push_back(character.agent);
+                    Core::Trace("pvp: player %llu's character died here (the down state did not hold): replaced", static_cast<unsigned long long>(character.playerId));
                 }
             }
+            const ULONGLONG tick = GetTickCount64();
             if (character.health <= 0.0f) {
-                // (Not killed here: bringing a dead character back crashed the game, by a new character
-                // at the second respawn and by the game's respawn at once, 2026-11-19. Its player dies
-                // and respawns in their own game; here it stays up until they come back.)
-                static uint64_t traced = 0;
-                if (traced != character.playerId) {
-                    traced = character.playerId;
-                    Core::Trace("pvp: player %llu died (their character is left standing here)", static_cast<unsigned long long>(character.playerId));
+                // Its player is dead: down here until they live again.
+                if (state == 0) {
+                    const bool ok = KeepDown(character.agent, true);
+                    Core::Trace("pvp: player %llu died: their character goes down (%s, now %d)", static_cast<unsigned long long>(character.playerId), ok ? "ok" : "FAILED", HealthStateOf(character.agent));
                 }
+                else if (state == 1) {
+                    KeepDown(character.agent, false);
+                }
+                gDownAt.erase(character.agent);
+                gAsked.erase(character.agent);
+                gMirrored[character.agent] = 0.0f;
+                continue;
             }
-            else if (now <= 0.0f) {
-                // Dead here, alive for its player: brought back, at most every 2 s.
-                // (Not brought back to life: its body stays gone on the client. It is replaced by a
-                // new character instead, see HasDied.)
-                // What it has now (the game may give it less than asked): not a loss to report.
+            if (state == 1) {
+                // Down, its player alive: our hit took it down (their death is on its way), or they live
+                // again. Revived once no death came for a while.
+                auto [it, fresh] = gDownAt.try_emplace(character.agent, tick);
+                if (!fresh && tick - it->second >= kDownWaitMs) {
+                    const bool ok = ReviveFromDown(character.agent);
+                    SetHealth(character.agent, target, true);
+                    gAsked[character.agent] = target;
+                    Core::Trace("pvp: player %llu lives: their character revived (%s, now %d)", static_cast<unsigned long long>(character.playerId), ok ? "ok" : "FAILED", HealthStateOf(character.agent));
+                    gDownAt.erase(it);
+                    float after = 0.0f;
+                    ReadHealth(character.agent, &after);
+                    gMirrored[character.agent] = after;
+                    continue;
+                }
+                KeepDown(character.agent, false);
+                gMirrored[character.agent] = 0.0f;
+                continue;
+            }
+            gDownAt.erase(character.agent);
+            if (state == 2) {
+                // Dead here (fallback): replaced by a new character, see HasDied.
                 float current = 0.0f;
                 ReadHealth(character.agent, &current);
                 gMirrored[character.agent] = current;
                 continue;
             }
-            else if (std::abs(now - target) > 0.5f) {
+            // Its player's health set once per change: the game regenerates the character between two
+            // updates, and setting it back every tick played a hit reaction each time (it was knocked
+            // down and up in a loop below half health).
+            auto asked = gAsked.try_emplace(character.agent, -1.0f).first;
+            if (std::abs(target - asked->second) > 0.5f && std::abs(now - target) > 0.5f) {
+                asked->second = target;
                 SetHealth(character.agent, target, true);
                 float after = 0.0f;
                 ReadHealth(character.agent, &after);
@@ -650,6 +769,8 @@ namespace AvatarMP::Game {
             gDiedAgents.erase(std::remove(gDiedAgents.begin(), gDiedAgents.end(), agent), gDiedAgents.end());
             gMirrored.erase(agent);
             gRevivedAt.erase(agent);
+            gAsked.erase(agent);
+            gDownAt.erase(agent);
             gDead.erase(playerId);
             gHitAt.erase(playerId);
         }
