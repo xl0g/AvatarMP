@@ -35,6 +35,7 @@ int main(int argc, char **argv) {
         ConfigField {"time_hour", ConfigFieldType::Number, -1.0, false, false, {}, "World time of day for everyone (0-24); negative leaves each game its own"},
         ConfigField {"time_frozen", ConfigFieldType::Bool, false, false, false, {}, "Time stopped at time_hour"},
         ConfigField {"ambient_npcs", ConfigFieldType::Bool, true, false, false, {}, "The game's ambient NPCs"},
+        ConfigField {"weather", ConfigFieldType::String, std::string("free"), false, false, {}, "The world's weather for everyone: good, overcast, clearing, rain, storm, or free (each game's own); /weather changes it"},
         ConfigField {"world_population", ConfigFieldType::String, std::string("native"), false, false, {}, "Who peoples the world: native (each player's game: wildlife, villagers, enemies, base staff, not shared) or server (only world_npcs)"},
         ConfigField {"editors", ConfigFieldType::Json, nlohmann::json::array(), false, false, {},
             "Nicknames allowed to edit the world in game (NPCs put, moved, removed; kept in world.json); empty: everyone"},

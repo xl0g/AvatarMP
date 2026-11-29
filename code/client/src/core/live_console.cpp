@@ -836,6 +836,12 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     }
                 }
             }
+            else if (cmd == "weather") {
+                // weather <0..5> [blend]: as the server's WorldWeather (tests without the server).
+                const int state = words.size() > 1 ? std::atoi(words[1].c_str()) : 0;
+                Game::FollowSharedWeather(state, !(words.size() > 2 && words[2] == "blend"));
+                Out("  weather %d requested", state);
+            }
             else if (cmd == "webui") {
                 // webui on|off|toggle: the F6 web panel (core/application.h SetWebUi).
                 const std::string mode = words.size() > 1 ? words[1] : "toggle";

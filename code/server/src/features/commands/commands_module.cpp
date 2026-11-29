@@ -205,6 +205,10 @@ namespace AvatarMP::Features::Commands {
             _rules.HandleTime(args);
             return;
         }
+        if (command == "weather") {
+            _rules.HandleWeather(args);
+            return;
+        }
         // /rec list | play <file|latest> [nickname] [loop] [here] | stop | split (features/recording).
         if (command == "rec") {
             _recording.HandleCommand(senderNetworkId, args);

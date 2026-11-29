@@ -22,6 +22,7 @@
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/world_edit.h"
 #include "shared/rpc/world_time.h"
+#include "shared/rpc/world_weather.h"
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
@@ -195,6 +196,10 @@ namespace AvatarMP::Core {
                 else if (time.hour >= 0.0f && time.frozen) {
                     Game::FollowSharedTime(time.hour, true);
                 }
+            });
+            // The world's weather, decided by the server.
+            net->RegisterRPC<Shared::RPC::WorldWeather>([](const Shared::RPC::WorldWeather &weather, MafiaNet::Packet *) {
+                Game::FollowSharedWeather(weather.state, weather.immediate != 0);
             });
             // The server's rules for the session.
             net->RegisterRPC<Shared::RPC::GameRules>([this](const Shared::RPC::GameRules &rules, MafiaNet::Packet *) {

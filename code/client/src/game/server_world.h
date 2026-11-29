@@ -88,6 +88,9 @@ namespace AvatarMP::Game {
     // (applied on the game's server thread when ours is more than 3 game minutes off); and our own
     // time of day as last read (negative: not yet), which the keeper reports.
     void FollowSharedTime(float hour, bool frozen);
+    // The world's weather from the server (Shared::RPC::WorldWeather): state 1..5 put in every weather
+    // area and locked, 0 left to the game (areas unlocked). Applied on the server thread.
+    void FollowSharedWeather(int state, bool immediate);
     float LastWorldHour();
     void SetWorldPopulation(bool serverOnly);
     // The game's HUD hidden (client).

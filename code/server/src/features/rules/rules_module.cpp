@@ -8,6 +8,7 @@
 #include "shared/features/player/player_entity.h"
 #include "shared/rpc/game_rules.h"
 #include "shared/rpc/world_time.h"
+#include "shared/rpc/world_weather.h"
 
 #include <logging/logger.h>
 #include <networking/network_server.h>
@@ -149,6 +150,31 @@ namespace AvatarMP::Features::Rules {
         _timeSent.erase(std::remove_if(_timeSent.begin(), _timeSent.end(), [&](uint64_t id) {
             return std::none_of(inWorld.begin(), inWorld.end(), [&](const auto &p) { return p.first == id; });
         }), _timeSent.end());
+        // The weather: at once to a player entering the world, to everyone every 5 s (it is only
+        // applied where it differs, docs/re/world.md 1c).
+        {
+            const int state      = WeatherState();
+            const bool everyone  = now - _weatherSentAt >= 5.0;
+            if (everyone) {
+                _weatherSentAt = now;
+            }
+            for (const auto &[id, owner] : inWorld) {
+                const bool fresh = std::find(_weatherSent.begin(), _weatherSent.end(), id) == _weatherSent.end();
+                if (!fresh && !everyone) {
+                    continue;
+                }
+                Shared::RPC::WorldWeather weather;
+                weather.state     = static_cast<uint8_t>(state);
+                weather.immediate = fresh || !_weatherSmooth ? 1 : 0;
+                net->SendRPC(weather, MafiaNet::ToGuid(owner));
+                if (fresh) {
+                    _weatherSent.push_back(id);
+                }
+            }
+            _weatherSent.erase(std::remove_if(_weatherSent.begin(), _weatherSent.end(), [&](uint64_t id) {
+                return std::none_of(inWorld.begin(), inWorld.end(), [&](const auto &p) { return p.first == id; });
+            }), _weatherSent.end());
+        }
         // Players gone: forgotten.
         _rulesSent.erase(std::remove_if(_rulesSent.begin(), _rulesSent.end(), [&](uint64_t id) {
             return std::find(present.begin(), present.end(), id) == present.end();
@@ -193,5 +219,38 @@ namespace AvatarMP::Features::Rules {
         }
         _rulesSent.clear(); // sent again to everyone
         _timeSent.clear();
+    }
+    namespace {
+        // The game's weather states by name (docs/re/world.md 1c), 0: free.
+        int WeatherByName(const std::string &name) {
+            static const char *const kNames[] = {"free", "good", "overcast", "clearing", "rain", "storm"};
+            for (int i = 0; i < 6; ++i) {
+                if (name == kNames[i]) {
+                    return i;
+                }
+            }
+            const int n = std::atoi(name.c_str());
+            return n >= 1 && n <= 5 ? n : -1;
+        }
+    } // namespace
+
+    int RulesModule::WeatherState() {
+        if (_weather >= 0) {
+            return _weather;
+        }
+        const int configured = WeatherByName(_server.GetModConfig().Get<std::string>("weather"));
+        return configured >= 0 ? configured : 0;
+    }
+
+    void RulesModule::HandleWeather(const std::vector<std::string> &args) {
+        const int state = args.empty() ? -1 : WeatherByName(args[0]);
+        if (state < 0) {
+            _say("Usage: /weather good|overcast|clearing|rain|storm|free");
+            return;
+        }
+        _weather       = state;
+        _weatherSmooth = true;
+        _weatherSentAt = 0.0; // sent to everyone on the next update
+        _say(state ? fmt::format("Weather set to {} for everyone.", args[0]) : std::string("Weather left to each game."));
     }
 } // namespace AvatarMP::Features::Rules

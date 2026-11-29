@@ -35,6 +35,8 @@ namespace AvatarMP::Features::Rules {
         void HandleSetSpawn(uint64_t senderId, const std::vector<std::string> &args);
         // /time <hour>|off.
         void HandleTime(const std::vector<std::string> &args);
+        // /weather good|overcast|clearing|rain|storm|free.
+        void HandleWeather(const std::vector<std::string> &args);
 
       private:
         Server &_server;
@@ -50,6 +52,12 @@ namespace AvatarMP::Features::Rules {
         float _clockHour   = -1.0f; // its last report; negative: none yet
         double _timeSentAt = 0.0;
         std::vector<uint64_t> _timeSent; // players sent the time since they entered the world
+        // The world's weather (Shared::RPC::WorldWeather): /weather, else server.json "weather".
+        int _weather = -1; // -1: server.json's; 0: free; 1..5 a state
+        int WeatherState();
+        std::vector<uint64_t> _weatherSent;
+        double _weatherSentAt = 0.0;
+        bool _weatherSmooth   = false; // a /weather change blends, a newcomer's is immediate
         bool _spawnSet  = false; // /setspawn: overrides server.json's spawn
         float _spawn[4] {};
     };

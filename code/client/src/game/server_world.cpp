@@ -1266,6 +1266,108 @@ namespace AvatarMP::Game {
             }
         }
 
+        // --- Weather (docs/re/world.md 1c): wm = *(world+0x370), per area a state machine at +0x100,
+        // its states at *(area+0x140) ({0x50-byte entries, int id at +0}, count), the current one
+        // **(area+0x148), the lock mode at +0x154 (2 locked). ---
+        constexpr uintptr_t kWorldWeather   = 0x370;
+        constexpr uintptr_t kSetWeatherRva  = 0xD737D0; // WeatherState::SetTarget(sm, &id, ms, &changeType, bool, bool)
+        std::atomic<int> gWeatherState {-1}; // -1: none said yet; 0: free
+        std::atomic_bool gWeatherImmediate {true};
+        std::atomic<int> gWeatherVersion {0};
+        int gWeatherApplied      = 0;
+        bool gWeatherLocked      = false;
+        ULONGLONG gWeatherCheckAt = 0;
+
+        // One area: 1 set (or already in it), 0 the state is not one of its own, -1 unreadable.
+        int ApplyAreaWeather(uintptr_t area, int state, bool immediate) {
+            __try {
+                const uintptr_t data = *reinterpret_cast<const uintptr_t *>(area + 0x140);
+                if (!data) {
+                    return -1;
+                }
+                const uintptr_t entries = *reinterpret_cast<const uintptr_t *>(data);
+                const uint32_t count    = *reinterpret_cast<const uint32_t *>(data + 8);
+                bool has                = false;
+                for (uint32_t i = 0; entries && i < count && i < 32; ++i) {
+                    has = has || *reinterpret_cast<const int *>(entries + i * 0x50) == state;
+                }
+                auto *lock = reinterpret_cast<int *>(area + 0x154);
+                if (state == 0) {
+                    *lock = 0;
+                    return 1;
+                }
+                if (!has) {
+                    return 0;
+                }
+                const auto *current = *reinterpret_cast<const int *const *>(area + 0x148);
+                if (!current || *current != state) {
+                    int id = state, type = immediate ? 3 : 2; // 3 immediate, 2 blended over the duration
+                    using SetTarget_t = void(__fastcall *)(uintptr_t, const int *, int, const int *, bool, bool);
+                    reinterpret_cast<SetTarget_t>(gBase + kSetWeatherRva)(area + 0x100, &id, immediate ? 0 : 20000, &type, false, false);
+                }
+                *lock = 2;
+                return 1;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return -1;
+            }
+        }
+
+        // Every weather area of the world (the default one, the regions, the override volumes).
+        void FollowWorldWeather(uintptr_t world) {
+            const int state = gWeatherState.load();
+            if (state < 0) {
+                return;
+            }
+            const int version = gWeatherVersion.load();
+            const ULONGLONG now = GetTickCount64();
+            // Once per change, and every 3 s (areas streamed in later, the game's own scripts).
+            if (version == gWeatherApplied && now - gWeatherCheckAt < 3000) {
+                return;
+            }
+            if (state == 0 && !gWeatherLocked && version == gWeatherApplied) {
+                return;
+            }
+            gWeatherCheckAt         = now;
+            const bool fresh        = version != gWeatherApplied;
+            gWeatherApplied         = version;
+            const bool immediate    = gWeatherImmediate.load();
+            uintptr_t wm = 0;
+            if (!ReadPointer(world + kWorldWeather, &wm) || !wm) {
+                return;
+            }
+            std::vector<uintptr_t> areas {wm + 0x10};
+            uintptr_t list = 0, volumes = 0;
+            uint32_t count = 0, volumeCount = 0;
+            if (ReadPointer(wm, &list) && ReadU32(wm + 8, &count)) {
+                for (uint32_t i = 0; list && i < count && i < 256; ++i) {
+                    uintptr_t area = 0;
+                    if (ReadPointer(list + i * 0x18 + 0x10, &area) && area) {
+                        areas.push_back(area);
+                    }
+                }
+            }
+            if (ReadPointer(wm + 0x1C8, &volumes) && ReadU32(wm + 0x1D0, &volumeCount)) {
+                for (uint32_t i = 0; volumes && i < volumeCount && i < 256; ++i) {
+                    uintptr_t area = 0;
+                    if (ReadPointer(volumes + i * 8, &area) && area) {
+                        areas.push_back(area);
+                    }
+                }
+            }
+            int set = 0, foreign = 0, failed = 0;
+            for (const uintptr_t area : areas) {
+                const int r = ApplyAreaWeather(area, state, immediate || !fresh);
+                set += r == 1;
+                foreign += r == 0;
+                failed += r < 0;
+            }
+            gWeatherLocked = state != 0;
+            if (fresh) {
+                Core::Trace("world: weather %d (%s) on %d areas, %d without that state, %d unreadable", state, immediate ? "immediate" : "blended", set, foreign, failed);
+            }
+        }
+
         // Ambient NPCs: *(*(world+0x178)+0xA0); Disable(amb, 0, 0) also removes those out (0x140AD4660),
         // Enable(amb) 0x140AD67C0; quests switch them back on (+0x1D6), so it is checked again.
         // The game's own AI spawning (-noaispawning, docs/re/world.md 5): a byte the server world
@@ -1393,6 +1495,7 @@ namespace AvatarMP::Game {
             }
             ProcessQuestRequests(world);
             FollowWorldTime(world);
+            FollowWorldWeather(world);
             const int version = gRuleVersion.load();
             if (version != gAppliedVersion) {
                 gAppliedVersion = version;
@@ -2594,6 +2697,16 @@ namespace AvatarMP::Game {
         gRuleFrozen  = frozen;
         gRuleAmbient = ambient;
         ++gRuleVersion;
+    }
+
+    void FollowSharedWeather(int state, bool immediate) {
+        if (state < 0 || state > 5) {
+            return;
+        }
+        if (gWeatherState.exchange(state) != state) {
+            gWeatherImmediate = immediate;
+            ++gWeatherVersion;
+        }
     }
 
     void FollowSharedTime(float hour, bool frozen) {
