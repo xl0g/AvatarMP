@@ -910,6 +910,36 @@ namespace {
                 trace += "==== launcher.log from byte " + std::to_string(from) + " ====\n" + part + "\n";
             }
         }
+        // Crash reports (exception, faulting stack, last steps) written since the last report sent.
+        int64_t newestCrash = std::strtoll(Setting("report_crash_time").c_str(), nullptr, 10);
+        const int64_t sentCrash = force ? 0 : newestCrash;
+        bool crashReport = false;
+        {
+            std::vector<fs::path> dirs {gGame / L"AvatarMP" / L"crashes"};
+            wchar_t temp[MAX_PATH] {};
+            if (GetTempPathW(MAX_PATH, temp)) {
+                dirs.push_back(fs::path(temp) / L"avatarmp_crashes");
+            }
+            for (const auto &dir : dirs) {
+                std::error_code error;
+                for (const auto &entry : fs::directory_iterator(dir, error)) {
+                    if (entry.path().extension() != L".txt") {
+                        continue;
+                    }
+                    const int64_t written = entry.last_write_time(error).time_since_epoch().count();
+                    if (error || written <= sentCrash) {
+                        continue;
+                    }
+                    std::ifstream in(entry.path(), std::ios::binary);
+                    std::string part(64 * 1024, '\0');
+                    in.read(part.data(), static_cast<std::streamsize>(part.size()));
+                    part.resize(static_cast<size_t>(in.gcount()));
+                    trace += "==== crash report " + entry.path().filename().string() + " ====\n" + part + "\n";
+                    newestCrash = std::max(newestCrash, written);
+                    crashReport = true;
+                }
+            }
+        }
         if (trace.empty()) {
             Log("no trace to report");
             if (!force) {
@@ -918,7 +948,7 @@ namespace {
             return;
         }
         // Rough guess for the file name; the trace says what happened.
-        const bool crash = trace.find("exception c0000005") != std::string::npos || trace.find("exception c0000409") != std::string::npos ||
+        const bool crash = crashReport || trace.find("exception c0000005") != std::string::npos || trace.find("exception c0000409") != std::string::npos ||
                            trace.find("exception c00000fd") != std::string::npos;
         std::string head = "launcher " + gState.version + ", game folder " + gGame.string() + "\n";
         std::string nickname = Setting("nickname");
@@ -931,6 +961,9 @@ namespace {
         const bool sent = Post("http://" + api + "/avatarmp/report?name=" + (query.empty() ? "player" : query) + (force ? "_manual" : "") + "&crash=" + (crash ? "1" : "0"), head + trace, 15000);
         Log(std::string(sent ? "sent" : "could not send") + " the session's trace (" + std::to_string(trace.size()) + " bytes) to " + api);
         // Kept for another try (every 10 s) until it went.
+        if (sent) {
+            SetSetting("report_crash_time", std::to_string(newestCrash));
+        }
         if (sent && !force) {
             SetSetting("report_api", "");
         }
