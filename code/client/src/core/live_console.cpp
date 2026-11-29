@@ -843,9 +843,9 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 Out("  weather %d requested", state);
             }
             else if (cmd == "webui") {
-                // webui on|off|toggle: the F6 web panel (core/application.h SetWebUi).
+                // webui on|off|toggle|creator: the F6 web panel (core/application.h SetWebUi), or the creator.
                 const std::string mode = words.size() > 1 ? words[1] : "toggle";
-                Core::WebUi(mode == "on" ? 1 : mode == "off" ? 0 : -1);
+                Core::WebUi(mode == "on" ? 1 : mode == "off" ? 0 : mode == "creator" ? 2 : -1);
                 Out("  web panel %s requested", mode.c_str());
             }
             else if (cmd == "shadertest") {

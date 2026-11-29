@@ -5,6 +5,7 @@
 #include "features/recording/recording_service.h"
 
 #include "shared/rpc/animation_state.h"
+#include "shared/rpc/open_creator.h"
 #include "shared/rpc/set_look.h"
 
 #include <logging/logger.h>
@@ -119,6 +120,13 @@ namespace AvatarMP::Features::Player {
                 // Reported by the client, not verified: kept apart from a linked one (OAuth) later.
             }
             _store.Save(*stored);
+            // No look kept for this account: its first time here, the client opens the creator.
+            if (!(known && stored->look.known) && stored->humanLook.empty()) {
+                if (auto *net = _server.GetNetworkingEngine()->GetNetworkServer()) {
+                    Shared::RPC::OpenCreator open;
+                    net->SendRPC(open, MafiaNet::ToGuid(info.guid));
+                }
+            }
             Framework::Logging::GetLogger("AvatarMP")->info("{}: account {} ({}{})", info.nickname, info.accountId, known ? "returning" : "new",
                 known && stored->look.known ? ", look restored" : "");
         }

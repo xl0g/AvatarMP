@@ -44,6 +44,9 @@ namespace AvatarMP::Core {
         void SetWebUi(int mode);
         // A fault while it was drawn (hooks/swap_chain.cpp): the panel is off for the session.
         void DisableWebUi(const char *why);
+        // The character creator (ui/creator.html, core/application_creator.cpp): from F8, the live
+        // console, or the server for a new account.
+        void OpenCreator(bool firstJoin);
         // Whether the overlay owns the keyboard and mouse (its window or the chat line is open).
         bool OverlayWantsInput() const {
             return OverlayHasInput();
@@ -170,6 +173,16 @@ namespace AvatarMP::Core {
         // CEF is started once the renderer is up; the page talks through window.callEvent and is
         // sent the world's state with EvaluateScript.
         void UpdateWebUi();
+        void UpdateCreator();
+        void ShowCreator(bool show);
+        void SendCreatorData();
+        void OnCreatorEvent(const std::string &name, const std::string &arg);
+        bool LookFromCreator(const std::string &json, Shared::Entities::PlayerLook &look);
+        int _creatorViewId     = -1;
+        bool _creatorWanted    = false;
+        bool _creatorFirstJoin = false;
+        bool _creatorVisible   = false;
+        bool _creatorReady     = false; // its page said ready
         void OnWebUiEvent(const std::string &name, const std::string &payload);
         void SendWebUiState(bool full);
         bool _webStarted   = false;

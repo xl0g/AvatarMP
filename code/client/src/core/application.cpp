@@ -23,6 +23,7 @@
 #include "shared/rpc/world_edit.h"
 #include "shared/rpc/world_time.h"
 #include "shared/rpc/world_weather.h"
+#include "shared/rpc/open_creator.h"
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
@@ -203,6 +204,10 @@ namespace AvatarMP::Core {
                     Game::FollowSharedTime(time.hour, true);
                 }
             });
+            // A new account on this server: the character creator, once we are in the world.
+            net->RegisterRPC<Shared::RPC::OpenCreator>([this](const Shared::RPC::OpenCreator &open, MafiaNet::Packet *) {
+                OpenCreator(open.firstJoin != 0);
+            });
             // The world's weather, decided by the server.
             net->RegisterRPC<Shared::RPC::WorldWeather>([](const Shared::RPC::WorldWeather &weather, MafiaNet::Packet *) {
                 Game::FollowSharedWeather(weather.state, weather.immediate != 0);
@@ -290,7 +295,7 @@ namespace AvatarMP::Core {
     }
 
     bool Application::OverlayHasInput() const {
-        return _connectWindowVisible || _lookEditorVisible || _worldEditorVisible || _webUiVisible || GetChatBox().IsInputActive();
+        return _connectWindowVisible || _lookEditorVisible || _worldEditorVisible || _webUiVisible || _creatorVisible || GetChatBox().IsInputActive();
     }
 
     void Application::QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -551,7 +556,7 @@ namespace AvatarMP::Core {
             QueueImGuiMessage(window, message, wParam, lParam);
         }
         // The HTML panel, while shown, gets the mouse and the keys (F6 itself is the game's toggle).
-        if (_webUiVisible && _webViewId >= 0 && GetWebManager()) {
+        if ((_webUiVisible || _creatorVisible) && GetWebManager()) {
             if (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) {
                 GetWebManager()->ProcessMouseEvent(window, message, wParam, lParam);
             }
@@ -1212,7 +1217,11 @@ namespace AvatarMP::Core {
                 ImGui::SeparatorText("Appearance");
                 Hint("Body, face, hair, tattoos, outfits and gear. Other players see your look; nothing is written to your save.");
                 ImGui::Spacing();
-                if (WideButton("Open the appearance editor")) {
+                if (WideButton("Open the character creator")) {
+                    OpenCreator(false);
+                    _connectWindowVisible = false;
+                }
+                if (WideButton("Open the appearance editor (all items)")) {
                     _lookEditorVisible = true;
                     _lookEditorFilled  = false;
                 }
@@ -1397,7 +1406,7 @@ namespace AvatarMP::Core {
         // once: CEF and the page took ~4.5 s under Proton when F6 started them. switches.txt
         // "web_ui 0" keeps it off.
         Game::LocalPlayerState inWorld;
-        const bool preload = !_webWanted && !_loading && !_webStarted && !_webFailed && _gameSupported && Game::ReadLocalPlayer(inWorld) && WebUiAllowedOnce();
+        const bool preload = (!_webWanted || _creatorWanted) && !_loading && !_webStarted && !_webFailed && _gameSupported && Game::ReadLocalPlayer(inWorld) && WebUiAllowedOnce();
         if ((_webWanted || preload) && !_webStarted && !_webFailed && GetWebManager() && GetRenderer() && GetRenderer()->GetD3D12Backend()) {
             _webStarted       = true;
             const ImVec2 size = ImGui::GetIO().DisplaySize;
@@ -1431,8 +1440,14 @@ namespace AvatarMP::Core {
             events.swap(_webEvents);
         }
         for (const auto &[name, arg] : events) {
-            OnWebUiEvent(name, arg);
+            if (name.rfind("creator.", 0) == 0) {
+                OnCreatorEvent(name.substr(8), arg);
+            }
+            else {
+                OnWebUiEvent(name, arg);
+            }
         }
+        UpdateCreator();
         if (_webUiVisible && GetTickCount64() - _webStateAt >= 500) {
             SendWebUiState(false);
         }

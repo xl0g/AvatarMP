@@ -47,6 +47,7 @@ set(AVATARMP_CLIENT_FILES
     src/core/game_module.cpp
     src/core/baseline_save.cpp
     src/core/application.cpp
+    src/core/application_creator.cpp
     src/core/profile.cpp
     ../shared/register_entities.cpp
     src/core/dump.cpp

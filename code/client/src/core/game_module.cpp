@@ -108,7 +108,12 @@ namespace AvatarMP::Core::GameModule {
             gServices.setStrictMode        = &SetStrictMode;
             gServices.webUi                = [](int mode) {
                 if (auto *app = gApplication.get()) {
-                    app->SetWebUi(mode);
+                    if (mode == 2) {
+                        app->OpenCreator(false);
+                    }
+                    else {
+                        app->SetWebUi(mode);
+                    }
                 }
             };
             return &gServices;

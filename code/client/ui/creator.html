@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AvatarMP character</title>
+<style>
+  :root {
+    --glass: rgba(8, 16, 22, 0.82);
+    --glass-2: rgba(255, 255, 255, 0.045);
+    --line: rgba(120, 220, 240, 0.16);
+    --line-strong: rgba(120, 220, 240, 0.42);
+    --text: #e8f6f8;
+    --muted: #8ba8af;
+    --accent: #36d0f0;
+    --accent-2: #8f7bff;
+    --glow: 0 0 18px rgba(54, 208, 240, 0.35);
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+  button { font: inherit; color: inherit; }
+
+  /* Left: the steps and the choices. The character stays visible on the right. */
+  #shell { position: absolute; left: 40px; top: 50%; transform: translateY(-50%); width: 560px; height: min(860px, calc(100% - 80px));
+           background: var(--glass); border: 1px solid var(--line); border-radius: 18px; display: flex; flex-direction: column;
+           box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55); backdrop-filter: blur(6px); }
+  header { padding: 22px 26px 14px; border-bottom: 1px solid var(--line); }
+  header .eyebrow { font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--muted); }
+  header h1 { margin: 4px 0 0; font-size: 26px; font-weight: 600; letter-spacing: 0.01em; }
+  header h1 span { background: linear-gradient(90deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; color: transparent; }
+
+  #steps { display: flex; gap: 6px; padding: 14px 26px 0; }
+  #steps button { flex: 1; background: none; border: none; padding: 0 0 10px; cursor: pointer; text-align: left; color: var(--muted); position: relative; }
+  #steps button .n { display: block; font-size: 11px; letter-spacing: 0.14em; }
+  #steps button .t { display: block; font-size: 13px; font-weight: 600; }
+  #steps button::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); }
+  #steps button.on { color: var(--text); }
+  #steps button.on::after, #steps button.done::after { background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+  #steps button:disabled { opacity: 0.35; cursor: default; }
+
+  main { flex: 1; overflow-y: auto; padding: 18px 26px 10px; }
+  main::-webkit-scrollbar { width: 8px; }
+  main::-webkit-scrollbar-thumb { background: rgba(120, 220, 240, 0.2); border-radius: 4px; }
+  .page { display: none; animation: fade 0.18s ease-out; }
+  .page.on { display: block; }
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--muted); font-weight: 600; margin: 20px 0 10px; display: flex; align-items: center; gap: 10px; }
+  h2:first-child { margin-top: 0; }
+  h2::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .lead { color: var(--muted); margin: 0 0 16px; }
+
+  /* Species */
+  .species { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .card { background: var(--glass-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s; text-align: left; }
+  .card:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+  .card.on { border-color: var(--accent); box-shadow: var(--glow); }
+  .card .glyph { width: 46px; height: 46px; border-radius: 50%; margin-bottom: 12px; }
+  .card.navi .glyph { background: radial-gradient(circle at 35% 35%, #7fe7ff, #1d6fa6 55%, #0b2740); box-shadow: 0 0 22px rgba(80, 200, 255, 0.45); }
+  .card.human .glyph { background: radial-gradient(circle at 35% 35%, #f1c9a5, #a26b47 60%, #3b2417); }
+  .card h3 { margin: 0 0 4px; font-size: 18px; }
+  .card p { margin: 0; color: var(--muted); font-size: 13px; }
+
+  /* Segmented control */
+  .seg { display: inline-flex; background: var(--glass-2); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
+  .seg button { background: none; border: none; padding: 7px 18px; border-radius: 999px; cursor: pointer; color: var(--muted); }
+  .seg button.on { background: linear-gradient(90deg, rgba(54, 208, 240, 0.28), rgba(143, 123, 255, 0.28)); color: var(--text); }
+
+  /* Choice grids */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { background: var(--glass-2); border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; cursor: pointer; transition: border-color 0.12s, background 0.12s; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip:hover { border-color: var(--line-strong); }
+  .chip.on { border-color: var(--accent); background: rgba(54, 208, 240, 0.14); box-shadow: var(--glow); }
+  .chip.none { color: var(--muted); font-style: italic; }
+  .more { background: none; border: none; color: var(--accent); cursor: pointer; padding: 6px 2px; font-size: 13px; }
+
+  .swatches { display: flex; gap: 12px; flex-wrap: wrap; }
+  .swatch { width: 54px; text-align: center; cursor: pointer; color: var(--muted); font-size: 11px; background: none; border: none; padding: 0; }
+  .swatch i { display: block; width: 46px; height: 46px; margin: 0 auto 6px; border-radius: 50%; border: 2px solid transparent; box-shadow: inset 0 -6px 10px rgba(0, 0, 0, 0.25); transition: border-color 0.12s, box-shadow 0.12s; }
+  .swatch.on { color: var(--text); }
+  .swatch.on i { border-color: var(--accent); box-shadow: var(--glow), inset 0 -6px 10px rgba(0, 0, 0, 0.25); }
+
+  .slider { display: grid; grid-template-columns: 120px 1fr 38px; align-items: center; gap: 12px; margin-bottom: 8px; color: var(--muted); font-size: 13px; }
+  .slider output { text-align: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { -webkit-appearance: none; width: 100%; height: 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.12); outline: none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); box-shadow: var(--glow); cursor: pointer; }
+
+  .search { width: 100%; background: var(--glass-2); border: 1px solid var(--line); color: var(--text); border-radius: 10px; padding: 9px 12px; font: inherit; margin-bottom: 12px; }
+  .search:focus { outline: none; border-color: var(--accent); }
+
+  .summary { display: grid; grid-template-columns: 140px 1fr; gap: 8px 14px; background: var(--glass-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+  .summary dt { color: var(--muted); }
+  .summary dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 12px; }
+
+  footer { display: flex; gap: 10px; align-items: center; padding: 16px 26px 20px; border-top: 1px solid var(--line); }
+  footer .grow { flex: 1; color: var(--muted); font-size: 12px; }
+  .btn { border-radius: 10px; padding: 10px 18px; cursor: pointer; border: 1px solid var(--line); background: var(--glass-2); transition: background 0.12s, border-color 0.12s; }
+  .btn:hover { border-color: var(--line-strong); }
+  .btn.primary { border: none; background: linear-gradient(90deg, #22b8dc, #7c69f0); color: #fff; font-weight: 600; box-shadow: 0 6px 20px rgba(54, 140, 240, 0.35); }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+
+  #toast { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); background: var(--glass); border: 1px solid var(--line); border-radius: 999px; padding: 10px 20px; opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+  #toast.on { opacity: 1; }
+  #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="shell">
+  <header>
+    <div class="eyebrow" id="eyebrow">Character</div>
+    <h1>Who are you on <span>Pandora</span>?</h1>
+  </header>
+  <div id="steps"></div>
+  <main id="main"><div id="loading">Reading the game's wardrobe…</div></main>
+  <footer>
+    <button class="btn" id="random">Random</button>
+    <span class="grow" id="hint"></span>
+    <button class="btn" id="back">Back</button>
+    <button class="btn primary" id="next">Next</button>
+  </footer>
+</div>
+<div id="toast"></div>
+
+<script>
+  // Native bridge: window.callEvent("creator", "<event> <argument>"); the game calls avatarmp.creator(json).
+  function send(event, arg) {
+    const line = arg === undefined ? event : event + ' ' + (typeof arg === 'string' ? arg : JSON.stringify(arg));
+    if (typeof window.callEvent === 'function') window.callEvent('creator', line);
+  }
+  const $ = id => document.getElementById(id);
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+  function toast(text) { const t = $('toast'); t.textContent = text; t.classList.add('on'); clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('on'), 2200); }
+
+  // Display names for the game's groups (FeatureGroup in game/appearance.cpp) and outfit parts.
+  const GROUPS = {
+    'skin color': 'Skin colour', 'skin stripes': 'Skin stripes', 'bioluminecense body': 'Bioluminescence', 'base normal': 'Skin detail',
+    'head': 'Face', 'eye color': 'Eyes', 'hair style': 'Hair style', 'hair color': 'Hair colour', 'hair cap': 'Hair accessory',
+    'kuru color': 'Kuru colour', 'warpaint face': 'Face paint', 'warpaint body': 'Body paint', 'warpaint color': 'Paint colour', 'voice': 'Voice'
+  };
+  const NAVI_PAGES = [
+    { id: 'body', title: 'Body', groups: ['skin color', 'skin stripes', 'bioluminecense body', 'base normal', 'voice'], gender: true },
+    { id: 'face', title: 'Face', groups: ['head', 'eye color'], sliders: true },
+    { id: 'style', title: 'Hair & paint', groups: ['hair style', 'hair color', 'hair cap', 'kuru color', 'warpaint face', 'warpaint body', 'warpaint color'] },
+    { id: 'outfit', title: 'Outfit', outfit: true },
+  ];
+  const HUMAN_PAGES = [
+    { id: 'skin', title: 'Skin' },
+    { id: 'clothes', title: 'Clothes' },
+    { id: 'head', title: 'Head' },
+  ];
+  const TONES = [
+    { id: 'cau', name: 'Light', color: '#f0c8a8' }, { id: 'eas', name: 'Warm', color: '#e2b48a' }, { id: 'mid', name: 'Olive', color: '#c99a6e' },
+    { id: 'his', name: 'Tan', color: '#b07f55' }, { id: 'sas', name: 'Brown', color: '#8a5a3a' }, { id: 'afr', name: 'Dark', color: '#5c3a24' },
+  ];
+  // The game's 18 face values (PlayerLook::facial): what each one shapes was not mapped yet.
+  const FACE_NAMES = [];
+
+  let data = null;   // what the game sent (avatarmp.creator)
+  let state = null;  // the choices being made
+  let step = 0;
+
+  function steps() {
+    return [{ id: 'species', title: 'Species' }].concat(state.species === 'human' ? HUMAN_PAGES : NAVI_PAGES).concat([{ id: 'confirm', title: 'Confirm' }]);
+  }
+  // "item_customization_player_hair_color_003_rnf" in group "hair color" -> "Colour 3 · Rainforest".
+  const REGIONS = { rnf: 'Rainforest', tmp: 'Temperate', vlt: 'Veldt' };
+  function label(item, group) {
+    if (item.label) return item.label;
+    let rest = item.id.replace(/^item_customization_player_|^item_vanitytype_override_/, '');
+    const g = (group || '').replace(/ /g, '_');
+    if (g && rest.startsWith(g)) rest = rest.slice(g.length).replace(/^_/, '');
+    const parts = rest.split('_').filter(Boolean);
+    const num = parts.find(p => /^\d+$/.test(p));
+    const region = parts.map(p => REGIONS[p]).find(Boolean);
+    const words = parts.filter(p => !/^\d+$/.test(p) && !REGIONS[p]).join(' ');
+    const kind = /colou?r/.test(group || '') ? 'Colour' : 'Style';
+    let text = words ? words.charAt(0).toUpperCase() + words.slice(1) : kind;
+    if (num) text += ' ' + parseInt(num, 10);
+    if (region) text += ' · ' + region;
+    return text;
+  }
+  function pretty(part) { return part.replace(/^g_rst_|^g_hmn_|^hmn_/, '').replace(/_m$/, '').replace(/_/g, ' '); }
+
+  // Na'vi: worn at once on our character (the game sends it to the others when it is saved).
+  let previewTimer = 0;
+  function preview() {
+    if (state.species !== 'navi') return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => send('navi', state.navi), 250);
+  }
+
+  function renderSteps() {
+    const bar = $('steps'); bar.innerHTML = '';
+    steps().forEach((s, i) => {
+      const b = el('button', i === step ? 'on' : (i < step ? 'done' : ''));
+      b.append(el('span', 'n', String(i + 1).padStart(2, '0')), el('span', 't', s.title));
+      b.onclick = () => { step = i; render(); };
+      bar.append(b);
+    });
+  }
+
+  function chips(parent, items, current, pick, opts = {}) {
+    const box = el('div', 'chips');
+    const limit = opts.limit || 24;
+    let shown = items;
+    if (!opts.all && items.length > limit) shown = items.slice(0, limit);
+    if (opts.none) {
+      const n = el('button', 'chip none' + (!current ? ' on' : ''), 'None');
+      n.onclick = () => pick(''); box.append(n);
+    }
+    shown.forEach(item => {
+      const c = el('button', 'chip' + (item.id === current ? ' on' : ''), item.text);
+      c.title = item.text; c.onclick = () => pick(item.id); box.append(c);
+    });
+    parent.append(box);
+    if (shown.length < items.length) {
+      const more = el('button', 'more', `Show all ${items.length}`);
+      more.onclick = () => { box.remove(); more.remove(); chips(parent, items, current, pick, Object.assign({}, opts, { all: true })); };
+      parent.append(more);
+    }
+  }
+
+  function groupOf(name) { return (data.navi.groups || []).filter(g => g.name === name); }
+
+  function pageNaviGroups(page, groups) {
+    groups.forEach(name => {
+      groupOf(name).forEach(g => {
+        page.append(el('h2', '', GROUPS[name] || name));
+        const items = g.items.map(i => ({ id: i.id, text: label(i, name) }));
+        chips(page, items, state.navi.chosen[g.slot] || '', id => { state.navi.chosen[g.slot] = id; preview(); render(); }, { none: g.optional });
+      });
+    });
+  }
+
+  function render() {
+    renderSteps();
+    const main = $('main'); main.innerHTML = '';
+    const s = steps()[step];
+    const page = el('div', 'page on'); main.append(page);
+    $('back').style.visibility = step === 0 ? 'hidden' : 'visible';
+    $('next').textContent = s.id === 'confirm' ? 'Enter Pandora' : 'Next';
+    $('random').style.visibility = s.id === 'species' || s.id === 'confirm' ? 'hidden' : 'visible';
+    $('hint').textContent = state.species === 'navi' && s.id !== 'species' && s.id !== 'confirm' ? 'Changes show on your character at once.' :
+                            state.species === 'human' && s.id !== 'species' ? 'Your human appears when you enter Pandora.' : '';
+
+    if (s.id === 'species') {
+      page.append(el('p', 'lead', data.firstJoin ? 'Welcome. Make your character before you set foot in the forest; you can change it later from F8.' : 'Change who you are. Your choice is kept by the server.'));
+      const grid = el('div', 'species');
+      [['navi', "Na'vi", 'Born of Pandora. Tall, swift, at home in the canopy.'], ['human', 'Human', 'Resistance crew: pick a skin, then your gear.']].forEach(([id, title, text]) => {
+        const c = el('button', 'card ' + id + (state.species === id ? ' on' : ''));
+        c.append(el('div', 'glyph'), el('h3', '', title), el('p', '', text));
+        c.onclick = () => { state.species = id; render(); };
+        grid.append(c);
+      });
+      page.append(grid);
+    }
+    else if (state.species === 'navi' && s.id !== 'confirm') {
+      const def = NAVI_PAGES.find(p => p.id === s.id);
+      if (def.gender) {
+        page.append(el('h2', '', 'Body'));
+        const seg = el('div', 'seg');
+        [['female', 'Female', 0], ['male', 'Male', 1]].forEach(([id, text, v]) => {
+          const b = el('button', state.navi.male === v ? 'on' : '', text);
+          b.onclick = () => { state.navi.male = v; preview(); render(); };
+          seg.append(b);
+        });
+        page.append(seg);
+      }
+      if (def.sliders) {
+        page.append(el('h2', '', 'Features'));
+        state.navi.face.forEach((v, i) => {
+          const row = el('div', 'slider'); const r = document.createElement('input'); const out = el('output', '', Math.round(v * 100));
+          r.type = 'range'; r.min = 0; r.max = 1; r.step = 0.01; r.value = v;
+          r.oninput = () => { state.navi.face[i] = parseFloat(r.value); out.textContent = Math.round(r.value * 100); preview(); };
+          row.append(el('span', '', FACE_NAMES[i] || ('Shape ' + (i + 1))), r, out); page.append(row);
+        });
+      }
+      if (def.groups) pageNaviGroups(page, def.groups);
+      if (def.id === 'style') {
+        // Groups the game has that no page lists (paints of some clans, hair samples...): shown here.
+        const listed = new Set(NAVI_PAGES.flatMap(p => p.groups || []));
+        const others = [...new Set((data.navi.groups || []).filter(g => !g.outfit && !listed.has(g.name)).map(g => g.name))];
+        others.forEach(name => { GROUPS[name] = GROUPS[name] || name.charAt(0).toUpperCase() + name.slice(1); });
+        pageNaviGroups(page, others);
+      }
+      if (def.outfit) {
+        const outfits = (data.navi.groups || []).filter(g => g.outfit);
+        if (!outfits.length) page.append(el('p', 'lead', 'No outfit pieces are available yet.'));
+        outfits.forEach(g => {
+          page.append(el('h2', '', g.name));
+          chips(page, g.items.map(i => ({ id: i.id, text: label(i, g.name) })), state.navi.chosen[g.slot] || '', id => { state.navi.chosen[g.slot] = id; preview(); render(); }, { none: true });
+        });
+      }
+    }
+    else if (state.species === 'human' && s.id !== 'confirm') {
+      const h = state.human, parts = data.human;
+      if (s.id === 'skin') {
+        page.append(el('h2', '', 'Skin tone'));
+        const sw = el('div', 'swatches');
+        TONES.forEach(t => {
+          const b = el('button', 'swatch' + (h.tone === t.id ? ' on' : ''));
+          const dot = el('i'); dot.style.background = t.color; b.append(dot, el('span', '', t.name));
+          b.onclick = () => { h.tone = t.id; render(); }; sw.append(b);
+        });
+        page.append(sw);
+        const torsos = (parts.skin || []).filter(n => n.endsWith('_' + h.tone + '_m')).map(n => n.replace('g_rst_upperbody_', '').replace('_' + h.tone + '_m', ''));
+        if (torsos.length && !torsos.includes(h.torso)) h.torso = torsos[0];
+        page.append(el('h2', '', 'Build'));
+        chips(page, torsos.map(t => ({ id: t, text: 'Build ' + t })), h.torso, id => { h.torso = id; render(); });
+      }
+      if (s.id === 'clothes') {
+        page.append(el('h2', '', 'Top'));
+        chips(page, (parts.top || []).map(n => ({ id: n, text: pretty(n) })), h.top, id => { h.top = id; render(); }, { none: true });
+        page.append(el('h2', '', 'Trousers'));
+        chips(page, (parts.bottom || []).map(n => ({ id: n, text: pretty(n) })), h.bottom, id => { h.bottom = id; render(); });
+      }
+      if (s.id === 'head') {
+        page.append(el('h2', '', 'Hair'));
+        chips(page, (parts.hair || []).map(n => ({ id: n, text: pretty(n) })), h.hair, id => { h.hair = id; render(); }, { none: true });
+        page.append(el('h2', '', 'Mask'));
+        chips(page, (parts.mask || []).map(n => ({ id: n, text: pretty(n) })), h.mask, id => { h.mask = id; render(); }, { none: true });
+      }
+    }
+    else if (s.id === 'confirm') {
+      page.append(el('p', 'lead', 'Check your choices. The server keeps them for your account.'));
+      const dl = el('dl', 'summary');
+      const add = (k, v) => dl.append(el('dt', '', k), el('dd', '', v || '—'));
+      add('Name', data.nickname);
+      add('Species', state.species === 'human' ? 'Human' : "Na'vi");
+      if (state.species === 'navi') {
+        add('Body', state.navi.male ? 'Male' : 'Female');
+        Object.keys(GROUPS).forEach(name => groupOf(name).forEach(g => {
+          const it = g.items.find(i => i.id === state.navi.chosen[g.slot]);
+          if (it) add(GROUPS[name], label(it, name));
+        }));
+      }
+      else {
+        const t = TONES.find(t => t.id === state.human.tone);
+        add('Skin', (t ? t.name : state.human.tone) + ', build ' + state.human.torso);
+        add('Top', state.human.top ? pretty(state.human.top) : 'None');
+        add('Trousers', pretty(state.human.bottom || ''));
+        add('Hair', state.human.hair ? pretty(state.human.hair) : 'None');
+        add('Mask', state.human.mask ? pretty(state.human.mask) : 'None');
+      }
+      page.append(dl);
+      page.append(el('p', 'note', 'You can open this again from F8 → Character.'));
+    }
+  }
+
+  function randomize() {
+    const pick = a => a[Math.floor(Math.random() * a.length)];
+    if (state.species === 'navi') {
+      state.navi.male = Math.random() < 0.5 ? 1 : 0;
+      state.navi.face = state.navi.face.map(() => Math.random());
+      (data.navi.groups || []).filter(g => !g.outfit).forEach(g => { if (g.items.length) state.navi.chosen[g.slot] = pick(g.items).id; });
+      preview();
+    }
+    else {
+      const h = state.human, p = data.human;
+      h.tone = pick(TONES).id;
+      const torsos = (p.skin || []).filter(n => n.endsWith('_' + h.tone + '_m'));
+      if (torsos.length) h.torso = pick(torsos).replace('g_rst_upperbody_', '').replace('_' + h.tone + '_m', '');
+      if ((p.top || []).length) h.top = pick(p.top);
+      if ((p.bottom || []).length) h.bottom = pick(p.bottom);
+      h.hair = (p.hair || []).length && Math.random() < 0.85 ? pick(p.hair) : '';
+      h.mask = (p.mask || []).length && Math.random() < 0.3 ? pick(p.mask) : '';
+    }
+    render();
+  }
+
+  $('random').onclick = randomize;
+  $('back').onclick = () => { if (step > 0) { step--; render(); } };
+  $('next').onclick = () => {
+    if (steps()[step].id !== 'confirm') { step++; render(); return; }
+    if (state.species === 'human' && !state.human.bottom) { toast('Pick trousers first.'); return; }
+    $('next').disabled = true;
+    send('save', state);
+  };
+
+  window.avatarmp = {
+    // {nickname, firstJoin, species, navi: {male, face[18], groups: [{slot, name, outfit, optional, items: [{id, label}]}], chosen: {slot: id}},
+    //  human: {skin[], top[], bottom[], mask[], hair[], chosen: {tone, torso, top, bottom, mask, hair}}}
+    creator(json) {
+      data = json;
+      state = {
+        species: json.species || 'navi',
+        navi: { male: json.navi.male ? 1 : 0, face: (json.navi.face || []).slice(0, 18), chosen: Object.assign({}, json.navi.chosen || {}) },
+        human: Object.assign({ tone: 'cau', torso: '01', top: '', bottom: '', mask: '', hair: '' }, json.human.chosen || {}),
+      };
+      while (state.navi.face.length < 18) state.navi.face.push(0.5);
+      $('eyebrow').textContent = json.firstJoin ? 'New on this server' : 'Character';
+      $('next').disabled = false;
+      step = 0;
+      render();
+    },
+    saved(ok, text) { $('next').disabled = false; toast(text || (ok ? 'Saved.' : 'Not saved.')); },
+  };
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && data && !data.firstJoin) send('close'); });
+  send('ready');
+</script>
+</body>
+</html>
