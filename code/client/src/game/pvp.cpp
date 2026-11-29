@@ -434,8 +434,18 @@ namespace AvatarMP::Game {
         // SkipDowned(agent) 0x141F6E410: false lets an agent at zero health go down instead of dying.
         using SkipDowned_t                = bool(__fastcall *)(uintptr_t);
         SkipDowned_t SkipDowned_original  = nullptr;
+        bool IsOurReplica(uintptr_t agent) {
+            for (int i = 0; i < kClientSlots; ++i) {
+                if (gClientCharacters[i].load(std::memory_order_relaxed) == agent) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        // Asked for the server character and for its client replica alike: answered "skip" on the
+        // replica, the replica died and played its death on every update of the down state (a loop).
         bool __fastcall SkipDowned(uintptr_t agent) {
-            if (agent && IsOurCharacter(agent)) {
+            if (agent && (IsOurCharacter(agent) || IsOurReplica(agent))) {
                 return false;
             }
             return SkipDowned_original(agent);
@@ -499,8 +509,6 @@ namespace AvatarMP::Game {
         // Per character: when it went down while its player was still alive for us (our own hit): revived
         // if no death comes from its player within that time.
         std::unordered_map<uintptr_t, ULONGLONG> gDownAt;
-        // Per character: the health of its player we last applied (SetHealth once per change).
-        std::unordered_map<uintptr_t, float> gAsked;
         constexpr ULONGLONG kDownWaitMs = 2000;
     } // namespace
 
@@ -656,7 +664,6 @@ namespace AvatarMP::Game {
                     KeepDown(character.agent, false);
                 }
                 gDownAt.erase(character.agent);
-                gAsked.erase(character.agent);
                 gMirrored[character.agent] = 0.0f;
                 continue;
             }
@@ -666,8 +673,7 @@ namespace AvatarMP::Game {
                 auto [it, fresh] = gDownAt.try_emplace(character.agent, tick);
                 if (!fresh && tick - it->second >= kDownWaitMs) {
                     const bool ok = ReviveFromDown(character.agent);
-                    SetHealth(character.agent, target, true);
-                    gAsked[character.agent] = target;
+                    SetHealth(character.agent, ownMax > 0.0f ? ownMax : target, true);
                     Core::Trace("pvp: player %llu lives: their character revived (%s, now %d)", static_cast<unsigned long long>(character.playerId), ok ? "ok" : "FAILED", HealthStateOf(character.agent));
                     gDownAt.erase(it);
                     float after = 0.0f;
@@ -687,19 +693,14 @@ namespace AvatarMP::Game {
                 gMirrored[character.agent] = current;
                 continue;
             }
-            // Its player's health set once per change: the game regenerates the character between two
-            // updates, and setting it back every tick played a hit reaction each time (it was knocked
-            // down and up in a loop below half health).
-            auto asked = gAsked.try_emplace(character.agent, -1.0f).first;
-            if (std::abs(target - asked->second) > 0.5f && std::abs(now - target) > 0.5f) {
-                asked->second = target;
-                SetHealth(character.agent, target, true);
+            // Its health here only measures our hits (reported above, the server decides): kept at its
+            // maximum, only ever raised. Lowered to its player's health, our hits emptied it and it went
+            // down while its player lived; and each lowering plays a hit reaction (with the game's
+            // regeneration in between, it was knocked down and up in a loop).
+            if (ownMax > 0.0f && now < ownMax - 0.5f) {
+                SetHealth(character.agent, ownMax, true);
                 float after = 0.0f;
                 ReadHealth(character.agent, &after);
-                static int traces = 0;
-                if (traces++ < 10) {
-                    Core::Trace("pvp: player %llu's character health %.1f -> %.1f (asked %.1f)", static_cast<unsigned long long>(character.playerId), now, after, target);
-                }
                 gMirrored[character.agent] = after;
                 continue;
             }
@@ -769,7 +770,6 @@ namespace AvatarMP::Game {
             gDiedAgents.erase(std::remove(gDiedAgents.begin(), gDiedAgents.end(), agent), gDiedAgents.end());
             gMirrored.erase(agent);
             gRevivedAt.erase(agent);
-            gAsked.erase(agent);
             gDownAt.erase(agent);
             gDead.erase(playerId);
             gHitAt.erase(playerId);

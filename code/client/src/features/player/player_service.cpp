@@ -230,6 +230,9 @@ namespace AvatarMP::Features::Player {
             if (!slot.agent || !slot.streamed || HasJob(JobKind::Despawn, playerId)) {
                 continue;
             }
+            // Given again every tick: a reloaded game module starts without it, and its replica was
+            // then drawn as nobody's (hidden, no pose, no PvP).
+            Game::SetCharacterPlayer(slot.index, playerId);
             CharacterSync::Observation seen;
             seen.playerId = playerId;
             seen.index    = slot.index;
