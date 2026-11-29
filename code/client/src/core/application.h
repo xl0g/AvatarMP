@@ -39,6 +39,11 @@ namespace AvatarMP::Core {
         void AttachWindow(HWND window);
         // True when the message is the overlay's and must not reach the game.
         bool OnWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+        // The F6 web panel: -1 toggle, 0 hide, 1 show (CEF started on first use). Also from the game
+        // module's live console (game/bridge/core_services.h webUi).
+        void SetWebUi(int mode);
+        // A fault while it was drawn (hooks/swap_chain.cpp): the panel is off for the session.
+        void DisableWebUi(const char *why);
         // Whether the overlay owns the keyboard and mouse (its window or the chat line is open).
         bool OverlayWantsInput() const {
             return OverlayHasInput();

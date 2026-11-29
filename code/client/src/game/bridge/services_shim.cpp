@@ -34,6 +34,12 @@ namespace {
 namespace AvatarMP::Core {
     std::string gProjectPath;
 
+    void WebUi(int mode) {
+        if (const auto *s = Services(); s && s->webUi) {
+            s->webUi(mode);
+        }
+    }
+
     void Trace(const char *format, ...) {
         const auto *s = Services();
         if (!s) {

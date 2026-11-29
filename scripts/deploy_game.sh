@@ -42,7 +42,11 @@ echo "Deployed to $game"
 
 # A game running loads the new game module at once (code/client/src/core/game_module.h): the flag
 # asks for the reload. The core (AvatarMPClient.dll) is only read at start.
-if pgrep -x afop.exe >/dev/null 2>&1 || pgrep -f 'AFOP/afop.exe' >/dev/null 2>&1; then
+# AVATARMP_NO_RELOAD=1: no reload (a module made for a newer core, kCoreServicesVersion: both at the
+# next start).
+if [[ -n ${AVATARMP_NO_RELOAD:-} ]]; then
+    echo "No reload asked: the new build takes effect on the next game start"
+elif pgrep -x afop.exe >/dev/null 2>&1 || pgrep -f 'AFOP/afop.exe' >/dev/null 2>&1; then
     touch "$game/AvatarMP/reload.flag"
     echo "Game running: game module reload requested"
     if [[ -n $core_before && $core_before != $(sha256sum "$bin/AvatarMPClient.dll" | cut -c1-64) ]]; then

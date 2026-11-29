@@ -480,23 +480,8 @@ namespace AvatarMP::Core {
             _worldEditorVisible = !_worldEditorVisible;
             return;
         }
-        if (down && vk == VK_F6 && !WebUiAllowed()) {
-            Trace("web ui: F6 ignored (\"web_ui 0\" in switches.txt)");
-            return;
-        }
-        if (down && vk == VK_F6 && _webViewId < 0) {
-            _webWanted = true; // started on the next frame, shown once its view exists
-            return;
-        }
-        if (down && vk == VK_F6 && _webViewId >= 0) {
-            _webUiVisible = !_webUiVisible;
-            if (auto *view = GetWebManager()->GetView(_webViewId)) {
-                view->Display(_webUiVisible);
-                view->Focus(_webUiVisible);
-            }
-            if (_webUiVisible) {
-                SendWebUiState(true);
-            }
+        if (down && vk == VK_F6) {
+            SetWebUi(-1);
             return;
         }
         if (down && vk == VK_F8) {
@@ -1434,6 +1419,43 @@ namespace AvatarMP::Core {
         if (_webUiVisible && GetTickCount64() - _webStateAt >= 500) {
             SendWebUiState(false);
         }
+    }
+
+    void Application::SetWebUi(int mode) {
+        if (!WebUiAllowed()) {
+            Trace("web ui: not shown (\"web_ui 0\" in switches.txt)");
+            return;
+        }
+        if (_webFailed) {
+            Trace("web ui: off for this session (it failed before)");
+            return;
+        }
+        if (_webViewId < 0) {
+            _webWanted = mode != 0; // started on the next frame, shown once its view exists
+            return;
+        }
+        const bool show = mode < 0 ? !_webUiVisible : mode > 0;
+        _webUiVisible   = show;
+        if (auto *view = GetWebManager()->GetView(_webViewId)) {
+            view->Display(show);
+            view->Focus(show);
+        }
+        if (show) {
+            SendWebUiState(true);
+        }
+        Trace("web ui: %s", show ? "shown" : "hidden");
+    }
+
+    void Application::DisableWebUi(const char *why) {
+        _webFailed    = true;
+        _webUiVisible = false;
+        if (_webViewId >= 0 && GetWebManager()) {
+            if (auto *view = GetWebManager()->GetView(_webViewId)) {
+                view->Display(false);
+                view->Focus(false);
+            }
+        }
+        Trace("web ui: turned off for this session: %s", why);
     }
 
     void Application::OnWebUiEvent(const std::string &name, const std::string &arg) {

@@ -29,6 +29,10 @@
 #include <string>
 #include <vector>
 
+namespace AvatarMP::Core {
+    void WebUi(int mode); // game/bridge/services_shim.cpp
+}
+
 namespace AvatarMP::Core::LiveConsole {
     namespace {
         // Addresses written as the game's preferred image addresses (0x14xxxxxxx, as Ghidra and the
@@ -133,6 +137,26 @@ namespace AvatarMP::Core::LiveConsole {
             const auto *dos      = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
             const auto *nt       = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(base + dos->e_lfanew);
             return address >= base && address < base + nt->OptionalHeader.SizeOfImage;
+        }
+
+        // shadertest: the Framework's web image shader (d3d12_image.cpp) compiled with the d3dcompiler_47
+        // the game loaded, as the F6 view does on its first frame (Wine's builtin one asserted there).
+        using D3DCompile_t = long(__stdcall *)(const void *, size_t, const char *, const void *, void *, const char *, const char *, unsigned, unsigned, void **, void **);
+        long CompileGuarded(D3DCompile_t compile, const char *src, size_t size, const char *entry, const char *target, DWORD *code) {
+            __try {
+                void *blob = nullptr, *errors = nullptr;
+                const long hr = compile(src, size, "Premultiplied image", nullptr, nullptr, entry, target, 2 /*D3DCOMPILE_ENABLE_STRICTNESS*/, 0, &blob, &errors);
+                if (blob) {
+                    (*reinterpret_cast<void (***)(void *)>(blob))[2](blob); // Release
+                }
+                if (errors) {
+                    (*reinterpret_cast<void (***)(void *)>(errors))[2](errors);
+                }
+                return hr;
+            }
+            __except (*code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
+            }
         }
 
         // --- Output ---
@@ -809,6 +833,46 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  entity %016llx%016llx: %zu parts", static_cast<unsigned long long>(guid.hi), static_cast<unsigned long long>(guid.lo), parts.size());
                     for (const auto &part : parts) {
                         Out("    %s", part.c_str());
+                    }
+                }
+            }
+            else if (cmd == "webui") {
+                // webui on|off|toggle: the F6 web panel (core/application.h SetWebUi).
+                const std::string mode = words.size() > 1 ? words[1] : "toggle";
+                Core::WebUi(mode == "on" ? 1 : mode == "off" ? 0 : -1);
+                Out("  web panel %s requested", mode.c_str());
+            }
+            else if (cmd == "shadertest") {
+                static const char kShader[] = R"(
+            cbuffer Geometry : register(b0) { float4 rect; };
+            Texture2D image : register(t0);
+            SamplerState imageSampler : register(s0);
+            struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+
+            Vertex VS(uint id : SV_VertexID) {
+                const uint corners[6] = {0, 1, 2, 1, 3, 2};
+                Vertex vertex;
+                vertex.uv = float2(corners[id] & 1, corners[id] >> 1);
+                vertex.position = float4(rect.xy + vertex.uv * rect.zw, 0, 1);
+                return vertex;
+            }
+
+            float4 PS(Vertex vertex) : SV_Target {
+                return image.Sample(imageSampler, vertex.uv);
+            }
+        )";
+                const HMODULE module = GetModuleHandleW(L"d3dcompiler_47.dll");
+                char path[MAX_PATH] {};
+                if (module) {
+                    GetModuleFileNameA(module, path, MAX_PATH);
+                }
+                const auto compile = module ? reinterpret_cast<D3DCompile_t>(GetProcAddress(module, "D3DCompile")) : nullptr;
+                Out("  d3dcompiler_47: %s", module ? path : "not loaded");
+                if (compile) {
+                    for (const auto &[entry, target] : {std::pair {"VS", "vs_5_0"}, std::pair {"PS", "ps_5_0"}}) {
+                        DWORD code      = 0;
+                        const long hr   = CompileGuarded(compile, kShader, sizeof(kShader) - 1, entry, target, &code);
+                        Out("  %s %s: hr 0x%08lx%s", entry, target, static_cast<unsigned long>(hr), code ? " (EXCEPTION)" : "");
                     }
                 }
             }

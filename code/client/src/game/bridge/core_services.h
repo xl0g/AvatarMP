@@ -30,8 +30,10 @@ namespace AvatarMP::Game {
         void (*crumb)(const char *tag, uintptr_t a, uintptr_t b);
         int (*exceptFilter)(void *exceptionPointers, const char *file, int line);
         void (*setStrictMode)(bool on);
+        // The F6 web panel: -1 toggle, 0 hide, 1 show (Application::SetWebUi).
+        void (*webUi)(int mode);
     };
-    constexpr uint32_t kCoreServicesVersion = 2;
+    constexpr uint32_t kCoreServicesVersion = 3;
 
     // Exported by the game module. First call after each load, before any other.
     void Attach(const CoreServices *services);

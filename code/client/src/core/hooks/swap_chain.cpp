@@ -19,6 +19,7 @@
 #include "shared/version.h"
 
 #include <atomic>
+#include <cstdio>
 #include <cstdint>
 #include <intrin.h>
 
@@ -42,6 +43,44 @@ namespace {
     CreateSwapChainForHwnd_t CreateSwapChainForHwnd_original = nullptr;
 
     constexpr int kStartFrame = 120;
+
+    // The web views drawn under a guard: a fault there (the F6 panel crashed the game under Proton)
+    // turns the panel off for the session instead of ending the game.
+    DWORD gWebFault = 0;
+    void *gWebFaultAt = nullptr;
+    int RecordWebFault(EXCEPTION_POINTERS *e) {
+        gWebFault   = e->ExceptionRecord->ExceptionCode;
+        gWebFaultAt = e->ExceptionRecord->ExceptionAddress;
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+    bool RenderWebGuarded(Framework::GUI::Manager *web) {
+        __try {
+            web->Render();
+            return true;
+        }
+        __except (RecordWebFault(GetExceptionInformation())) {
+            return false;
+        }
+    }
+    bool RenderImGui(AvatarMP::Core::Application *app) {
+        const auto result = app->GetImGUI()->Render();
+        if (!result) {
+            static bool reported = false;
+            if (!reported) {
+                AvatarMP::Core::Trace("ImGui render failed: %s", result.GetError().message.c_str());
+                reported = true;
+            }
+        }
+        return true;
+    }
+    bool RenderImGuiGuarded(AvatarMP::Core::Application *app) {
+        __try {
+            return RenderImGui(app);
+        }
+        __except (RecordWebFault(GetExceptionInformation())) {
+            return false;
+        }
+    }
 
     // The last direct queue anything was submitted to. The game presents from another thread (through
     // Streamline) than the one submitting its frames.
@@ -300,8 +339,10 @@ namespace {
                 AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Render);
                 app->Render();
                 // The web views' textures (CEF's paints uploaded), before the overlay draws them.
-                if (auto *web = app->GetWebManager()) {
-                    web->Render();
+                if (auto *web = app->GetWebManager(); web && !RenderWebGuarded(web)) {
+                    char why[128];
+                    std::snprintf(why, sizeof(why), "exception %08lx at %p while uploading its page", gWebFault, gWebFaultAt);
+                    app->DisableWebUi(why);
                 }
             }
             // The overlay goes on the back buffer about to be presented, recorded and submitted on
@@ -309,12 +350,10 @@ namespace {
             if (auto *backend = app->GetRenderer()->GetD3D12Backend()) {
                 AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Overlay);
                 backend->Begin();
-                if (const auto result = app->GetImGUI()->Render(); !result) {
-                    static bool reported = false;
-                    if (!reported) {
-                        AvatarMP::Core::Trace("ImGui render failed: %s", result.GetError().message.c_str());
-                        reported = true;
-                    }
+                if (!RenderImGuiGuarded(app)) {
+                    char why[128];
+                    std::snprintf(why, sizeof(why), "exception %08lx at %p while drawing the overlay", gWebFault, gWebFaultAt);
+                    app->DisableWebUi(why);
                 }
                 backend->End();
             }

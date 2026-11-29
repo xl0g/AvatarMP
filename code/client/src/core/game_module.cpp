@@ -106,6 +106,11 @@ namespace AvatarMP::Core::GameModule {
             gServices.crumb                = &Crumb;
             gServices.exceptFilter         = &ExceptFilter;
             gServices.setStrictMode        = &SetStrictMode;
+            gServices.webUi                = [](int mode) {
+                if (auto *app = gApplication.get()) {
+                    app->SetWebUi(mode);
+                }
+            };
             return &gServices;
         }
 
