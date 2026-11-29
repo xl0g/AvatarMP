@@ -81,6 +81,12 @@ namespace AvatarMP::Core {
         // The F6 panel unless AvatarMP/switches.txt says "web_ui 0". Read here: the switches the game
         // module parses (core/test_switches.h) are its own copies, never this DLL's. It crashed
         // under Proton while Wine's d3dcompiler was used (deploy_game.sh --registry prefers the game's).
+        bool WebUiAllowed();
+        // Read once (the preload asks every frame until it starts).
+        bool WebUiAllowedOnce() {
+            static const bool allowed = WebUiAllowed();
+            return allowed;
+        }
         bool WebUiAllowed() {
             std::ifstream in(gProjectPath + "\\switches.txt");
             for (std::string name, value; in >> name >> value;) {
@@ -1387,9 +1393,12 @@ namespace AvatarMP::Core {
     // Main thread, every frame: CEF started once the D3D12 overlay is up, the panel's view made, and
     // while shown its state sent twice a second.
     void Application::UpdateWebUi() {
-        // Not before it is asked for (F6): the D3D12 web view is new here, and froze the game once
-        // on a window resize (2026-11-27).
-        if (_webWanted && !_webStarted && !_webFailed && GetWebManager() && GetRenderer() && GetRenderer()->GetD3D12Backend()) {
+        // Started hidden once we are in the world (past the loading screen), so that F6 shows it at
+        // once: CEF and the page took ~4.5 s under Proton when F6 started them. switches.txt
+        // "web_ui 0" keeps it off.
+        Game::LocalPlayerState inWorld;
+        const bool preload = !_webWanted && !_loading && !_webStarted && !_webFailed && _gameSupported && Game::ReadLocalPlayer(inWorld) && WebUiAllowedOnce();
+        if ((_webWanted || preload) && !_webStarted && !_webFailed && GetWebManager() && GetRenderer() && GetRenderer()->GetD3D12Backend()) {
             _webStarted       = true;
             const ImVec2 size = ImGui::GetIO().DisplaySize;
             const Framework::GUI::ViewportConfiguration viewport {static_cast<int>(size.x), static_cast<int>(size.y)};
@@ -1411,8 +1420,10 @@ namespace AvatarMP::Core {
                     _webEvents.emplace_back(name, arg);
                 });
             }
-            Trace("web ui: CEF started, view %d on %s (F6)", _webViewId, url.c_str());
-            SetWebUi(1); // the F6 that started it shows it too
+            Trace("web ui: CEF started, view %d on %s (%s)", _webViewId, url.c_str(), _webWanted ? "F6" : "preloaded, hidden");
+            if (_webWanted) {
+                SetWebUi(1); // the F6 that started it shows it too
+            }
         }
         std::vector<std::pair<std::string, std::string>> events;
         {
