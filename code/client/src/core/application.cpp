@@ -1,6 +1,7 @@
 #include "application.h"
 
 #include <cstring>
+#include <algorithm>
 #include <MinHook.h>
 
 #include "features/player/player.h"
@@ -1206,6 +1207,12 @@ namespace AvatarMP::Core {
                 ImGui::EndTabItem();
             }
 
+            // --- Human ---
+            if (ImGui::BeginTabItem("Human")) {
+                DrawHumanTab();
+                ImGui::EndTabItem();
+            }
+
             // --- Weapons ---
             if (ImGui::BeginTabItem("Weapons")) {
                 const auto armory = Game::GetArmory();
@@ -1923,6 +1930,123 @@ namespace AvatarMP::Core {
             ImGui::PopID();
         }
         ImGui::End();
+    }
+
+    void Application::DrawHumanTab() {
+        static const char *const kTones[] = {"afr", "cau", "eas", "his", "mid", "sas"};
+        static const char *const kToneNames[] = {"African", "Caucasian", "East Asian", "Hispanic", "Middle Eastern", "South Asian"};
+        const std::string savePath = gProjectPath + "\\human_look.txt";
+        if (!_humanChoiceLoaded) {
+            _humanChoiceLoaded = true;
+            if (FILE *file = std::fopen(savePath.c_str(), "r")) {
+                char line[128];
+                std::string *fields[] = {&_humanTone, &_humanTorso, &_humanTop, &_humanBottom, &_humanMask, &_humanHair};
+                for (std::string *field : fields) {
+                    if (!std::fgets(line, sizeof(line), file)) {
+                        break;
+                    }
+                    *field = line;
+                    while (!field->empty() && (field->back() == '\n' || field->back() == '\r')) {
+                        field->pop_back();
+                    }
+                }
+                std::fclose(file);
+            }
+        }
+        ImGui::SeparatorText("Play as a human");
+        Hint("Your Na'vi is hidden and a human made of the parts below follows your moves. Changing the look makes the human appear again with it.");
+        if (!_humanPartsScanned || WideButton("Read the parts again")) {
+            _humanParts        = Game::ScanLookCatalog();
+            _humanPartsScanned = true;
+        }
+        Hint("The parts come from the human NPCs the game has loaded: more appear after meeting more of them.");
+
+        // Skin: tone, then the torso the tone is drawn on (g_rst_upperbody_NN_<tone>_m).
+        auto torsoOf = [](const std::string &name, const std::string &tone) -> std::string {
+            const std::string head = "g_rst_upperbody_", tail = "_" + tone + "_m";
+            if (name.rfind(head, 0) != 0 || name.size() <= head.size() + tail.size() || name.compare(name.size() - tail.size(), tail.size(), tail) != 0) {
+                return {};
+            }
+            return name.substr(head.size(), name.size() - head.size() - tail.size());
+        };
+        ImGui::SeparatorText("Skin");
+        for (int i = 0; i < 6; ++i) {
+            if (i % 3) {
+                ImGui::SameLine();
+            }
+            if (ImGui::RadioButton(kToneNames[i], _humanTone == kTones[i])) {
+                _humanTone = kTones[i];
+            }
+        }
+        std::vector<std::string> torsos;
+        for (const auto &name : _humanParts.skin) {
+            const std::string torso = torsoOf(name, _humanTone);
+            if (!torso.empty()) {
+                torsos.push_back(torso);
+            }
+        }
+        if (!torsos.empty() && std::find(torsos.begin(), torsos.end(), _humanTorso) == torsos.end()) {
+            _humanTorso = torsos.front();
+        }
+        auto combo = [](const char *label, const std::vector<std::string> &items, std::string &choice, bool allowNone) {
+            const char *shown = choice.empty() ? "(none)" : choice.c_str();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo(label, shown)) {
+                if (allowNone && ImGui::Selectable("(none)", choice.empty())) {
+                    choice.clear();
+                }
+                for (const auto &item : items) {
+                    if (ImGui::Selectable(item.c_str(), item == choice)) {
+                        choice = item;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        };
+        ImGui::TextUnformatted("Body");
+        combo("##torso", torsos, _humanTorso, false);
+        ImGui::SeparatorText("Clothes");
+        ImGui::TextUnformatted("Top");
+        combo("##top", _humanParts.top, _humanTop, true);
+        ImGui::TextUnformatted("Trousers");
+        combo("##bottom", _humanParts.bottom, _humanBottom, false);
+        ImGui::TextUnformatted("Mask");
+        combo("##mask", _humanParts.mask, _humanMask, true);
+        ImGui::TextUnformatted("Hair");
+        combo("##hair", _humanParts.hair, _humanHair, true);
+        if (_humanBottom.empty() && !_humanParts.bottom.empty()) {
+            _humanBottom = _humanParts.bottom.front();
+        }
+
+        ImGui::Spacing();
+        const bool ready = !_humanTorso.empty() && !_humanBottom.empty();
+        ImGui::BeginDisabled(!ready || !_humanPartsScanned);
+        if (WideButton(_humanShown ? "Apply this look" : "Play as this human")) {
+            // In the game's order: mask, trousers, skin, top, hair (the body goes first by itself).
+            std::vector<std::string> parts;
+            if (!_humanMask.empty()) {
+                parts.push_back(_humanMask);
+            }
+            parts.push_back(_humanBottom);
+            parts.push_back("g_rst_upperbody_" + _humanTorso + "_" + _humanTone + "_m");
+            if (!_humanTop.empty()) {
+                parts.push_back(_humanTop);
+            }
+            if (!_humanHair.empty()) {
+                parts.push_back(_humanHair);
+            }
+            Game::PlayHumanWithLook(parts);
+            _humanShown = true;
+            if (FILE *file = std::fopen(savePath.c_str(), "w")) {
+                std::fprintf(file, "%s\n%s\n%s\n%s\n%s\n%s\n", _humanTone.c_str(), _humanTorso.c_str(), _humanTop.c_str(), _humanBottom.c_str(), _humanMask.c_str(), _humanHair.c_str());
+                std::fclose(file);
+            }
+        }
+        ImGui::EndDisabled();
+        if (_humanShown && WideButton("Back to the Na'vi")) {
+            Game::StopHumanPlayer();
+            _humanShown = false;
+        }
     }
 
     void Application::DrawLookEditor() {

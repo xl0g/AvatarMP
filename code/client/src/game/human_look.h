@@ -27,6 +27,23 @@ namespace AvatarMP::Game {
     // The look the next build of that entity's visual uses (empty parts: forget it). Hooks on first use.
     bool SetEntityLook(const EntityGuid &guid, const std::vector<std::string> &parts);
 
+    // The client agent whose visual was last built with a registered look for that entity, or 0.
+    uintptr_t BuiltAgentOfEntity(const EntityGuid &guid);
+
+    // The parts a creator can offer, by kind, read from the variant tables the game has loaded
+    // (memory scan, a second or so; male parts only). Kinds: "skin" (g_rst_upperbody_NN_<tone>_m),
+    // "top", "bottom", "mask", "hair". Short names.
+    struct LookCatalog {
+        std::vector<std::string> skin, top, bottom, mask, hair;
+    };
+    LookCatalog ScanLookCatalog();
+
+    // Play as a human wearing these parts (short names, ExpandLookParts): any human of ours goes, a
+    // new one is spawned with the look and follows us (the retarget, docs/re/play_as_human.md 11).
+    // Runs as a live console sequence. StopHumanPlayer: back to the Na'vi.
+    void PlayHumanWithLook(const std::vector<std::string> &parts);
+    void StopHumanPlayer();
+
     // The graph list an agent's visual is (or will be) built from.
     std::vector<std::string> ReadAgentLookParts(uintptr_t clientAgent);
 } // namespace AvatarMP::Game

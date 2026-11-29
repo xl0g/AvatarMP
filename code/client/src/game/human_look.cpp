@@ -3,11 +3,14 @@
 #include "human_look.h"
 
 #include "core/crash.h"
+#include "core/live_console.h"
 #include "core/trace.h"
 
 #include <MinHook.h>
 
 #include <algorithm>
+#include <cctype>
+#include <set>
 #include <cstring>
 #include <mutex>
 
@@ -30,6 +33,7 @@ namespace AvatarMP::Game {
         struct Look {
             EntityGuid guid;
             std::vector<std::string> parts;
+            uintptr_t builtAgent = 0;
         };
         std::mutex gLooksMutex;
         std::vector<Look> gLooks;
@@ -91,9 +95,10 @@ namespace AvatarMP::Game {
                 std::vector<std::string> parts;
                 {
                     std::lock_guard lock(gLooksMutex);
-                    for (const auto &look : gLooks) {
+                    for (auto &look : gLooks) {
                         if (look.guid == guid) {
-                            parts = look.parts;
+                            parts           = look.parts;
+                            look.builtAgent = agent;
                             break;
                         }
                     }
@@ -171,6 +176,85 @@ namespace AvatarMP::Game {
         return true;
     }
 
+    uintptr_t BuiltAgentOfEntity(const EntityGuid &guid) {
+        std::lock_guard lock(gLooksMutex);
+        for (const auto &look : gLooks) {
+            if (look.guid == guid) {
+                return look.builtAgent;
+            }
+        }
+        return 0;
+    }
+
+    LookCatalog ScanLookCatalog() {
+        static const std::string prefix = "blue/graph objects/gear/";
+        std::set<std::string> names;
+        MEMORY_BASIC_INFORMATION mbi {};
+        std::vector<char> chunk(1 << 20);
+        for (uintptr_t at = 0x10000; at < 0x7FF000000000ull && VirtualQuery(reinterpret_cast<void *>(at), &mbi, sizeof(mbi)); at = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize) {
+            const DWORD prot = mbi.Protect & 0xFF;
+            if (mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) || prot != PAGE_READWRITE || mbi.Type != MEM_PRIVATE) {
+                continue;
+            }
+            const uintptr_t begin = reinterpret_cast<uintptr_t>(mbi.BaseAddress), end = begin + mbi.RegionSize;
+            for (uintptr_t from = begin; from < end;) {
+                const size_t want = static_cast<size_t>(std::min<uintptr_t>(chunk.size(), end - from));
+                SIZE_T got       = 0;
+                if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void *>(from), chunk.data(), want, &got) || got <= prefix.size()) {
+                    break;
+                }
+                const char *b = chunk.data(), *e = b + got;
+                for (const char *p = b;;) {
+                    p = std::search(p, e, prefix.begin(), prefix.end());
+                    if (p == e) {
+                        break;
+                    }
+                    p += prefix.size();
+                    const char *q = p;
+                    while (q < e && q - p < 64 && (std::isalnum(static_cast<unsigned char>(*q)) || *q == '_')) {
+                        ++q;
+                    }
+                    if (q + 13 <= e && std::memcmp(q, ".mgraphobject", 13) == 0 && q > p) {
+                        names.emplace(p, q);
+                    }
+                }
+                if (got < want || from + got >= end) {
+                    break;
+                }
+                from += got - prefix.size() - 80; // overlap: a name across two chunks
+            }
+        }
+        static const char *const kTones[] = {"afr", "cau", "eas", "his", "mid", "sas"};
+        auto starts = [](const std::string &s, const char *p) { return s.rfind(p, 0) == 0; };
+        auto ends   = [](const std::string &s, const char *p) {
+            const size_t n = std::strlen(p);
+            return s.size() >= n && s.compare(s.size() - n, n, p) == 0;
+        };
+        LookCatalog out;
+        for (const auto &name : names) {
+            if (ends(name, "_f") || name.find("_f_") != std::string::npos) {
+                continue; // female parts: not checked yet
+            }
+            if (starts(name, "g_rst_upperbody_")) {
+                bool toned = false;
+                for (const char *tone : kTones) {
+                    toned = toned || name.find(std::string("_") + tone + "_m") != std::string::npos;
+                }
+                (toned ? out.skin : out.top).push_back(name);
+            }
+            else if (starts(name, "g_rst_lowerbody_")) {
+                out.bottom.push_back(name);
+            }
+            else if (starts(name, "g_hmn_mask_")) {
+                out.mask.push_back(name);
+            }
+            else if (starts(name, "hmn_hair_")) {
+                out.hair.push_back(name);
+            }
+        }
+        return out;
+    }
+
     namespace {
         bool ReadLookList(uintptr_t clientAgent, uintptr_t *data, uint32_t *count) {
             __try {
@@ -198,5 +282,39 @@ namespace AvatarMP::Game {
             }
         }
         return parts;
+    }
+
+    namespace {
+        // A config whose NPC graph has 6 parts (the list is only ever shortened).
+        constexpr const char *kHumanConfig = "human_resistance_mechanic_male1";
+
+        std::string TeardownScript() {
+            return "s rfollow off\n"
+                   "retarget off\n"
+                   "s unnpc hum_r\n";
+        }
+    } // namespace
+
+    void PlayHumanWithLook(const std::vector<std::string> &parts) {
+        std::string list;
+        for (const auto &part : parts) {
+            list += " " + part;
+        }
+        std::string script = TeardownScript();
+        script += std::string("s npc ") + kHumanConfig + "\n";
+        script += "s look set npca" + list + "\n"; // same server tick: before the client builds the replica
+        script += "s let hum_r npcr\n"
+                  "s let hum_a npca\n"
+                  "wait 2500\n"
+                  "pickguid hum_a\n"
+                  "retarget ca local 0.72\n"
+                  "s rfollow hum_a me\n";
+        Core::LiveConsole::Submit(script);
+        Core::Trace("human look: play as a human with%s", list.c_str());
+    }
+
+    void StopHumanPlayer() {
+        Core::LiveConsole::Submit(TeardownScript());
+        Core::Trace("human look: back to the Na'vi");
     }
 } // namespace AvatarMP::Game

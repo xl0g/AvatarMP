@@ -8,6 +8,7 @@
 #include <glm/vec3.hpp>
 
 #include "features/world/world_service.h"
+#include "game/human_look.h"
 #include "features/player/player_service.h"
 #include "shared/features/player/player_entity.h"
 
@@ -122,6 +123,13 @@ namespace AvatarMP::Core {
         bool _playHuman            = false;
         bool _humanShown           = false;
         char _humanConfig[96]      = "human_resistance_munition_expert_patroller_male1";
+        // F8 "Human" tab: play as a human made of chosen parts (docs/re/human_looks.md).
+        void DrawHumanTab();
+        Game::LookCatalog _humanParts;
+        bool _humanPartsScanned = false;
+        std::string _humanTone  = "cau";
+        std::string _humanTorso, _humanTop, _humanBottom, _humanMask, _humanHair;
+        bool _humanChoiceLoaded = false;
         // The appearance editor.
         void DrawLookEditor();
         bool _lookEditorVisible = false;

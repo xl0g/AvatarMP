@@ -478,6 +478,7 @@ namespace AvatarMP::Core::LiveConsole {
   block <agent> <id>          a block's fields: offset, size, slot bytes
   blockw <agent> <id> <field#> <byte offset in slot> <hex>   write a field, dirty-mark its node
   cfg <agent>                 its NPC config name
+  pickguid <agent>            the client agent built with a look for that entity: let ca;  s unnpc <record>: despawn an NPC
   look <client agent> | look set <agent> <part...> | look clear <agent>   a human's graph list; the one its next visual build uses
   chars                       remote characters: cN server agent, rN replica, pN player id
   census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
@@ -809,6 +810,36 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                         Out("    %s", part.c_str());
                     }
                 }
+            }
+            else if (cmd == "pickguid") {
+                // pickguid <agent>: the client agent built with a registered look for that agent's entity: let ca.
+                uint64_t agent = 0;
+                Game::EntityGuid guid;
+                if (!eval(1, &agent) || !Game::ReadEntityGuid(agent, &guid)) {
+                    error = error.empty() ? "pickguid <agent>" : error;
+                    return fail();
+                }
+                const uintptr_t built = Game::BuiltAgentOfEntity(guid);
+                {
+                    std::lock_guard lock(c.varsMutex);
+                    c.vars["ca"] = built;
+                }
+                Out("  ca = 0x%llx", static_cast<unsigned long long>(built));
+                if (!built) {
+                    error = "not built yet";
+                    return fail();
+                }
+            }
+            else if (cmd == "unnpc") {
+                // s unnpc <record>: an NPC spawned by s npc (its spawn record, npcr) despawned.
+                uint64_t record = 0;
+                if (!eval(1, &record)) {
+                    return fail();
+                }
+                if (record) {
+                    Game::DespawnNpc(record);
+                }
+                Out("  despawn 0x%llx", static_cast<unsigned long long>(record));
             }
             else if (cmd == "cfg") {
                 uint64_t agent = 0;
@@ -1245,6 +1276,23 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             PickUp();
         }
         Drain(Where::Client);
+    }
+
+    void Submit(const std::string &script) {
+        auto &c = TheConsole();
+        std::vector<Line> lines;
+        std::istringstream in(script);
+        for (std::string l; std::getline(in, l);) {
+            Line parsed = ParseLine(l);
+            if (!parsed.text.empty()) {
+                lines.push_back(std::move(parsed));
+            }
+        }
+        std::lock_guard lock(c.queueMutex);
+        if (c.queue.empty()) {
+            c.headSince = GetTickCount64();
+        }
+        c.queue.insert(c.queue.end(), lines.begin(), lines.end());
     }
 
     void ServerTick(uintptr_t worldOwner) {

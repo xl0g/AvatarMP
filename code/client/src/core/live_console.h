@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace AvatarMP::Core::LiveConsole {
     // Testing a hypothesis on the running game without a build (docs/re/native/live_console.md): read
@@ -12,4 +13,7 @@ namespace AvatarMP::Core::LiveConsole {
     void Poll();
     // The game's server thread, after each of its ticks: runs the server-side commands due ("s ").
     void ServerTick(uintptr_t worldOwner);
+    // Commands queued as if dropped in a file (one per line): the in-game menus run the same
+    // sequences as the tests (e.g. the human creator, docs/re/human_looks.md).
+    void Submit(const std::string &script);
 } // namespace AvatarMP::Core::LiveConsole
