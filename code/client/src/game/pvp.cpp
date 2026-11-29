@@ -467,28 +467,23 @@ namespace AvatarMP::Game {
             }
         }
 
-        // Down: downed health armed, health to zero (SkipDowned answers false for ours). Also used every
-        // tick while down: the downed health bleeds out, and at zero the character would die.
-        bool KeepDown(uintptr_t agent, bool knockDown) {
-            if (!gSetDowned) {
-                return false;
-            }
+        // The character's health pool here: its maximum raised once, refilled when well used.
+        constexpr int kPool = 100000;
+        bool RaisePool(uintptr_t agent, float now) {
             __try {
                 const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
                 if (!hc) {
                     return false;
                 }
-                if (knockDown) {
-                    gSetDowned(hc, 1.0f);
-                    gSetHealth(hc, 0.0f, 1);
+                auto *max = reinterpret_cast<int *>(hc + 0x7C);
+                if (*max != kPool) {
+                    *max = kPool;
+                }
+                if (now < static_cast<float>(kPool) - 1000.0f) {
+                    gSetHealth(hc, static_cast<float>(kPool), 1);
                     return true;
                 }
-                // Held down: its bleed-out timer (hc+0x1D8, the server timer when it went down,
-                // HealthStateChanged 0x14090AA90) restarted. Calling SetDownedHealth instead replicates,
-                // and the replica replayed its fall every tick (it flickered between standing and lying).
-                const uint64_t now = **reinterpret_cast<const uint64_t *const *>(gBase + 0x99A1590);
-                *reinterpret_cast<uint64_t *>(hc + 0x1D8) = now;
-                return true;
+                return false;
             }
             __except (AVATARMP_EXCEPT) {
                 return false;
@@ -506,10 +501,6 @@ namespace AvatarMP::Game {
                 return false;
             }
         }
-        // Per character: when it went down while its player was still alive for us (our own hit): revived
-        // if no death comes from its player within that time.
-        std::unordered_map<uintptr_t, ULONGLONG> gDownAt;
-        constexpr ULONGLONG kDownWaitMs = 2000;
     } // namespace
 
     bool InitPvp() {
@@ -605,18 +596,6 @@ namespace AvatarMP::Game {
             if (!ReadHealth(character.agent, &now)) {
                 continue;
             }
-            // Its player's health as this character has it: never above its own maximum (the game
-            // brings it back down, which looked like damage).
-            float ownMax = 0.0f;
-            ReadMaxHealth(character.agent, &ownMax);
-            float target = character.health;
-            if (ownMax > 0.0f && target > ownMax) {
-                target = ownMax;
-            }
-            // Below 1 the game kills it outright (and it no longer comes back).
-            if (character.health > 0.0f && target < 1.0f) {
-                target = 1.0f;
-            }
             auto found = gMirrored.find(character.agent);
             // Only what we did: a character just brought back to life can drop on its own.
             const bool ownHit = HitLatelyBy(character.agent);
@@ -645,60 +624,29 @@ namespace AvatarMP::Game {
             const int state = HealthStateOf(character.agent);
             {
                 std::lock_guard lock(gMutex);
-                // Down or dead here: left where it fell (no pose placement). Only a real death (the
-                // down state failed) has the character replaced (HasDied).
-                gDead[character.playerId] = state == 1 || state == 2;
+                // Dead for its player: left where it fell, its replica shows its death (player_clone.cpp
+                // ShowReplica). Dead here (fallback only): replaced by a new character (HasDied).
+                gDead[character.playerId] = character.health <= 0.0f || state == 2;
                 if (state == 2 && std::find(gDiedAgents.begin(), gDiedAgents.end(), character.agent) == gDiedAgents.end()) {
                     gDiedAgents.push_back(character.agent);
-                    Core::Trace("pvp: player %llu's character died here (the down state did not hold): replaced", static_cast<unsigned long long>(character.playerId));
+                    Core::Trace("pvp: player %llu's character died here: replaced", static_cast<unsigned long long>(character.playerId));
                 }
             }
-            const ULONGLONG tick = GetTickCount64();
-            if (character.health <= 0.0f) {
-                // Its player is dead: down here until they live again.
-                if (state == 0) {
-                    const bool ok = KeepDown(character.agent, true);
-                    Core::Trace("pvp: player %llu died: their character goes down (%s, now %d)", static_cast<unsigned long long>(character.playerId), ok ? "ok" : "FAILED", HealthStateOf(character.agent));
-                }
-                else if (state == 1) {
-                    KeepDown(character.agent, false);
-                }
-                gDownAt.erase(character.agent);
-                gMirrored[character.agent] = 0.0f;
-                continue;
-            }
-            if (state == 1) {
-                // Down, its player alive: our hit took it down (their death is on its way), or they live
-                // again. Revived once no death came for a while.
-                auto [it, fresh] = gDownAt.try_emplace(character.agent, tick);
-                if (!fresh && tick - it->second >= kDownWaitMs) {
-                    const bool ok = ReviveFromDown(character.agent);
-                    SetHealth(character.agent, ownMax > 0.0f ? ownMax : target, true);
-                    Core::Trace("pvp: player %llu lives: their character revived (%s, now %d)", static_cast<unsigned long long>(character.playerId), ok ? "ok" : "FAILED", HealthStateOf(character.agent));
-                    gDownAt.erase(it);
-                    float after = 0.0f;
-                    ReadHealth(character.agent, &after);
-                    gMirrored[character.agent] = after;
-                    continue;
-                }
-                KeepDown(character.agent, false);
-                gMirrored[character.agent] = 0.0f;
-                continue;
-            }
-            gDownAt.erase(character.agent);
             if (state == 2) {
-                // Dead here (fallback): replaced by a new character, see HasDied.
                 float current = 0.0f;
                 ReadHealth(character.agent, &current);
                 gMirrored[character.agent] = current;
                 continue;
             }
-            // Its health here only measures our hits (reported above, the server decides): kept at its
-            // maximum, only ever raised. Lowered to its player's health, our hits emptied it and it went
-            // down while its player lived; and each lowering plays a hit reaction (with the game's
-            // regeneration in between, it was knocked down and up in a loop).
-            if (ownMax > 0.0f && now < ownMax - 0.5f) {
-                SetHealth(character.agent, ownMax, true);
+            if (state == 1) {
+                // Down here (our hit emptied it before its pool was raised): back up at once.
+                ReviveFromDown(character.agent);
+            }
+            // Its health here only measures our hits (reported above; the server decides its player's
+            // health and death): a large pool, kept full. At its own maximum our hits emptied it, it went
+            // down here while its player lived, and its replica stayed in the down state (a fall played in
+            // a loop: the revive never reaches the replica). Lowering it plays a hit reaction.
+            if (RaisePool(character.agent, now)) {
                 float after = 0.0f;
                 ReadHealth(character.agent, &after);
                 gMirrored[character.agent] = after;
@@ -770,7 +718,6 @@ namespace AvatarMP::Game {
             gDiedAgents.erase(std::remove(gDiedAgents.begin(), gDiedAgents.end(), agent), gDiedAgents.end());
             gMirrored.erase(agent);
             gRevivedAt.erase(agent);
-            gDownAt.erase(agent);
             gDead.erase(playerId);
             gHitAt.erase(playerId);
         }

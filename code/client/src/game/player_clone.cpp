@@ -1003,6 +1003,9 @@ namespace AvatarMP::Game {
         std::unordered_map<uintptr_t, uint32_t> gFirstSteps; // replica -> steps traced
         // Replica -> when it was first drawn, under gLookMutex.
         std::unordered_map<uintptr_t, ULONGLONG> gReplicaFirstSeen;
+        // Per replica: whether its death state was asked for (its player dead).
+        std::unordered_map<uintptr_t, bool> gDeathShown;
+        bool CallRequestAnimState(uintptr_t agent, const char *name);
 
         void FirstStep(uintptr_t agent, int step, const char *name) {
             std::lock_guard lock(gFirstStepMutex);
@@ -1045,6 +1048,19 @@ namespace AvatarMP::Game {
                 }
                 if (GetTickCount64() - at < 2000) {
                     return;
+                }
+            }
+            {
+                // Its player dead: the game's death state on the replica, until they live again. Only
+                // shown: the character itself is never killed here (pvp.cpp ProcessPvp).
+                std::lock_guard lock(gLookMutex);
+                const bool dead = IsDeadHere(playerId);
+                auto &shown     = gDeathShown[agent];
+                if (dead != shown) {
+                    shown = dead;
+                    const bool ok = CallRequestAnimState(agent, dead ? "Death" : "Ready");
+                    Core::Trace("native: player %llu %s: replica %p in state %s (%s)", static_cast<unsigned long long>(playerId), dead ? "died" : "lives", reinterpret_cast<void *>(agent), dead ? "Death" : "Ready",
+                        ok ? "requested" : "FAILED");
                 }
             }
             {
