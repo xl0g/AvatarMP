@@ -876,6 +876,20 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 at[2] += metres * std::cos(heading);
                 Out("  %s", Game::WalkNpcTo(agent, at, speed).c_str());
             }
+            else if (cmd == "pickat") {
+                // pickat <config> <x> <y> <z>: the client agent of that config nearest that point: let ca.
+                if (words.size() < 5) {
+                    error = "pickat <config> <x> <y> <z>";
+                    return fail();
+                }
+                const float at[3] = {std::strtof(words[2].c_str(), nullptr), std::strtof(words[3].c_str(), nullptr), std::strtof(words[4].c_str(), nullptr)};
+                const uintptr_t agent = Game::NearestAnimated(words[1], at);
+                {
+                    std::lock_guard lock(c.varsMutex);
+                    c.vars["ca"] = agent;
+                }
+                Out("  ca = 0x%llx", static_cast<unsigned long long>(agent));
+            }
             else if (cmd == "pick") {
                 // pick <config>: the nearest client agent of that config animated lately: let ca.
                 float at[3] {};

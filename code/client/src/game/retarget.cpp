@@ -983,7 +983,7 @@ namespace AvatarMP::Game {
         std::atomic<bool> gSideBySide {false}; // test: the Na'vi shown, the human beside it
         std::atomic<float> gYawOffset {0.0f};    // test: the human turned this much from the Na'vi (radians)
         std::atomic<bool> gRebuildDrawn {true};  // retarget rebuild on|off
-        std::atomic<bool> gNoNpcWeapon {true};   // retarget noweapon on|off (off: the NPC's weapon kept)
+        std::atomic<bool> gNoNpcWeapon {false};   // retarget noweapon on|off (off: the NPC's weapon kept)
         std::atomic<bool> gHideSourceWeapon {true}; // the Na'vi's carried weapon sent away while followed
         std::atomic<bool> gServerFollow {true};     // retarget server on|off: the human's server agent placed on us
         std::atomic<bool> gHoldAim {true};          // retarget aim on|off: the NPC's aim/look vectors held ahead
@@ -1399,12 +1399,13 @@ namespace AvatarMP::Game {
         // stayed where the NPC itself would aim, and its upper body turned that way, more the farther our
         // heading was from that direction (play_as_human.md 11.6).
         void HoldAimAhead(uintptr_t agent, float heading) {
-            static uintptr_t cachedAgent = 0, aim = 0, look = 0, weapon = 0;
+            static uintptr_t cachedAgent = 0, aim = 0, look = 0, weapon = 0, speed = 0;
             if (agent != cachedAgent) {
                 cachedAgent = agent;
                 aim         = NpcVariable(agent, "AimVector");
                 look        = NpcVariable(agent, "LookAtVector");
                 weapon      = NpcVariable(agent, "NPC Weapon");
+                speed       = NpcVariable(agent, "MovementSpeed");
                 Core::Trace("retarget: NPC aim vector at %p, look vector at %p", reinterpret_cast<void *>(aim), reinterpret_cast<void *>(look));
             }
             const float ahead[3] = {std::sin(heading), 0.0f, std::cos(heading)};
@@ -1415,7 +1416,12 @@ namespace AvatarMP::Game {
                 if (look) {
                     std::memcpy(reinterpret_cast<void *>(look), ahead, sizeof(ahead));
                 }
-                // No weapon for the NPC's own graph: armed (6, a rifle), it held its arms and body to it.
+                // Its own graph kept at rest: moved along with us, it believed it ran (5 m/s) and played
+                // its NPC locomotion, side steps and turns by the angle between where it went and where
+                // it faced, legs crossing more the farther the heading (and even with the retarget off).
+                if (speed) {
+                    *reinterpret_cast<float *>(speed) = 0.0f;
+                }
                 if (weapon && gNoNpcWeapon.load()) {
                     *reinterpret_cast<int32_t *>(weapon) = 0;
                 }
@@ -1463,7 +1469,9 @@ namespace AvatarMP::Game {
             return;
         }
         if (target && drawnSource && ReadPlace(drawnSource, at, &heading)) {
-            PlaceEntity(target, at, heading + gYawOffset.load());
+            // With its movement component's pose too: it kept putting the server agent back on the
+            // ground (navigation), and the human dropped when we climbed or jumped, then teleported.
+            PlaceAgent(target, at, heading + gYawOffset.load());
             DisablePhantoms(target);
             return;
         }
@@ -1893,6 +1901,14 @@ namespace AvatarMP::Game {
         if (agent == gFollowTarget.load() && !gSideBySide.load()) {
             float at[3] {}, heading = 0.0f;
             if (ReadPlace(gFollowSource.load(), at, &heading)) {
+                {
+                    // Diagnostic: the human's height before its update against the Na'vi's.
+                    float own[3] {}, ownHeading = 0.0f;
+                    static uint32_t logged = 0;
+                    if (ReadPlace(agent, own, &ownHeading) && std::fabs(own[1] - at[1]) > 0.5f && logged++ < 40) {
+                        Core::Trace("retarget height: before update human y %.2f, navi y %.2f", own[1], at[1]);
+                    }
+                }
                 PlaceEntity(agent, at, heading + gYawOffset.load());
                 if (gHoldAim.load()) {
                     HoldAimAhead(agent, heading + gYawOffset.load());
@@ -1942,6 +1958,10 @@ namespace AvatarMP::Game {
                 // How far its own update left it from where we put it (its network position lags).
                 float own[3] {}, ownHeading = 0.0f;
                 if (ReadPlace(agent, own, &ownHeading)) {
+                    static uint32_t loggedAfter = 0;
+                    if (std::fabs(own[1] - at[1]) > 0.5f && loggedAfter++ < 40) {
+                        Core::Trace("retarget height: after update human y %.2f, navi y %.2f", own[1], at[1]);
+                    }
                     static uint32_t frames = 0;
                     static float worst = 0.0f;
                     const float dx = own[0] - at[0], dy = own[1] - at[1], dz = own[2] - at[2];

@@ -53,6 +53,9 @@ namespace AvatarMP::Game {
 
     // Places an entity (a client replica as well as a server agent) at a position and heading.
     bool PlaceEntity(uintptr_t entity, const float position[3], float heading);
+    // As PlaceEntity, and the agent's movement component pose too (its path follower and navigation keep
+    // putting the agent back on it).
+    bool PlaceAgent(uintptr_t agent, const float position[3], float heading);
 
     // Remote characters placed exactly at the player's pose every tick (no walk animation), or
     // walked there with move orders (the default).

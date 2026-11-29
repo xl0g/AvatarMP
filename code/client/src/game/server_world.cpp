@@ -2430,6 +2430,13 @@ namespace AvatarMP::Game {
         CallDespawn(manager, group);
     }
 
+    bool PlaceAgent(uintptr_t agent, const float position[3], float heading) {
+        if (!gSetPosition || !gSetHeading || !gSyncMatrix) {
+            return false;
+        }
+        return CallPlace(agent, position, &heading);
+    }
+
     bool PlaceEntity(uintptr_t entity, const float position[3], float heading) {
         if (!gSetPosition || !gSetHeading || !gSyncMatrix) {
             return false;
