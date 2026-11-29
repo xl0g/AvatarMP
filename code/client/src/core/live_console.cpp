@@ -9,6 +9,7 @@
 #include "game/keep_store.h"
 #include "game/mounts.h"
 #include "game/player_clone.h"
+#include "game/pvp.h"
 #include "game/retarget.h"
 #include "game/server_world.h"
 
@@ -810,6 +811,16 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                         Out("    %s", part.c_str());
                     }
                 }
+            }
+            else if (cmd == "dealt") {
+                // dealt <player id> <amount>: damage sent to the server as if our player hit them (tests).
+                uint64_t playerId = 0;
+                if (words.size() < 3 || !eval(1, &playerId)) {
+                    error = error.empty() ? "dealt <player id> <amount>" : error;
+                    return fail();
+                }
+                Game::QueueDamageDealt(playerId, std::strtof(words[2].c_str(), nullptr));
+                Out("  %s damage for player %llu queued", words[2].c_str(), static_cast<unsigned long long>(playerId));
             }
             else if (cmd == "pickguid") {
                 // pickguid <agent>: the client agent built with a registered look for that agent's entity: let ca.

@@ -434,18 +434,10 @@ namespace AvatarMP::Game {
         // SkipDowned(agent) 0x141F6E410: false lets an agent at zero health go down instead of dying.
         using SkipDowned_t                = bool(__fastcall *)(uintptr_t);
         SkipDowned_t SkipDowned_original  = nullptr;
-        bool IsOurReplica(uintptr_t agent) {
-            for (int i = 0; i < kClientSlots; ++i) {
-                if (gClientCharacters[i].load(std::memory_order_relaxed) == agent) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        // Asked for the server character and for its client replica alike: answered "skip" on the
-        // replica, the replica died and played its death on every update of the down state (a loop).
+        // Only for the server character: the replica is let die on its side (player_clone.cpp), the
+        // player's down state only staggers.
         bool __fastcall SkipDowned(uintptr_t agent) {
-            if (agent && (IsOurCharacter(agent) || IsOurReplica(agent))) {
+            if (agent && IsOurCharacter(agent)) {
                 return false;
             }
             return SkipDowned_original(agent);
@@ -464,6 +456,35 @@ namespace AvatarMP::Game {
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return -1;
+            }
+        }
+
+        // Its player dead: down here, so its replica falls (the down state reaches the replica; death
+        // does not come back on it, and the game's Death anim state is not in the player graph). Held
+        // down: the bleed-out timer (hc+0x1D8, server timer when it went down) moved back once old.
+        bool HoldDown(uintptr_t agent, bool knockDown) {
+            if (!gSetDowned) {
+                return false;
+            }
+            __try {
+                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                if (!hc) {
+                    return false;
+                }
+                if (knockDown) {
+                    gSetDowned(hc, 1.0f);
+                    gSetHealth(hc, 0.0f, 1);
+                    return true;
+                }
+                const uint64_t now = **reinterpret_cast<const uint64_t *const *>(gBase + 0x99A1590);
+                auto *downAt       = reinterpret_cast<uint64_t *>(hc + 0x1D8);
+                if (now > *downAt && now - *downAt > 8000) {
+                    *downAt += 6000;
+                }
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
             }
         }
 
@@ -638,9 +659,22 @@ namespace AvatarMP::Game {
                 gMirrored[character.agent] = current;
                 continue;
             }
+            if (character.health <= 0.0f) {
+                if (state == 0) {
+                    const bool ok = HoldDown(character.agent, true);
+                    Core::Trace("pvp: player %llu died: their character goes down (%s, now %d)", static_cast<unsigned long long>(character.playerId), ok ? "ok" : "FAILED", HealthStateOf(character.agent));
+                }
+                else {
+                    HoldDown(character.agent, false);
+                }
+                gMirrored[character.agent] = 0.0f;
+                continue;
+            }
             if (state == 1) {
-                // Down here (our hit emptied it before its pool was raised): back up at once.
-                ReviveFromDown(character.agent);
+                // Its player lives again (or our hit emptied it before its pool was raised): up again. Its
+                // replica is revived on its side (player_clone.cpp ShowReplica).
+                const bool ok = ReviveFromDown(character.agent);
+                Core::Trace("pvp: player %llu lives: their character revived (%s)", static_cast<unsigned long long>(character.playerId), ok ? "ok" : "FAILED");
             }
             // Its health here only measures our hits (reported above; the server decides its player's
             // health and death): a large pool, kept full. At its own maximum our hits emptied it, it went
@@ -733,6 +767,11 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gMutex);
         gDiedAgents.erase(std::remove(gDiedAgents.begin(), gDiedAgents.end(), agent), gDiedAgents.end());
         gMirrored.erase(agent);
+    }
+
+    void QueueDamageDealt(uint64_t playerId, float amount) {
+        std::lock_guard lock(gMutex);
+        gDealt.emplace_back(playerId, amount);
     }
 
     bool HasDied(uintptr_t agent) {

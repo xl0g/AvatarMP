@@ -52,4 +52,6 @@ namespace AvatarMP::Game {
     bool IsDeadHere(uint64_t playerId);
     // Damage we take from another player, applied on the next server tick.
     void QueueDamageTaken(float amount);
+    // Test (live console "dealt"): damage to another player sent as if our player hit them.
+    void QueueDamageDealt(uint64_t playerId, float amount);
 } // namespace AvatarMP::Game

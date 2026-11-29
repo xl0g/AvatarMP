@@ -1005,7 +1005,62 @@ namespace AvatarMP::Game {
         std::unordered_map<uintptr_t, ULONGLONG> gReplicaFirstSeen;
         // Per replica: whether its death state was asked for (its player dead).
         std::unordered_map<uintptr_t, bool> gDeathShown;
-        bool CallRequestAnimState(uintptr_t agent, const char *name);
+        void ReadReplicaHealth(uintptr_t replica, int *h, float *hf, int *dh, float *dhf, int *state) {
+            __try {
+                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(replica + 0x6F0);
+                if (!hc) {
+                    return;
+                }
+                *h   = *reinterpret_cast<const int *>(hc + 0x78);
+                *hf  = *reinterpret_cast<const float *>(hc + 0x130);
+                *dh  = *reinterpret_cast<const int *>(hc + 0x118);
+                *dhf = *reinterpret_cast<const float *>(hc + 0x13C);
+                int out = -1;
+                reinterpret_cast<void(__fastcall *)(uintptr_t, int *)>(gBase + 0x1D2FEF0)(replica, &out); // GetHealthState
+                *state = out;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+        bool KillReplica(uintptr_t replica) {
+            __try {
+                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(replica + 0x6F0);
+                if (!hc) {
+                    return false;
+                }
+                reinterpret_cast<void(__fastcall *)(uintptr_t, float)>(gBase + 0x9D76C0)(hc, 0.0f);
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        // The replica's health written in place (no event): zero, or its maximum.
+        bool SetReplicaHealth(uintptr_t replica, bool full) {
+            __try {
+                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(replica + 0x6F0);
+                if (!hc) {
+                    return false;
+                }
+                *reinterpret_cast<int *>(hc + 0x78)   = full ? *reinterpret_cast<const int *>(hc + 0x7C) : 0;
+                *reinterpret_cast<float *>(hc + 0x130) = 0.0f;
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        bool ReviveReplica(uintptr_t replica) {
+            __try {
+                alignas(16) uint8_t info[0x40] {};
+                const auto revive = reinterpret_cast<void(__fastcall *)(uintptr_t, void *)>((*reinterpret_cast<const uintptr_t *const *>(replica))[0x238 / 8]);
+                revive(replica, info);
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
 
         void FirstStep(uintptr_t agent, int step, const char *name) {
             std::lock_guard lock(gFirstStepMutex);
@@ -1051,16 +1106,34 @@ namespace AvatarMP::Game {
                 }
             }
             {
-                // Its player dead: the game's death state on the replica, until they live again. Only
-                // shown: the character itself is never killed here (pvp.cpp ProcessPvp).
+                // Its player dead: its character goes down on our server (pvp.cpp) and the replica
+                // falls. Back to life: the replica revived on its side too (client agent vf+0x238,
+                // 0x14380B7E0, base Agent::OnRevived): the revive does not reach it, and it stayed down
+                // (its fall played in a loop).
                 std::lock_guard lock(gLookMutex);
                 const bool dead = IsDeadHere(playerId);
                 auto &shown     = gDeathShown[agent];
+                // Down on our server, the replica would only stagger (the player's down state): once it
+                // is down here, it dies on its own side and falls (its down health to zero, the game's
+                // SetDownedHealth 0x1409D76C0 on the replica). Revived on its side when its player lives.
+                if (dead) {
+                    int h = -1, dh = -1, st = -1;
+                    float hf = 0.0f, dhf = 0.0f;
+                    ReadReplicaHealth(agent, &h, &hf, &dh, &dhf, &st);
+                    if (st == 1) {
+                        const bool ok = KillReplica(agent);
+                        Core::Trace("native: player %llu dead: replica %p falls (%s)", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(agent), ok ? "ok" : "FAILED");
+                    }
+                }
                 if (dead != shown) {
                     shown = dead;
-                    const bool ok = CallRequestAnimState(agent, dead ? "Death" : "Ready");
-                    Core::Trace("native: player %llu %s: replica %p in state %s (%s)", static_cast<unsigned long long>(playerId), dead ? "died" : "lives", reinterpret_cast<void *>(agent), dead ? "Death" : "Ready",
-                        ok ? "requested" : "FAILED");
+                    const bool ok = dead || (SetReplicaHealth(agent, true) && ReviveReplica(agent));
+                    Core::Trace("native: player %llu %s: replica %p%s", static_cast<unsigned long long>(playerId), dead ? "died" : "lives", reinterpret_cast<void *>(agent), dead ? "" : ok ? " revived" : " revive FAILED");
+                }
+                // Dead: nothing of its player reaches it (weapon, shots, animation). The bot replays our
+                // shots, and each one played on the fallen replica restarted its fall.
+                if (dead) {
+                    return;
                 }
             }
             {
