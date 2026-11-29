@@ -29,12 +29,15 @@
 
 #include "WebView2.h"
 
+#include "shared/constants.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdlib>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -402,6 +405,25 @@ namespace {
     constexpr UINT kShow    = WM_APP + 3; // wparam: SW_MINIMIZE or SW_RESTORE
 
     fs::path gGame;
+
+    // afop.exe's PE timestamp read from disk (0 unreadable): every address the mod uses belongs to one
+    // game build (shared/constants.h kGameVersion), and an Ubisoft update changes it.
+    uint32_t GameBuildOnDisk() {
+        std::ifstream in(gGame / L"afop.exe", std::ios::binary);
+        char head[0x400] {};
+        if (!in.read(head, sizeof(head))) {
+            return 0;
+        }
+        uint32_t pe = 0;
+        std::memcpy(&pe, head + 0x3C, 4);
+        if (pe + 12 > sizeof(head) || std::memcmp(head + pe, "PE\0\0", 4) != 0) {
+            return 0;
+        }
+        uint32_t stamp = 0;
+        std::memcpy(&stamp, head + pe + 8, 4);
+        return stamp;
+    }
+
     fs::path gIni;
     std::map<std::string, std::string> gSettings;
     std::mutex gSettingsMutex;
@@ -1125,6 +1147,14 @@ namespace {
             SetSetting("last_api", api);
         }
         Log("connect to " + name + " (" + host + ":" + std::to_string(port) + ") as " + nickname);
+        // A game this build was not made for crashes on its first hooked function: said here instead.
+        if (const uint32_t build = GameBuildOnDisk(), wanted = static_cast<uint32_t>(std::strtoul(AvatarMP::Shared::kGameVersion, nullptr, 16)); build && build != wanted) {
+            char text[256];
+            std::snprintf(text, sizeof(text), "This game version (build %08x) is not supported yet: AvatarMP is made for build %08x. An update of AvatarMP will follow the game's.", build, wanted);
+            Log(text);
+            Set("ready", text);
+            return;
+        }
         InstallBaselineSave();
         // launch=direct (the default): afop.exe started here; launch=uplay: through Ubisoft Connect.
         if (Setting("launch") == "uplay") {
