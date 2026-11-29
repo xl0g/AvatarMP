@@ -528,6 +528,7 @@ namespace AvatarMP::Game {
         // its marker; the Na'vi's marker (turns, root motion) is drawn over its whole model, so the
         // human's takes it and the Na'vi's other trees get it in front (play_as_human.md 11.5).
         int gEvalTargetMarker = -1, gEvalSourceMarker = -1;
+        std::vector<int> gEvalSourceWeaponBones; // the Na'vi's weapon bones (moved away while followed)
         std::vector<int> gEvalSourceRootOf; // by source bone: its root ancestor
         int gEvalSourceFeet[2] = {-1, -1}, gEvalSourcePelvis = -1;
         Quat Rotate(const Quat &q, const float *v, float *out) {
@@ -834,6 +835,14 @@ namespace AvatarMP::Game {
             }
         }
 
+        std::atomic<uintptr_t> gServerTarget {0}, gServerSource {0};
+        std::atomic<uintptr_t> gFollowTarget {0}, gFollowSource {0}; // client agents
+        std::atomic<bool> gSideBySide {false}; // test: the Na'vi shown, the human beside it
+        std::atomic<float> gYawOffset {0.0f};    // test: the human turned this much from the Na'vi (radians)
+        std::atomic<bool> gRebuildDrawn {true};  // retarget rebuild on|off
+        std::atomic<bool> gNoNpcWeapon {true};   // retarget noweapon on|off (off: the NPC's weapon kept)
+        std::atomic<bool> gHideSourceWeapon {true}; // the Na'vi's carried weapon sent away while followed
+
         constexpr uintptr_t kGraphEvalRva   = 0x18CDDA0; // (graph, context, pose = instance+0x11F0, ...)
         constexpr uint8_t kGraphEvalStart[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x55, 0x53, 0x41, 0x56};
         constexpr uintptr_t kInstancePose   = 0x11F0;
@@ -860,6 +869,21 @@ namespace AvatarMP::Game {
                 // The graph's output: the marker's rotation and the translations (root motion) are
                 // read here; the bones' rotations come from the drawn pose (WorldRetarget).
                 CaptureSource(instance);
+                // The Na'vi's weapon bones sent 100 m under the ground: hiding the Na'vi does not hide
+                // the weapon it carries, which hung at the human's shoulder or across its legs depending
+                // on the heading (its weapon bones turn with the world, 86 degrees from 0 to 170).
+                if (gHideSourceWeapon.load() && gFollowSource.load()) {
+                    float *weaponTranslations = nullptr;
+                    uint32_t weaponCount = 0;
+                    if (TranslationsOf(instance, &weaponTranslations, &weaponCount)) {
+                        for (const int bone : gEvalSourceWeaponBones) {
+                            if (bone >= 0 && bone < static_cast<int>(weaponCount)) {
+                                const float away[3] = {0.0f, -100.0f, 0.0f};
+                                VecToPose(away, weaponTranslations + bone * 4);
+                            }
+                        }
+                    }
+                }
                 if (gEvalSourceMarker >= 0 && static_cast<size_t>(gEvalSourceMarker * 4 + 3) < gSourceRotations.size()) {
                     std::memcpy(gSourceMarkerLocal, gSourceRotations.data() + gEvalSourceMarker * 4, sizeof(gSourceMarkerLocal));
                 }
@@ -1076,12 +1100,6 @@ namespace AvatarMP::Game {
     }
 
     namespace {
-        std::atomic<uintptr_t> gServerTarget {0}, gServerSource {0};
-        std::atomic<uintptr_t> gFollowTarget {0}, gFollowSource {0}; // client agents
-        std::atomic<bool> gSideBySide {false}; // test: the Na'vi shown, the human beside it
-        std::atomic<float> gYawOffset {0.0f};    // test: the human turned this much from the Na'vi (radians)
-        std::atomic<bool> gRebuildDrawn {true};  // retarget rebuild on|off
-        std::atomic<bool> gNoNpcWeapon {true};   // retarget noweapon on|off (off: the NPC's weapon kept)
 
         // The follower's phantom bodies out of the physics world (docs/re/play_as_human.md 8.3): they
         // pushed our character back in a loop. Done every frame: a key change (stance) puts them back,
@@ -1539,6 +1557,15 @@ namespace AvatarMP::Game {
                     }
                 }
                 Core::Trace("retarget: %zu helper bones left on their parents", dropped);
+            }
+            gEvalSourceWeaponBones.clear();
+            if (source) {
+                for (const char *name : {"C_weaponMain", "C_weaponAttachmentChest", "C_weaponAttachmentWorld", "L_weaponAttachmentHand", "R_weaponAttachmentHand",
+                         "L_handWeapon", "R_handWeapon"}) {
+                    if (const int bone = BoneIndex(source, name); bone >= 0) {
+                        gEvalSourceWeaponBones.push_back(bone);
+                    }
+                }
             }
             gEvalWeaponCarriers.clear();
             if (target && source) {
