@@ -545,3 +545,33 @@ the pose of the Na'vi bone of the same name (rotations as they are, the human's 
   - The drawn matrices of an agent carry its entity scale (0.99). Normalise rows before turning them
     into rotations, or the result depends on the heading. This tripped the measurement tools, not the
     game code.
+
+### 11.9 TODO (left on 2026-11-29)
+
+1. **Collisions and teleports while sliding (and possibly climbing and jumping).**
+   - The human does not follow our height or collisions during a slide; it is put back in place
+     afterwards.
+   - Its server agent is now placed with its movement pose (`PlaceAgent`), which held its height in
+     one 20 s test (max gap 9 cm). The slide still fails.
+   - Measure with `tools/live/climb_watch.py <human agent> <navi agent> <s>` during a slide.
+   - The trace lines `retarget height: before/after update` show which step pulls it back: the
+     server replication, the human's own movement, or its physics.
+2. **Heading-dependent defect coming back on a followed NPC.**
+   - First cause found: its NPC graph believed it ran (`MovementSpeed` 5.4 m/s) and played its own
+     locomotion. It is now held at 0.
+   - If the defect comes back, diff the anim variables of the followed NPC with a fresh one (the
+     session's diff script: `vars_of` over `*(*(*(agent+0x1A8)+0x508)+0x18)`). `pickat <config> x y z`
+     picks the fresh one.
+   - The user is not convinced it is fixed.
+3. **The player's weapon in the human's hands** (option A, the Na'vi's own weapon at human scale).
+   - The weapon is a separate entity with its own skeleton (`W_Root_JNT`), attached to `R_handWeapon` or
+     `L_handWeapon` (attach struct: bone index `+0x8`, left hand `+0xC`; `FUN_14405a7d0`,
+     `FUN_14414dd60`).
+   - Hiding the Na'vi hides it. Moving the Na'vi's drawn weapon-bone matrices did not move it.
+   - While the human follows, the Na'vi's weapon bones are sent 100 m down (`gHideSourceWeapon`).
+4. **Proper feature:**
+   - replace the console test (`tools/live/human.txt`) with a player option;
+   - remote players;
+   - a must-pass check;
+   - remove the test switches (`retarget switch/only/side/yaw/rebuild/noweapon/mode`) and the
+     diagnostics (jump detector, height and pelvis traces).
