@@ -1,6 +1,7 @@
 #include "application.h"
 
 #include <cstring>
+#include <fstream>
 #include <algorithm>
 #include <MinHook.h>
 
@@ -74,6 +75,21 @@
 namespace AvatarMP::Core {
     std::unique_ptr<Application> gApplication;
     std::string gProjectPath;
+
+    namespace {
+        // The F6 panel unless AvatarMP/switches.txt says "web_ui 0". Read here: the switches the game
+        // module parses (core/test_switches.h) are its own copies, never this DLL's. It crashed
+        // under Proton while Wine's d3dcompiler was used (deploy_game.sh --registry prefers the game's).
+        bool WebUiAllowed() {
+            std::ifstream in(gProjectPath + "\\switches.txt");
+            for (std::string name, value; in >> name >> value;) {
+                if (name == "web_ui") {
+                    return value != "0";
+                }
+            }
+            return true;
+        }
+    } // namespace
 
     namespace {
         WNDPROC gGameWindowProc = nullptr;
@@ -464,8 +480,8 @@ namespace AvatarMP::Core {
             _worldEditorVisible = !_worldEditorVisible;
             return;
         }
-        if (down && vk == VK_F6 && !Core::TestSwitches::gWebUi.load()) {
-            Trace("web ui: F6 ignored (switch web_ui off: the D3D12 web view crashed under Proton)");
+        if (down && vk == VK_F6 && !WebUiAllowed()) {
+            Trace("web ui: F6 ignored (\"web_ui 0\" in switches.txt)");
             return;
         }
         if (down && vk == VK_F6 && _webViewId < 0) {
