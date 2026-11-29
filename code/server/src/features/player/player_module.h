@@ -2,6 +2,7 @@
 
 #include "core/module_support.h"
 
+#include "features/persistence/player_store.h"
 #include "shared/features/player/player_entity.h"
 
 #include <integrations/server/instance.h>
@@ -57,6 +58,13 @@ namespace AvatarMP::Features::Player {
         Server &_server;
         Bot::BotModule &_bot;
         Recording::RecordingService &_recording;
+
+        // players.db: each account's look and position between sessions (Persistence::PlayerStore).
+        Persistence::PlayerStore _store;
+        std::mutex _accountsMutex;
+        std::map<MafiaNet::PeerGuid, std::string> _accounts; // connection -> its proven account id
+        std::string AccountOf(MafiaNet::PeerGuid guid);
+        double _lastPositionsSave = 0.0;
 
         // Players' looks, by nickname, kept while the server runs (packet thread: SetLook, connects).
         std::mutex _looksMutex;

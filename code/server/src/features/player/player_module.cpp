@@ -11,10 +11,19 @@
 #include <networking/network_server.h>
 #include <networking/replication/replication_manager.h>
 
+#include <cmath>
+
 namespace AvatarMP::Features::Player {
     PlayerModule::PlayerModule(Server &server, Bot::BotModule &bot, Recording::RecordingService &recording): _server(server), _bot(bot), _recording(recording) {}
 
+    std::string PlayerModule::AccountOf(MafiaNet::PeerGuid guid) {
+        std::lock_guard lock(_accountsMutex);
+        const auto it = _accounts.find(guid);
+        return it != _accounts.end() ? it->second : std::string();
+    }
+
     void PlayerModule::ConfigureStreaming() {
+        _store.Open("players.db");
         // Players stream within PlayerEntity::kStreamRange of each other (set on every avatar and on
         // the bot), with a margin before they stream out again.
         if (auto *replication = Replication(_server)) {
@@ -61,6 +70,7 @@ namespace AvatarMP::Features::Player {
                     std::lock_guard lock(_looksMutex);
                     _looks[player->nickname] = player->look;
                 }
+                _store.SaveLook(AccountOf(player->ownerGUID), player->look);
                 player->ForceState();
                 Framework::Logging::GetLogger("AvatarMP")->info("{} changed their look ({}, {} items)", player->nickname, player->look.isMale ? "male" : "female", player->look.itemCount);
             });
@@ -83,18 +93,44 @@ namespace AvatarMP::Features::Player {
         player->playerIndex = info.playerIndex;
         // Its reach as the connection's viewer and its own range as an entity others see.
         player->streaming.range = Shared::Entities::PlayerEntity::kStreamRange;
-        // Their look from last time.
+        // Their look from last time: kept for their account (players.db), else by nickname this run.
         {
             std::lock_guard lock(_looksMutex);
             if (const auto it = _looks.find(info.nickname); it != _looks.end()) {
                 player->look = it->second;
             }
         }
+        if (!info.accountId.empty()) {
+            {
+                std::lock_guard lock(_accountsMutex);
+                _accounts[info.guid] = info.accountId;
+            }
+            auto stored = _store.Load(info.accountId);
+            const bool known = stored.has_value();
+            if (!stored) {
+                stored.emplace();
+                stored->accountId = info.accountId;
+            }
+            if (known && stored->look.known) {
+                player->look = stored->look;
+            }
+            stored->nickname = info.nickname;
+            if (stored->discordId.empty() && !info.discordId.empty()) {
+                // Reported by the client, not verified: kept apart from a linked one (OAuth) later.
+            }
+            _store.Save(*stored);
+            Framework::Logging::GetLogger("AvatarMP")->info("{}: account {} ({}{})", info.nickname, info.accountId, known ? "returning" : "new",
+                known && stored->look.known ? ", look restored" : "");
+        }
         replication->SetViewer(info.guid, player);
         Framework::Logging::GetLogger("AvatarMP")->info("{} joined", info.nickname);
     }
 
-    void PlayerModule::OnPlayerDisconnect(MafiaNet::PeerGuid, Framework::Networking::Replication::World &) {
+    void PlayerModule::OnPlayerDisconnect(MafiaNet::PeerGuid guid, Framework::Networking::Replication::World &) {
+        {
+            std::lock_guard lock(_accountsMutex);
+            _accounts.erase(guid);
+        }
         Framework::Logging::GetLogger("AvatarMP")->info("Player disconnected");
     }
 
@@ -105,6 +141,20 @@ namespace AvatarMP::Features::Player {
             return;
         }
         _lastPositionsLog = now;
+        // Real players' positions kept for their account every 30 s (players.db).
+        const bool save = now - _lastPositionsSave >= 30.0;
+        if (save) {
+            _lastPositionsSave = now;
+            replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
+                if (player->ownerGUID == MafiaNet::UNASSIGNED_PEER_GUID) {
+                    return;
+                }
+                const glm::quat &q  = player->rotation;
+                const float heading = std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+                const float at[3] {player->position.x, player->position.y, player->position.z};
+                _store.SavePosition(AccountOf(player->ownerGUID), at, heading);
+            });
+        }
         replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
             if (player.Id() != _bot.Id()) {
                 Framework::Logging::GetLogger("AvatarMP")->debug("{} at {:.2f} {:.2f} {:.2f}", player->nickname, player->position.x, player->position.y, player->position.z);
