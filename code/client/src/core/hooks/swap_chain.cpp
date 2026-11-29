@@ -338,18 +338,20 @@ namespace {
             {
                 AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Render);
                 app->Render();
-                // The web views' textures (CEF's paints uploaded), before the overlay draws them.
-                if (auto *web = app->GetWebManager(); web && !RenderWebGuarded(web)) {
-                    char why[128];
-                    std::snprintf(why, sizeof(why), "exception %08lx at %p while uploading its page", gWebFault, gWebFaultAt);
-                    app->DisableWebUi(why);
-                }
             }
             // The overlay goes on the back buffer about to be presented, recorded and submitted on
             // the game's queue after its frame.
             if (auto *backend = app->GetRenderer()->GetD3D12Backend()) {
                 AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Overlay);
                 backend->Begin();
+                // The web views' textures (CEF's paints uploaded) into the overlay's command list, which
+                // only records between Begin and End: uploaded before Begin, the copy went into a closed
+                // list, the page never showed and the GPU froze the game (2026-11-29).
+                if (auto *web = app->GetWebManager(); web && !RenderWebGuarded(web)) {
+                    char why[128];
+                    std::snprintf(why, sizeof(why), "exception %08lx at %p while uploading its page", gWebFault, gWebFaultAt);
+                    app->DisableWebUi(why);
+                }
                 if (!RenderImGuiGuarded(app)) {
                     char why[128];
                     std::snprintf(why, sizeof(why), "exception %08lx at %p while drawing the overlay", gWebFault, gWebFaultAt);

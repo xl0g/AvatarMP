@@ -1412,6 +1412,7 @@ namespace AvatarMP::Core {
                 });
             }
             Trace("web ui: CEF started, view %d on %s (F6)", _webViewId, url.c_str());
+            SetWebUi(1); // the F6 that started it shows it too
         }
         std::vector<std::pair<std::string, std::string>> events;
         {
