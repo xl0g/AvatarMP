@@ -54,7 +54,9 @@ fi
 
 if [[ ${1:-} == --registry ]]; then
     key='HKCU\Software\Wine\AppDefaults\afop.exe\DllOverrides'
-    for dll in dinput8 "${runtime[@]}"; do
+    # d3dcompiler_47: the game ships Microsoft's; Wine's builtin (vkd3d-shader) hit an assertion compiling
+    # the Framework's web view shader (F6 crashed on its first frame, exception 0x80000101).
+    for dll in dinput8 d3dcompiler_47 "${runtime[@]}"; do
         WINEPREFIX=$prefix "$proton/files/bin/wine" reg add "$key" /v "$dll" /d native,builtin /f >/dev/null 2>&1
     done
     echo "DLL overrides set for afop.exe"
