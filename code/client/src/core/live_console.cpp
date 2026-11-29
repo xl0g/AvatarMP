@@ -5,6 +5,7 @@
 #include "project_path.h"
 #include "trace.h"
 
+#include "game/human_look.h"
 #include "game/keep_store.h"
 #include "game/mounts.h"
 #include "game/player_clone.h"
@@ -100,6 +101,13 @@ namespace AvatarMP::Core::LiveConsole {
         // the callee finds an integer, a double, or a float (low 32 bits), whichever it expects.
         using CallQ_t = uint64_t (*)(...);
         using CallD_t = double (*)(...);
+        uint64_t gLastFaultAddress = 0;    // where the last caught call fault happened (instruction)
+        uint64_t gLastFaultData    = 0;    // the address it touched
+        int RecordFault(EXCEPTION_POINTERS *e) {
+            gLastFaultAddress = reinterpret_cast<uint64_t>(e->ExceptionRecord->ExceptionAddress);
+            gLastFaultData    = e->ExceptionRecord->NumberParameters > 1 ? e->ExceptionRecord->ExceptionInformation[1] : 0;
+            return EXCEPTION_EXECUTE_HANDLER;
+        }
         bool CallRaw(uintptr_t fn, const double *a, bool wantDouble, uint64_t *rax, double *xmm0, DWORD *code) {
             __try {
                 if (wantDouble) {
@@ -110,7 +118,7 @@ namespace AvatarMP::Core::LiveConsole {
                 }
                 return true;
             }
-            __except (*code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+            __except (*code = GetExceptionCode(), RecordFault(GetExceptionInformation())) {
                 return false;
             }
         }
@@ -464,11 +472,13 @@ namespace AvatarMP::Core::LiveConsole {
   r <expr> [len]              hex dump (len default 0x40, max 0x1000)
   rq|ri|rf|rb <expr> [count]  qwords (described) | int32 | floats | bytes
   w <expr> <hex bytes>        write bytes; wq|wi|wf <expr> <v>...: qwords | int32 | floats
+  alloc <name> <size>         a zeroed buffer of ours (kept), named;  ws <expr> <text>: a C string there
   call|callf <fn> [args]      call (up to 8 args: <expr>, f:<float>, d:<double>); rax | xmm0
   blocks <agent>              its replicated state blocks: id, address, field count
   block <agent> <id>          a block's fields: offset, size, slot bytes
   blockw <agent> <id> <field#> <byte offset in slot> <hex>   write a field, dirty-mark its node
   cfg <agent>                 its NPC config name
+  look <client agent> | look set <agent> <part...> | look clear <agent>   a human's graph list; the one its next visual build uses
   chars                       remote characters: cN server agent, rN replica, pN player id
   census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
   human on|follow [config] | human off   play as a human walked natively where our hidden Na'vi goes
@@ -538,7 +548,38 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 c.vars[words[1]] = v;
                 Out("  %s = 0x%llx", words[1].c_str(), static_cast<unsigned long long>(v));
             }
-            else if (cmd == "r" || cmd == "rq" || cmd == "ri" || cmd == "rf" || cmd == "rb") {
+            else if (cmd == "alloc") {
+                // A zeroed buffer of our own for call arguments (strings, out structs). Never freed, so it
+                // outlives game module reloads.
+                uint64_t size = 0;
+                if (words.size() < 3 || !eval(2, &size) || size == 0 || size > 0x100000) {
+                    error = error.empty() ? "alloc <name> <size>" : error;
+                    return fail();
+                }
+                void *mem = VirtualAlloc(nullptr, static_cast<SIZE_T>(size), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                if (!mem) {
+                    error = "VirtualAlloc failed";
+                    return fail();
+                }
+                std::lock_guard lock(c.varsMutex);
+                c.vars[words[1]] = reinterpret_cast<uint64_t>(mem);
+                Out("  %s = 0x%llx (%llu bytes)", words[1].c_str(), static_cast<unsigned long long>(reinterpret_cast<uint64_t>(mem)), static_cast<unsigned long long>(size));
+            }
+            else if (cmd == "ws") {
+                // A NUL-terminated string: ws <expr> <text...>
+                uint64_t at = 0;
+                if (words.size() < 3 || !eval(1, &at)) {
+                    error = error.empty() ? "ws <expr> <text>" : error;
+                    return fail();
+                }
+                const std::string text = Rest(line.text, 2);
+                if (!WriteRaw(at, text.c_str(), text.size() + 1)) {
+                    error = "unwritable";
+                    return fail();
+                }
+                Out("  wrote \"%s\" at 0x%llx", text.c_str(), static_cast<unsigned long long>(at));
+            }
+            else if (cmd == "r" ||cmd == "rq" || cmd == "ri" || cmd == "rf" || cmd == "rb") {
                 uint64_t at = 0, n = 0;
                 if (!eval(1, &at) || (words.size() > 2 && !eval(2, &n))) {
                     return fail();
@@ -649,7 +690,7 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 double xmm0  = 0;
                 DWORD code   = 0;
                 if (!CallRaw(fn, args, cmd == "callf", &rax, &xmm0, &code)) {
-                    Out("  exception 0x%08lx in the call (caught)", code);
+                    Out("  exception 0x%08lx in the call (caught) at 0x%llx%s, touching 0x%llx", code, static_cast<unsigned long long>(gLastFaultAddress), Describe(gLastFaultAddress).c_str(), static_cast<unsigned long long>(gLastFaultData));
                     return;
                 }
                 if (cmd == "callf") {
@@ -731,6 +772,43 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     }
                 }
                 Out("  field #%llu written%s", static_cast<unsigned long long>(field), LooksLikeAddress(node) ? ", node marked dirty" : " (no node to mark)");
+            }
+            else if (cmd == "look") {
+                // look <client agent>: the graph list its visual is built from.
+                // look set <agent> <part...> | look clear <agent>: the list the entity's next visual build uses
+                // (server or client agent: same entity GUID). Parts: full paths or short gear names.
+                const bool set = words.size() > 1 && (words[1] == "set" || words[1] == "clear");
+                uint64_t agent = 0;
+                if (!eval(set ? 2 : 1, &agent)) {
+                    return fail();
+                }
+                if (!set) {
+                    const auto parts = Game::ReadAgentLookParts(agent);
+                    Out("  %zu parts", parts.size());
+                    for (const auto &part : parts) {
+                        Out("    %s", part.c_str());
+                    }
+                }
+                else {
+                    Game::EntityGuid guid;
+                    if (!Game::ReadEntityGuid(agent, &guid)) {
+                        error = "no entity GUID";
+                        return fail();
+                    }
+                    std::vector<std::string> parts(words.begin() + std::min<size_t>(words.size(), 3), words.end());
+                    if (words[1] == "clear") {
+                        parts.clear();
+                    }
+                    parts = Game::ExpandLookParts(parts);
+                    if (!Game::SetEntityLook(guid, parts)) {
+                        error = "visual build not hooked";
+                        return fail();
+                    }
+                    Out("  entity %016llx%016llx: %zu parts", static_cast<unsigned long long>(guid.hi), static_cast<unsigned long long>(guid.lo), parts.size());
+                    for (const auto &part : parts) {
+                        Out("    %s", part.c_str());
+                    }
+                }
             }
             else if (cmd == "cfg") {
                 uint64_t agent = 0;
@@ -875,6 +953,65 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 at[0] += metres * std::sin(heading);
                 at[2] += metres * std::cos(heading);
                 Out("  %s", Game::WalkNpcTo(agent, at, speed).c_str());
+            }
+            else if (cmd == "find" || cmd == "findptr") {
+                // find <text> | findptr <expr>: up to 32 addresses in committed read/write memory holding
+                // that text (bytes, no terminator) or that pointer value.
+                if (words.size() < 2) {
+                    error = "find <text> | findptr <expr>";
+                    return fail();
+                }
+                std::string needle;
+                if (cmd == "find") {
+                    for (size_t i = 1; i < words.size(); ++i) {
+                        needle += (i > 1 ? " " : "") + words[i];
+                    }
+                }
+                else {
+                    uint64_t value = 0;
+                    if (!eval(1, &value)) {
+                        return fail();
+                    }
+                    needle.assign(reinterpret_cast<const char *>(&value), 8);
+                }
+                size_t found = 0;
+                MEMORY_BASIC_INFORMATION mbi {};
+                for (uintptr_t at = 0x10000; at < 0x7FF000000000ull && found < 32 && VirtualQuery(reinterpret_cast<void *>(at), &mbi, sizeof(mbi)); at = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize) {
+                    const DWORD prot = mbi.Protect & 0xFF;
+                    if (mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) || !(prot == PAGE_READWRITE || prot == PAGE_WRITECOPY || prot == PAGE_EXECUTE_READWRITE)) {
+                        continue;
+                    }
+                    // Read in chunks through ReadProcessMemory (a page freed meanwhile fails the read
+                    // instead of faulting), chunks overlapping by the needle's length.
+                    static std::vector<char> chunk(1 << 16);
+                    const uintptr_t regionBegin = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+                    const uintptr_t regionEnd   = regionBegin + mbi.RegionSize;
+                    for (uintptr_t at2 = regionBegin; at2 < regionEnd && found < 32;) {
+                        const size_t want = static_cast<size_t>(std::min<uintptr_t>(chunk.size(), regionEnd - at2));
+                        SIZE_T got = 0;
+                        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void *>(at2), chunk.data(), want, &got) || got < needle.size()) {
+                            break;
+                        }
+                        const char *b = chunk.data(), *e = chunk.data() + got;
+                        for (const char *p = b; found < 32;) {
+                            p = std::search(p, e, needle.begin(), needle.end());
+                            if (p == e) {
+                                break;
+                            }
+                            const uintptr_t address = at2 + static_cast<uintptr_t>(p - b);
+                            if (cmd == "find" || (address % 8) == 0) {
+                                Out("  0x%llx", static_cast<unsigned long long>(address));
+                                ++found;
+                            }
+                            ++p;
+                        }
+                        if (got <= needle.size()) {
+                            break;
+                        }
+                        at2 += got - needle.size() + 1;
+                    }
+                }
+                Out("  %zu found", found);
             }
             else if (cmd == "pickat") {
                 // pickat <config> <x> <y> <z>: the client agent of that config nearest that point: let ca.

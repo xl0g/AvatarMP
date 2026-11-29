@@ -27,6 +27,7 @@ set(AVATARMP_GAME_FILES
     src/game/entity_states.cpp
     src/game/relay_probe.cpp
     src/game/retarget.cpp
+    src/game/human_look.cpp
     src/game/state_probe.cpp
 )
 add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})
