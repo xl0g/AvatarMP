@@ -518,3 +518,30 @@ the pose of the Na'vi bone of the same name (rotations as they are, the human's 
 - **The skeleton is not what stretches the mesh.**
   - Follow on and retarget off, the user saw no stretch ("ça bouge bien").
   - Instance `+0x1470..+0x14A8` hold four more 411-entry arrays: masks, not a previous pose.
+
+### 11.8 Chain IK retarget, and the polluted NPC (2026-11-29) [live]
+
+- **Retarget (mode 5, default).** Trunk, clavicles and head: the source's model rotations times the rest
+  correction, each re-aimed at its main child; the head is re-aimed by its up axis (`C_head_target` on
+  `C_head_Target`). Arms and legs: a two-bone IK.
+  - The end (hand or foot) goes to the source's end offset from its upper joint, scaled to the limb's
+    length.
+  - The middle joint bends in the source's plane.
+  - The end keeps its own orientation.
+  - Measured: ends within 1 mm, knee and elbow bends within 0.3 degrees of the Na'vi's.
+- **An NPC's graph does not rewrite every bone each frame.** Values written into bones it does not
+  animate (weapon bones moved or scaled, helper bones) **stay for good**.
+  - An NPC used for many experiments kept a heading-dependent defect with every switch off, even with
+    the retarget off. A fresh NPC had none.
+  - **Always test on a fresh NPC:** `tools/live/console.sh < tools/live/human.txt` spawns one.
+  - Many "it changes nothing" results of 2026-11-28/29 came from testing fixes on a polluted NPC.
+- **Other findings that hold.**
+  - The human's NPC aim and look vectors (`AimVector`, `LookAtVector`, world space) are held straight
+    ahead.
+  - Its server agent is placed on the drawn Na'vi; the server copy of our heading was off by tens of
+    degrees.
+  - The whole Na'vi is hidden. Body-only hiding left the braid and tail drawn.
+  - Pose arrays store their lanes as (w,z,y,x) and (-,z,y,x).
+  - The drawn matrices of an agent carry its entity scale (0.99). Normalise rows before turning them
+    into rotations, or the result depends on the heading. This tripped the measurement tools, not the
+    game code.

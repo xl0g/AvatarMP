@@ -985,6 +985,8 @@ namespace AvatarMP::Game {
         std::atomic<bool> gRebuildDrawn {true};  // retarget rebuild on|off
         std::atomic<bool> gNoNpcWeapon {true};   // retarget noweapon on|off (off: the NPC's weapon kept)
         std::atomic<bool> gHideSourceWeapon {true}; // the Na'vi's carried weapon sent away while followed
+        std::atomic<bool> gServerFollow {true};     // retarget server on|off: the human's server agent placed on us
+        std::atomic<bool> gHoldAim {true};          // retarget aim on|off: the NPC's aim/look vectors held ahead
 
         constexpr uintptr_t kGraphEvalRva   = 0x18CDDA0; // (graph, context, pose = instance+0x11F0, ...)
         constexpr uint8_t kGraphEvalStart[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x55, 0x53, 0x41, 0x56};
@@ -1457,6 +1459,9 @@ namespace AvatarMP::Game {
         // degrees off the drawn one, the human's server agent took it, and the NPC turned its upper body
         // to it (aim, look), worse the farther from heading 0 (play_as_human.md 11.6).
         const uintptr_t drawnSource = gFollowSource.load();
+        if (!gServerFollow.load()) {
+            return;
+        }
         if (target && drawnSource && ReadPlace(drawnSource, at, &heading)) {
             PlaceEntity(target, at, heading + gYawOffset.load());
             DisablePhantoms(target);
@@ -1483,6 +1488,19 @@ namespace AvatarMP::Game {
     void SetRetargetNoNpcWeapon(bool on) {
         gNoNpcWeapon = on;
         Core::Trace("retarget: NPC weapon variable held at none: %s", on ? "on" : "off");
+    }
+
+    void SetRetargetSwitch(const char *name, bool on) {
+        if (std::strcmp(name, "server") == 0) {
+            gServerFollow = on;
+        }
+        else if (std::strcmp(name, "aim") == 0) {
+            gHoldAim = on;
+        }
+        else if (std::strcmp(name, "weaponaway") == 0) {
+            gHideSourceWeapon = on;
+        }
+        Core::Trace("retarget: %s %s", name, on ? "on" : "off");
     }
 
     void SetRetargetRebuild(bool on) {
@@ -1876,7 +1894,9 @@ namespace AvatarMP::Game {
             float at[3] {}, heading = 0.0f;
             if (ReadPlace(gFollowSource.load(), at, &heading)) {
                 PlaceEntity(agent, at, heading + gYawOffset.load());
-                HoldAimAhead(agent, heading + gYawOffset.load());
+                if (gHoldAim.load()) {
+                    HoldAimAhead(agent, heading + gYawOffset.load());
+                }
             }
         }
         std::lock_guard lock(gMutex);

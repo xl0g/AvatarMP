@@ -20,6 +20,8 @@ namespace AvatarMP::Game {
     void SetRetargetYawOffset(float degrees);
     // The human's drawn matrices rebuilt from the retargeted pose after its update (default on).
     void SetRetargetRebuild(bool on);
+    // Test switches: "server", "aim", "weaponaway".
+    void SetRetargetSwitch(const char *name, bool on);
     // The NPC's own weapon variable held at none (default on).
     void SetRetargetNoNpcWeapon(bool on);
     // Test: retarget only these target bones (none: all).

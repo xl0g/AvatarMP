@@ -790,7 +790,11 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // retarget <target> <source> [scale] | retarget off: the runtime retarget test on client
                 // agents (docs/re/play_as_human.md 11). AvatarMP/console/human.txt sets it all up.
                 uint64_t target = 0, source = 0;
-                if (words.size() > 2 && words[1] == "noweapon") {
+                if (words.size() > 3 && words[1] == "switch") {
+                    Game::SetRetargetSwitch(words[2].c_str(), words[3] == "on");
+                    Out("  %s %s", words[2].c_str(), words[3].c_str());
+                }
+                else if (words.size() > 2 && words[1] == "noweapon") {
                     Game::SetRetargetNoNpcWeapon(words[2] == "on");
                     Out("  noweapon %s", words[2].c_str());
                 }
