@@ -1301,9 +1301,12 @@ namespace AvatarMP::Game {
                 }
                 const auto *current = *reinterpret_cast<const int *const *>(area + 0x148);
                 if (!current || *current != state) {
-                    int id = state, type = immediate ? 3 : 2; // 3 immediate, 2 blended over the duration
+                    // Always immediate (3): a blended change (2) moved the state id but the sky and the
+                    // rain never followed (2026-11-29), and the next look found the id already set.
+                    (void)immediate;
+                    int id = state, type = 3;
                     using SetTarget_t = void(__fastcall *)(uintptr_t, const int *, int, const int *, bool, bool);
-                    reinterpret_cast<SetTarget_t>(gBase + kSetWeatherRva)(area + 0x100, &id, immediate ? 0 : 20000, &type, false, false);
+                    reinterpret_cast<SetTarget_t>(gBase + kSetWeatherRva)(area + 0x100, &id, 0, &type, false, false);
                 }
                 *lock = 2;
                 return 1;
