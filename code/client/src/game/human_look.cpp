@@ -20,6 +20,8 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kBuildVisualRva  = 0x37A6D60; // client agent: build its visual (rig + dresser + graph list)
         constexpr uintptr_t kStringAssignRva = 0x3299560; // (engine string*, const char*)
         constexpr uintptr_t kStringFreeRva   = 0x3296FB0; // (engine string*)
+        constexpr uintptr_t kAllocRva        = 0x007CB70; // (size): the engine's heap, as its arrays grow
+        constexpr uintptr_t kFreeRva         = 0x007CB90; // (pointer)
         constexpr uintptr_t kAgentEntity     = 0x28;      // entity object; its GUID at +0x18 (16 bytes)
         constexpr uintptr_t kEntityGuid      = 0x18;
         constexpr uintptr_t kAgentLookList   = 0xAE8;     // {engine string* data; u32 count; u32 capacity}
@@ -42,6 +44,8 @@ namespace AvatarMP::Game {
         BuildVisual_t BuildVisual_original = nullptr;
         using StringAssign_t               = void(__fastcall *)(void *, const char *);
         using StringFree_t                 = void(__fastcall *)(void *);
+        using Alloc_t                      = void *(__fastcall *)(size_t);
+        using Free_t                       = void(__fastcall *)(void *);
 
         bool ReadEngineString(uintptr_t at, std::string *out) {
             __try {
@@ -63,26 +67,43 @@ namespace AvatarMP::Game {
         }
 
         // The agent's graph list rewritten with ours: entries assigned in place (the game's string
-        // assignment), entries past ours freed and the count lowered. The list is never grown.
+        // assignment), entries past ours freed and the count lowered; a longer look moves the entries to
+        // a larger array from the engine's heap (as the game's arrays grow: the strings moved bitwise,
+        // the old array freed), the new entries empty strings first.
         int WriteLookList(uintptr_t agent, const std::vector<std::string> &parts) {
-            const auto assign = reinterpret_cast<StringAssign_t>(Base() + kStringAssignRva);
+            const auto assign  = reinterpret_cast<StringAssign_t>(Base() + kStringAssignRva);
             const auto release = reinterpret_cast<StringFree_t>(Base() + kStringFreeRva);
             __try {
-                const uintptr_t data = *reinterpret_cast<const uintptr_t *>(agent + kAgentLookList);
-                auto *count          = reinterpret_cast<uint32_t *>(agent + kAgentLookList + 8);
-                if (!data || *count == 0) {
+                auto *data     = reinterpret_cast<uintptr_t *>(agent + kAgentLookList);
+                auto *count    = reinterpret_cast<uint32_t *>(agent + kAgentLookList + 8);
+                auto *capacity = reinterpret_cast<uint32_t *>(agent + kAgentLookList + 12);
+                if (!*data || *count == 0) {
                     return -1;
                 }
-                const uint32_t had = *count;
-                const uint32_t n   = std::min<uint32_t>(had, static_cast<uint32_t>(parts.size()));
-                for (uint32_t i = 0; i < n; ++i) {
-                    assign(reinterpret_cast<void *>(data + i * kEngineString), parts[i].c_str());
+                const uint32_t had  = *count;
+                const uint32_t want = static_cast<uint32_t>(std::min<size_t>(parts.size(), 16));
+                if (want > (*capacity & 0x7FFFFFFF)) {
+                    if (*capacity & 0x80000000) {
+                        return -3; // inline storage: not ours to move
+                    }
+                    auto *grown = static_cast<uint8_t *>(reinterpret_cast<Alloc_t>(Base() + kAllocRva)(want * kEngineString));
+                    if (!grown) {
+                        return -4;
+                    }
+                    std::memset(grown, 0, want * kEngineString);
+                    std::memcpy(grown, reinterpret_cast<const void *>(*data), had * kEngineString);
+                    reinterpret_cast<Free_t>(Base() + kFreeRva)(reinterpret_cast<void *>(*data));
+                    *data     = reinterpret_cast<uintptr_t>(grown);
+                    *capacity = want;
                 }
-                for (uint32_t i = n; i < had; ++i) {
-                    release(reinterpret_cast<void *>(data + i * kEngineString));
+                for (uint32_t i = 0; i < want; ++i) {
+                    assign(reinterpret_cast<void *>(*data + i * kEngineString), parts[i].c_str());
                 }
-                *count = n;
-                return static_cast<int>(n);
+                for (uint32_t i = want; i < had; ++i) {
+                    release(reinterpret_cast<void *>(*data + i * kEngineString));
+                }
+                *count = want;
+                return static_cast<int>(want);
             }
             __except (AVATARMP_EXCEPT) {
                 return -2;
@@ -285,8 +306,10 @@ namespace AvatarMP::Game {
     }
 
     namespace {
-        // A config whose NPC graph has 6 parts (the list is only ever shortened).
-        constexpr const char *kHumanConfig = "human_resistance_mechanic_male1";
+        // The human the retarget was made and checked with (its server controller is a plain NPC's;
+        // the mechanic's has no phantom component where DisablePhantoms reads it). Its 4-part list
+        // grows to the look's.
+        constexpr const char *kHumanConfig = "human_resistance_male";
 
         std::string TeardownScript() {
             return "s rfollow off\n"

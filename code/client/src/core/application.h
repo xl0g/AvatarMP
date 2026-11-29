@@ -130,6 +130,7 @@ namespace AvatarMP::Core {
         std::string _humanTone  = "cau";
         std::string _humanTorso, _humanTop, _humanBottom, _humanMask, _humanHair;
         bool _humanChoiceLoaded = false;
+        ULONGLONG _humanAppliedAt = 0; // a new human takes ~3 s: one request at a time
         // The appearance editor.
         void DrawLookEditor();
         bool _lookEditorVisible = false;

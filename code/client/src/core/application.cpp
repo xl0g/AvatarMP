@@ -2020,7 +2020,8 @@ namespace AvatarMP::Core {
 
         ImGui::Spacing();
         const bool ready = !_humanTorso.empty() && !_humanBottom.empty();
-        ImGui::BeginDisabled(!ready || !_humanPartsScanned);
+        const bool busy = GetTickCount64() - _humanAppliedAt < 4000;
+        ImGui::BeginDisabled(!ready || !_humanPartsScanned || busy);
         if (WideButton(_humanShown ? "Apply this look" : "Play as this human")) {
             // In the game's order: mask, trousers, skin, top, hair (the body goes first by itself).
             std::vector<std::string> parts;
@@ -2036,14 +2037,18 @@ namespace AvatarMP::Core {
                 parts.push_back(_humanHair);
             }
             Game::PlayHumanWithLook(parts);
-            _humanShown = true;
+            _humanShown     = true;
+            _humanAppliedAt = GetTickCount64();
             if (FILE *file = std::fopen(savePath.c_str(), "w")) {
                 std::fprintf(file, "%s\n%s\n%s\n%s\n%s\n%s\n", _humanTone.c_str(), _humanTorso.c_str(), _humanTop.c_str(), _humanBottom.c_str(), _humanMask.c_str(), _humanHair.c_str());
                 std::fclose(file);
             }
         }
         ImGui::EndDisabled();
-        if (_humanShown && WideButton("Back to the Na'vi")) {
+        if (busy) {
+            Hint("The human is on its way...");
+        }
+        if (_humanShown && !busy && WideButton("Back to the Na'vi")) {
             Game::StopHumanPlayer();
             _humanShown = false;
         }

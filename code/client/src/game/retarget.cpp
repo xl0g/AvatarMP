@@ -1254,7 +1254,9 @@ namespace AvatarMP::Game {
             __try {
                 const uintptr_t controller = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
                 const uintptr_t physics    = controller ? *reinterpret_cast<const uintptr_t *>(controller + 0x588) : 0;
-                if (physics) {
+                // Another controller kind (an NPC with an activity: the mechanic) has something else
+                // there (seen: 0xB446226A): only a heap object pointer is called with.
+                if (physics > 0x10000000 && (physics & 7) == 0 && physics < 0x7FFFFFFFFFFFull) {
                     reinterpret_cast<void(__fastcall *)(uintptr_t, bool)>(base + 0x3DC1430)(physics, false);
                 }
             }
