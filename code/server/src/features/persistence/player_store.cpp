@@ -89,6 +89,23 @@ namespace AvatarMP::Features::Persistence {
             _db = nullptr;
             return false;
         }
+        // Schema 2: the character's identity. Columns added to a schema-1 file, its rows kept.
+        {
+            bool hasIdentity = false;
+            Statement columns(_db, "PRAGMA table_info(players)");
+            while (columns.stmt && sqlite3_step(columns.stmt) == SQLITE_ROW) {
+                hasIdentity = hasIdentity || ColumnText(columns.stmt, 1) == "first_name";
+            }
+            if (!hasIdentity && !Exec("ALTER TABLE players ADD COLUMN first_name TEXT NOT NULL DEFAULT '';"
+                                      "ALTER TABLE players ADD COLUMN last_name TEXT NOT NULL DEFAULT '';"
+                                      "ALTER TABLE players ADD COLUMN age INTEGER NOT NULL DEFAULT 0;"
+                                      "ALTER TABLE players ADD COLUMN clan TEXT NOT NULL DEFAULT '';"
+                                      "UPDATE meta SET value = '2' WHERE key = 'schema';")) {
+                sqlite3_close(_db);
+                _db = nullptr;
+                return false;
+            }
+        }
         Statement count(_db, "SELECT COUNT(*) FROM players");
         const int players = count.stmt && sqlite3_step(count.stmt) == SQLITE_ROW ? sqlite3_column_int(count.stmt, 0) : -1;
         Framework::Logging::GetLogger("AvatarMP")->info("players.db: {} ({} players)", path, players);
@@ -105,7 +122,7 @@ namespace AvatarMP::Features::Persistence {
         if (!_db || accountId.empty()) {
             return std::nullopt;
         }
-        Statement q(_db, "SELECT nickname, discord_id, look, human_look, has_position, pos_x, pos_y, pos_z, heading, created_at, last_seen_at FROM players WHERE account_id = ?");
+        Statement q(_db, "SELECT nickname, discord_id, look, human_look, has_position, pos_x, pos_y, pos_z, heading, created_at, last_seen_at, first_name, last_name, age, clan FROM players WHERE account_id = ?");
         if (!q.stmt) {
             return std::nullopt;
         }
@@ -128,6 +145,10 @@ namespace AvatarMP::Features::Persistence {
         p.heading     = static_cast<float>(sqlite3_column_double(q.stmt, 8));
         p.createdAt   = sqlite3_column_int64(q.stmt, 9);
         p.lastSeenAt  = sqlite3_column_int64(q.stmt, 10);
+        p.firstName   = ColumnText(q.stmt, 11);
+        p.lastName    = ColumnText(q.stmt, 12);
+        p.age         = sqlite3_column_int(q.stmt, 13);
+        p.clan        = ColumnText(q.stmt, 14);
         return p;
     }
 
@@ -208,6 +229,23 @@ namespace AvatarMP::Features::Persistence {
         q.Text(1, accountId);
         q.Text(2, humanLook);
         sqlite3_bind_int64(q.stmt, 3, Now());
+        return sqlite3_step(q.stmt) == SQLITE_DONE;
+    }
+    bool PlayerStore::SaveIdentity(const std::string &accountId, const std::string &firstName, const std::string &lastName, int age, const std::string &clan) {
+        std::lock_guard lock(_mutex);
+        if (!_db || accountId.empty()) {
+            return false;
+        }
+        Statement q(_db, "UPDATE players SET first_name = ?2, last_name = ?3, age = ?4, clan = ?5, last_seen_at = ?6 WHERE account_id = ?1");
+        if (!q.stmt) {
+            return false;
+        }
+        q.Text(1, accountId);
+        q.Text(2, firstName);
+        q.Text(3, lastName);
+        sqlite3_bind_int(q.stmt, 4, age);
+        q.Text(5, clan);
+        sqlite3_bind_int64(q.stmt, 6, Now());
         return sqlite3_step(q.stmt) == SQLITE_DONE;
     }
 } // namespace AvatarMP::Features::Persistence

@@ -24,6 +24,7 @@
 #include "shared/rpc/world_time.h"
 #include "shared/rpc/world_weather.h"
 #include "shared/rpc/open_creator.h"
+#include "shared/rpc/set_identity.h"
 #include "shared/rpc/shots.h"
 #include "shared/rpc/arrows.h"
 #include "shared/rpc/damage.h"
@@ -203,6 +204,14 @@ namespace AvatarMP::Core {
                 else if (time.hour >= 0.0f && time.frozen) {
                     Game::FollowSharedTime(time.hour, true);
                 }
+            });
+            // Our character's identity as the server keeps it.
+            net->RegisterRPC<Shared::RPC::SetIdentity>([this](const Shared::RPC::SetIdentity &identity, MafiaNet::Packet *) {
+                std::lock_guard lock(_identityMutex);
+                _identityFirst = identity.firstName;
+                _identityLast  = identity.lastName;
+                _identityAge   = identity.age;
+                _identityClan  = identity.clan;
             });
             // A new account on this server: the character creator, once we are in the world.
             net->RegisterRPC<Shared::RPC::OpenCreator>([this](const Shared::RPC::OpenCreator &open, MafiaNet::Packet *) {

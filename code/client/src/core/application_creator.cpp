@@ -5,11 +5,13 @@
 #include "game/appearance.h"
 #include "game/human_look.h"
 #include "game/player_clone.h"
+#include "shared/rpc/set_identity.h"
 #include "shared/rpc/set_look.h"
 
 #include <gui/manager.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -85,6 +87,10 @@ namespace AvatarMP::Core {
         data["nickname"]  = std::string(_nickname);
         data["firstJoin"] = _creatorFirstJoin;
         data["species"]   = _humanShown ? "human" : "navi";
+        {
+            std::lock_guard lock(_identityMutex);
+            data["identity"] = {{"first", _identityFirst}, {"last", _identityLast}, {"age", _identityAge}, {"clan", _identityClan}};
+        }
 
         // Na'vi: the game's customization features (slots 0x10..0x1F) and outfit pieces (0x100 + key),
         // by slot; the current choice from the look our character wears.
@@ -194,6 +200,25 @@ namespace AvatarMP::Core {
         const auto state = nlohmann::json::parse(arg, nullptr, false);
         bool ok          = false;
         std::string text;
+        // Who the character is: to the server (it checks and keeps it), and kept here for next time.
+        if (!state.is_discarded()) {
+            const auto id = state.value("identity", nlohmann::json::object());
+            Shared::RPC::SetIdentity identity;
+            identity.firstName = id.value("first", std::string());
+            identity.lastName  = id.value("last", std::string());
+            identity.age       = static_cast<uint8_t>(std::clamp(id.value("age", 0), 0, 255));
+            identity.clan      = state.value("species", "") == "navi" ? id.value("clan", std::string()) : std::string();
+            {
+                std::lock_guard lock(_identityMutex);
+                _identityFirst = identity.firstName;
+                _identityLast  = identity.lastName;
+                _identityAge   = identity.age;
+                _identityClan  = identity.clan;
+            }
+            if (auto *net = GetNetworkingEngine()->GetNetworkClient(); net && net->GetConnectionState() == Framework::Networking::PeerState::CONNECTED) {
+                net->BroadcastRPC(identity);
+            }
+        }
         if (!state.is_discarded() && state.value("species", "") == "navi") {
             Shared::Entities::PlayerLook look;
             if ((ok = LookFromCreator(state.value("navi", nlohmann::json::object()).dump(), look))) {

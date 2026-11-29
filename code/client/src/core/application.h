@@ -178,6 +178,10 @@ namespace AvatarMP::Core {
         void SendCreatorData();
         void OnCreatorEvent(const std::string &name, const std::string &arg);
         bool LookFromCreator(const std::string &json, Shared::Entities::PlayerLook &look);
+        // Our character's identity as the server keeps it (Shared::RPC::SetIdentity), for the creator.
+        std::mutex _identityMutex;
+        std::string _identityFirst, _identityLast, _identityClan;
+        int _identityAge = 0;
         int _creatorViewId     = -1;
         bool _creatorWanted    = false;
         bool _creatorFirstJoin = false;

@@ -18,6 +18,11 @@ namespace AvatarMP::Features::Persistence {
         std::string discordId; // linked through Discord's OAuth (verified), empty until then
         Shared::Entities::PlayerLook look;
         std::string humanLook; // the human's parts (F8 Human), one per line; empty: a Na'vi
+        // Who the character is (the creator's identity step); empty / 0 until chosen.
+        std::string firstName;
+        std::string lastName;
+        int age = 0;
+        std::string clan;
         bool hasPosition = false;
         float position[3] {};
         float heading      = 0.0f;
@@ -44,6 +49,7 @@ namespace AvatarMP::Features::Persistence {
         bool SavePosition(const std::string &accountId, const float position[3], float heading);
         bool SaveLook(const std::string &accountId, const Shared::Entities::PlayerLook &look);
         bool SaveHumanLook(const std::string &accountId, const std::string &humanLook);
+        bool SaveIdentity(const std::string &accountId, const std::string &firstName, const std::string &lastName, int age, const std::string &clan);
 
       private:
         bool Exec(const char *sql);

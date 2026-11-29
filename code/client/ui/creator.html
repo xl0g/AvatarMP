@@ -85,6 +85,18 @@
   input[type=range] { -webkit-appearance: none; width: 100%; height: 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.12); outline: none; }
   input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); box-shadow: var(--glow); cursor: pointer; }
 
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; letter-spacing: 0.04em; }
+  .field input { width: 100%; background: var(--glass-2); border: 1px solid var(--line); color: var(--text); border-radius: 10px; padding: 11px 13px; font: inherit; font-size: 15px; transition: border-color 0.12s, box-shadow 0.12s; }
+  .field input:focus { outline: none; border-color: var(--accent); box-shadow: var(--glow); }
+  .field input.bad { border-color: #ff6b7a; }
+  .field .err { color: #ff8a96; font-size: 12px; min-height: 16px; margin-top: 4px; }
+  .age { display: grid; grid-template-columns: 1fr 64px; gap: 14px; align-items: center; }
+  .age output { font-size: 22px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+  .clans { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .clan { text-align: left; padding: 12px 14px; }
+  .clan h3 { margin: 0 0 2px; font-size: 15px; }
+  .clan p { margin: 0; color: var(--muted); font-size: 12px; }
   .search { width: 100%; background: var(--glass-2); border: 1px solid var(--line); color: var(--text); border-radius: 10px; padding: 9px 12px; font: inherit; margin-bottom: 12px; }
   .search:focus { outline: none; border-color: var(--accent); }
 
@@ -142,7 +154,7 @@
   const NAVI_PAGES = [
     { id: 'body', title: 'Body', groups: ['skin color', 'skin stripes', 'bioluminecense body', 'base normal', 'voice'], gender: true },
     { id: 'face', title: 'Face', groups: ['head', 'eye color'], sliders: true },
-    { id: 'style', title: 'Hair & paint', groups: ['hair style', 'hair color', 'hair cap', 'kuru color', 'warpaint face', 'warpaint body', 'warpaint color'] },
+    { id: 'style', title: 'Style', groups: ['hair style', 'hair color', 'hair cap', 'kuru color', 'warpaint face', 'warpaint body', 'warpaint color'] },
     { id: 'outfit', title: 'Outfit', outfit: true },
   ];
   const HUMAN_PAGES = [
@@ -157,12 +169,33 @@
   // The game's 18 face values (PlayerLook::facial): what each one shapes was not mapped yet.
   const FACE_NAMES = [];
 
+  const CLANS = [
+    { id: 'sarentu', name: 'Sarentu', text: 'Travelling traders of the plains.' },
+    { id: 'aranahe', name: 'Aranahe', text: 'Ikran riders of the clouded forest.' },
+    { id: 'zeswa', name: 'Zeswa', text: 'Hunters of the open grasslands.' },
+    { id: 'other', name: 'Another clan', text: 'Your own people, your own story.' },
+  ];
+  // As the server checks it: 2..20 letters, spaces, ' and -.
+  function nameError(v) {
+    v = (v || '').trim();
+    if (!v) return 'Required.';
+    if (!/^[\p{L} '\-]+$/u.test(v)) return "Letters, spaces, ' and - only.";
+    const n = [...v.replace(/[ '\-]/g, '')].length;
+    if (n < 2) return 'At least 2 letters.';
+    if (n > 20) return 'At most 20 letters.';
+    return '';
+  }
+  function identityOk() {
+    const id = state.identity;
+    return !nameError(id.first) && !nameError(id.last) && id.age >= 18 && id.age <= 99 && (state.species !== 'navi' || id.clan);
+  }
+
   let data = null;   // what the game sent (avatarmp.creator)
   let state = null;  // the choices being made
   let step = 0;
 
   function steps() {
-    return [{ id: 'species', title: 'Species' }].concat(state.species === 'human' ? HUMAN_PAGES : NAVI_PAGES).concat([{ id: 'confirm', title: 'Confirm' }]);
+    return [{ id: 'species', title: 'Species' }, { id: 'identity', title: 'Identity' }].concat(state.species === 'human' ? HUMAN_PAGES : NAVI_PAGES).concat([{ id: 'confirm', title: 'Confirm' }]);
   }
   // "item_customization_player_hair_color_003_rnf" in group "hair color" -> "Colour 3 · Rainforest".
   const REGIONS = { rnf: 'Rainforest', tmp: 'Temperate', vlt: 'Veldt' };
@@ -196,7 +229,7 @@
     steps().forEach((s, i) => {
       const b = el('button', i === step ? 'on' : (i < step ? 'done' : ''));
       b.append(el('span', 'n', String(i + 1).padStart(2, '0')), el('span', 't', s.title));
-      b.onclick = () => { step = i; render(); };
+      b.onclick = () => { if (i > 1 && !identityOk()) { step = 1; toast('Your identity first.'); } else step = i; render(); };
       bar.append(b);
     });
   }
@@ -241,8 +274,8 @@
     const page = el('div', 'page on'); main.append(page);
     $('back').style.visibility = step === 0 ? 'hidden' : 'visible';
     $('next').textContent = s.id === 'confirm' ? 'Enter Pandora' : 'Next';
-    $('random').style.visibility = s.id === 'species' || s.id === 'confirm' ? 'hidden' : 'visible';
-    $('hint').textContent = state.species === 'navi' && s.id !== 'species' && s.id !== 'confirm' ? 'Changes show on your character at once.' :
+    $('random').style.visibility = s.id === 'species' || s.id === 'identity' || s.id === 'confirm' ? 'hidden' : 'visible';
+    $('hint').textContent = s.id === 'identity' ? 'The server keeps it for your account.' : state.species === 'navi' && s.id !== 'species' && s.id !== 'confirm' ? 'Changes show on your character at once.' :
                             state.species === 'human' && s.id !== 'species' ? 'Your human appears when you enter Pandora.' : '';
 
     if (s.id === 'species') {
@@ -255,6 +288,36 @@
         grid.append(c);
       });
       page.append(grid);
+    }
+    else if (s.id === 'identity') {
+      const id = state.identity;
+      page.append(el('p', 'lead', state.species === 'navi' ? 'Your name among the People, and the clan you come from.' : 'Your name on the Resistance roster.'));
+      const fields = el('div', 'fields');
+      [['first', 'First name'], ['last', 'Last name']].forEach(([key, title]) => {
+        const f = el('div', 'field'), input = document.createElement('input'), err = el('div', 'err');
+        input.type = 'text'; input.maxLength = 30; input.value = id[key] || ''; input.spellcheck = false;
+        input.placeholder = key === 'first' ? (state.species === 'navi' ? 'Tsu\'tey' : 'Jo') : (state.species === 'navi' ? "te Rongloa" : 'Mendez');
+        const check = () => { const e = id[key] ? nameError(id[key]) : ''; err.textContent = e; input.classList.toggle('bad', !!e); };
+        input.oninput = () => { id[key] = input.value; check(); };
+        f.append(el('label', '', title), input, err); fields.append(f); check();
+      });
+      page.append(fields);
+      page.append(el('h2', '', 'Age'));
+      const age = el('div', 'age'), r = document.createElement('input'), out = el('output', '', id.age);
+      r.type = 'range'; r.min = 18; r.max = 99; r.step = 1; r.value = id.age;
+      r.oninput = () => { id.age = parseInt(r.value, 10); out.textContent = id.age; };
+      age.append(r, out); page.append(age);
+      if (state.species === 'navi') {
+        page.append(el('h2', '', 'Clan'));
+        const clans = el('div', 'clans');
+        CLANS.forEach(c => {
+          const b = el('button', 'card clan' + (id.clan === c.id ? ' on' : ''));
+          b.append(el('h3', '', c.name), el('p', '', c.text));
+          b.onclick = () => { id.clan = c.id; render(); };
+          clans.append(b);
+        });
+        page.append(clans);
+      }
     }
     else if (state.species === 'navi' && s.id !== 'confirm') {
       const def = NAVI_PAGES.find(p => p.id === s.id);
@@ -327,7 +390,11 @@
       page.append(el('p', 'lead', 'Check your choices. The server keeps them for your account.'));
       const dl = el('dl', 'summary');
       const add = (k, v) => dl.append(el('dt', '', k), el('dd', '', v || '—'));
-      add('Name', data.nickname);
+      const idn = state.identity;
+      add('Name', (idn.first || '').trim() + ' ' + (idn.last || '').trim());
+      add('Age', String(idn.age));
+      if (state.species === 'navi') { const c = CLANS.find(c => c.id === idn.clan); add('Clan', c ? c.name : ''); }
+      add('Player', data.nickname);
       add('Species', state.species === 'human' ? 'Human' : "Na'vi");
       if (state.species === 'navi') {
         add('Body', state.navi.male ? 'Male' : 'Female');
@@ -373,7 +440,9 @@
   $('random').onclick = randomize;
   $('back').onclick = () => { if (step > 0) { step--; render(); } };
   $('next').onclick = () => {
+    if (steps()[step].id === 'identity' && !identityOk()) { toast(state.species === 'navi' && !state.identity.clan ? 'Pick your clan.' : 'Check your name.'); render(); return; }
     if (steps()[step].id !== 'confirm') { step++; render(); return; }
+    if (!identityOk()) { step = 1; render(); toast('Your identity is not complete.'); return; }
     if (state.species === 'human' && !state.human.bottom) { toast('Pick trousers first.'); return; }
     $('next').disabled = true;
     send('save', state);
@@ -388,7 +457,9 @@
         species: json.species || 'navi',
         navi: { male: json.navi.male ? 1 : 0, face: (json.navi.face || []).slice(0, 18), chosen: Object.assign({}, json.navi.chosen || {}) },
         human: Object.assign({ tone: 'cau', torso: '01', top: '', bottom: '', mask: '', hair: '' }, json.human.chosen || {}),
+        identity: Object.assign({ first: '', last: '', age: 24, clan: '' }, json.identity || {}),
       };
+      if (!state.identity.age) state.identity.age = 24;
       while (state.navi.face.length < 18) state.navi.face.push(0.5);
       $('eyebrow').textContent = json.firstJoin ? 'New on this server' : 'Character';
       $('next').disabled = false;

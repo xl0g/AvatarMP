@@ -6,15 +6,39 @@
 
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/open_creator.h"
+#include "shared/rpc/set_identity.h"
 #include "shared/rpc/set_look.h"
 
 #include <logging/logger.h>
 #include <networking/network_server.h>
 #include <networking/replication/replication_manager.h>
 
+#include <cctype>
 #include <cmath>
 
 namespace AvatarMP::Features::Player {
+    namespace {
+        // A first or last name: 2..20 characters, letters (any UTF-8 letter byte), spaces, ' and -,
+        // trimmed. Empty when not valid.
+        std::string CleanName(std::string name) {
+            while (!name.empty() && name.back() == ' ') {
+                name.pop_back();
+            }
+            while (!name.empty() && name.front() == ' ') {
+                name.erase(name.begin());
+            }
+            size_t letters = 0;
+            for (const unsigned char c : name) {
+                const bool letter = std::isalpha(c) || c >= 0x80;
+                if (!letter && c != ' ' && c != '\'' && c != '-') {
+                    return {};
+                }
+                letters += letter && (c < 0x80 || c >= 0xC0); // a UTF-8 sequence counts once
+            }
+            return letters >= 2 && letters <= 20 && name.size() <= 60 ? name : std::string();
+        }
+    } // namespace
+
     PlayerModule::PlayerModule(Server &server, Bot::BotModule &bot, Recording::RecordingService &recording): _server(server), _bot(bot), _recording(recording) {}
 
     std::string PlayerModule::AccountOf(MafiaNet::PeerGuid guid) {
@@ -58,6 +82,21 @@ namespace AvatarMP::Features::Player {
                 _server.PostToTick([this, senderId, part = relayed.part, data = payload.data]() {
                     _bot.OnAnimationState(senderId, part, data);
                 });
+            });
+            // Who a player's character is (the creator): checked, kept for their account.
+            net->RegisterRPC<Shared::RPC::SetIdentity>([this](const Shared::RPC::SetIdentity &payload, Sender sender, EntityWorld &world) {
+                const auto player = world.Read<Shared::Entities::PlayerEntity>(sender.Avatar());
+                if (!player) {
+                    return;
+                }
+                const std::string first = CleanName(payload.firstName), last = CleanName(payload.lastName);
+                const bool clanOk       = payload.clan.empty() || payload.clan == "sarentu" || payload.clan == "aranahe" || payload.clan == "zeswa" || payload.clan == "other";
+                if (first.empty() || last.empty() || payload.age < 18 || payload.age > 99 || !clanOk) {
+                    Framework::Logging::GetLogger("AvatarMP")->warn("{}: identity refused ({} {}, {}, {})", player->nickname, payload.firstName, payload.lastName, payload.age, payload.clan);
+                    return;
+                }
+                _store.SaveIdentity(AccountOf(player->ownerGUID), first, last, payload.age, payload.clan);
+                Framework::Logging::GetLogger("AvatarMP")->info("{} is {} {}, {}{}", player->nickname, first, last, payload.age, payload.clan.empty() ? "" : ", clan " + payload.clan);
             });
             // A player's look from the appearance editor: kept, and sent to everyone.
             net->RegisterRPC<Shared::RPC::SetLook>([this](const Shared::RPC::SetLook &payload, Sender sender, EntityWorld &world) {
@@ -120,8 +159,19 @@ namespace AvatarMP::Features::Player {
                 // Reported by the client, not verified: kept apart from a linked one (OAuth) later.
             }
             _store.Save(*stored);
+            // Their identity as kept, for the creator to start from.
+            if (stored->age > 0) {
+                if (auto *net = _server.GetNetworkingEngine()->GetNetworkServer()) {
+                    Shared::RPC::SetIdentity identity;
+                    identity.firstName = stored->firstName;
+                    identity.lastName  = stored->lastName;
+                    identity.age       = static_cast<uint8_t>(stored->age);
+                    identity.clan      = stored->clan;
+                    net->SendRPC(identity, MafiaNet::ToGuid(info.guid));
+                }
+            }
             // No look kept for this account: its first time here, the client opens the creator.
-            if (!(known && stored->look.known) && stored->humanLook.empty()) {
+            if ((!(known && stored->look.known) && stored->humanLook.empty()) || stored->age == 0) {
                 if (auto *net = _server.GetNetworkingEngine()->GetNetworkServer()) {
                     Shared::RPC::OpenCreator open;
                     net->SendRPC(open, MafiaNet::ToGuid(info.guid));
