@@ -98,17 +98,23 @@ namespace AvatarMP::Core::ScriptNatives {
                 Throw(isolate, "Character.setLook: expected {male, face, chosen}");
                 return;
             }
-            const auto in    = ToJson(isolate, args[0]);
+            const auto in = ToJson(isolate, args[0]);
+            if (!in.is_object()) {
+                Throw(isolate, "Character.setLook: expected {male, face, chosen}");
+                return;
+            }
             const bool share = args.Length() < 2 || args[1]->BooleanValue(isolate);
             Shared::Entities::PlayerLook look;
             look.known  = 1;
-            look.isMale = in.value("male", true) ? 1 : 0;
-            const auto face = in.value("face", nlohmann::json::array());
+            const auto male = in.contains("male") ? in["male"] : nlohmann::json(true);
+            look.isMale     = (male.is_boolean() ? male.get<bool>() : male.is_number() ? male.get<double>() != 0.0 : true) ? 1 : 0;
+            const auto face = in.contains("face") && in["face"].is_array() ? in["face"] : nlohmann::json::array();
             for (size_t i = 0; i < face.size() && i < std::size(look.facial); ++i) {
                 look.facial[i] = face[i].is_number() ? face[i].get<float>() : 0.5f;
             }
             const auto catalog = Game::GetCatalog();
-            for (const auto &[slot, name] : in.value("chosen", nlohmann::json::object()).items()) {
+            const auto chosen = in.contains("chosen") && in["chosen"].is_object() ? in["chosen"] : nlohmann::json::object();
+            for (const auto &[slot, name] : chosen.items()) {
                 if (!name.is_string() || name.get<std::string>().empty() || look.itemCount >= Shared::Entities::PlayerLook::kMaxItems) {
                     continue;
                 }
@@ -198,6 +204,23 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(Game::SetHudPiece(*name, args[1]->BooleanValue(isolate)));
         }
 
+        // No C++ exception may leave a native: unwinding through V8 and the CEF pump that runs it left
+        // CEF broken for the session (every later pump faulted at libcef+4bf1d88). A JS error instead.
+        template <v8::FunctionCallback Native>
+        void Guarded(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            try {
+                Native(args);
+            }
+            catch (const std::exception &e) {
+                Trace("scripting: a native threw: %s", e.what());
+                Throw(args.GetIsolate(), e.what());
+            }
+            catch (...) {
+                Trace("scripting: a native threw");
+                Throw(args.GetIsolate(), "native error");
+            }
+        }
+
         void Object(v8::Isolate *isolate, v8::Local<v8::Context> context, const char *name, std::initializer_list<std::pair<const char *, v8::FunctionCallback>> methods) {
             v8::Local<v8::Object> object = v8::Object::New(isolate);
             for (const auto &[method, callback] : methods) {
@@ -208,10 +231,10 @@ namespace AvatarMP::Core::ScriptNatives {
     } // namespace
 
     void Register(v8::Isolate *isolate, v8::Local<v8::Context> context) {
-        Object(isolate, context, "Character", {{"isReady", IsReady}, {"getCatalog", GetCatalog}, {"getLook", GetLook}, {"setLook", SetLook}});
-        Object(isolate, context, "Human", {{"getParts", GetParts}, {"play", Play}, {"stop", Stop}, {"isPlaying", IsPlaying}});
-        Object(isolate, context, "Camera", {{"portrait", Portrait}});
-        Object(isolate, context, "Hud", {{"setVisible", HudSetVisible}, {"isVisible", HudIsVisible}, {"setPiece", HudSetPiece}});
+        Object(isolate, context, "Character", {{"isReady", Guarded<IsReady>}, {"getCatalog", Guarded<GetCatalog>}, {"getLook", Guarded<GetLook>}, {"setLook", Guarded<SetLook>}});
+        Object(isolate, context, "Human", {{"getParts", Guarded<GetParts>}, {"play", Guarded<Play>}, {"stop", Guarded<Stop>}, {"isPlaying", Guarded<IsPlaying>}});
+        Object(isolate, context, "Camera", {{"portrait", Guarded<Portrait>}});
+        Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});
         Trace("scripting: Character, Human, Camera and Hud natives registered");
     }
 } // namespace AvatarMP::Core::ScriptNatives
