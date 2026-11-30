@@ -1,0 +1,158 @@
+// Roleplay example - client script.
+// The server decides who you are (rp:apply) and when to make a character (rp:openCreator);
+// this script shows the creator page and wears looks through the game natives:
+//   Character.isReady/getCatalog/getLook/setLook, Human.getParts/play/stop/isPlaying.
+
+const CREATOR_URL = "fw://resources/roleplay/client/creator.html";
+
+let view = -1;
+let opening = null;    // what the server sent with rp:openCreator
+let wornBefore = null; // the look to go back to when the creator closes unsaved
+let wasHuman = false;
+
+function whenReady(fn) {
+    if (Character.isReady()) {
+        fn();
+        return;
+    }
+    const timer = setInterval(() => {
+        if (Character.isReady()) {
+            clearInterval(timer);
+            fn();
+        }
+    }, 500);
+}
+
+function humanParts(h) {
+    const parts = [];
+    if (h.mask) parts.push(h.mask);
+    parts.push(h.bottom);
+    parts.push(`g_rst_upperbody_${h.torso || "01"}_${h.tone || "cau"}_m`);
+    if (h.top) parts.push(h.top);
+    if (h.hair) parts.push(h.hair);
+    return parts;
+}
+
+// Human.play respawns the human: not again for the parts already worn.
+let humanWorn = "";
+function playHuman(parts) {
+    const key = parts.join(",");
+    if (key === humanWorn && Human.isPlaying()) return;
+    humanWorn = key;
+    Human.play(parts);
+}
+
+// Wears a saved character: {species, navi: {male, face, chosen}, human: {tone, torso, top, bottom, mask, hair}}.
+function wear(character) {
+    if (character.species === "human" && character.human && character.human.bottom) {
+        playHuman(humanParts(character.human));
+        return;
+    }
+    if (Human.isPlaying()) Human.stop();
+    if (character.navi) Character.setLook(character.navi, true);
+}
+
+// Page events (callEvent) arrive parsed; accept JSON text too.
+const parsed = (payload) => (typeof payload === "string" ? JSON.parse(payload) : payload);
+
+function closeCreator() {
+    Camera.portrait(false);
+    if (view >= 0) {
+        Web.destroyView(view);
+        view = -1;
+    }
+}
+
+function openCreator(data) {
+    opening = data || {};
+    if (view >= 0) {
+        Web.focusView(view);
+        return;
+    }
+    wornBefore = Character.getLook();
+    wasHuman = Human.isPlaying();
+    view = Web.createView(CREATOR_URL, { focus: true, visible: true });
+    // Facing the character, who stands right of the panel.
+    Camera.portrait(true, { distance: 4.2, height: 1.7, side: 1.4 });
+    console.log(`[ROLEPLAY] creator opened (view ${view})`);
+
+    Web.on(view, "ready", () => {
+        const saved = opening.character || {};
+        const look = Character.getLook();
+        const parts = Human.getParts();
+        Web.emit(view, "rp:data", {
+            nickname: opening.nickname || "",
+            firstJoin: !!opening.firstJoin,
+            species: saved.species || (Human.isPlaying() ? "human" : "navi"),
+            identity: saved.identity || null,
+            navi: {
+                male: saved.navi ? saved.navi.male : look.male,
+                face: saved.navi ? saved.navi.face : look.face,
+                chosen: saved.navi ? saved.navi.chosen : look.chosen,
+                groups: Character.getCatalog(),
+            },
+            human: Object.assign({}, parts, { chosen: saved.human || {} }),
+        });
+    });
+
+    // A preview: worn here only, not sent to anyone. The page sends one per change; the same look twice is skipped.
+    let lastPreview = "";
+    const previewOnce = (kind, payload, wearIt) => {
+        try {
+            const look = parsed(payload);
+            const key = kind + JSON.stringify(look);
+            if (key === lastPreview) return;
+            lastPreview = key;
+            wearIt(look);
+        } catch (e) {
+            console.log(`[ROLEPLAY] bad ${kind} preview: ${e}`);
+        }
+    };
+    Web.on(view, "navi", (payload) => previewOnce("navi", payload, (look) => {
+        if (Human.isPlaying()) Human.stop();
+        Character.setLook(look, false);
+    }));
+    Web.on(view, "human", (payload) => previewOnce("human", payload, (look) => {
+        if (look.bottom) playHuman(humanParts(look));
+    }));
+
+    Web.on(view, "close", () => {
+        if (!wasHuman && Human.isPlaying()) Human.stop();
+        if (wornBefore && wornBefore.known) Character.setLook(wornBefore, false);
+        closeCreator();
+    });
+
+    // The server checks and keeps it, then answers rp:saved.
+    Web.on(view, "save", (json) => {
+        try {
+            Events.emitServer("rp:save", parsed(json));
+        } catch (e) {
+            console.log(`[ROLEPLAY] bad save: ${e}`);
+        }
+    });
+}
+
+// Roleplay: none of the game's own HUD (compass, tutorials, rewards, quest popups).
+whenReady(() => Hud.setVisible(false));
+
+Events.on("rp:openCreator", (data) => whenReady(() => openCreator(data)));
+
+Events.on("rp:apply", (character) => whenReady(() => wear(character)));
+
+Events.on("rp:saved", (result) => {
+    if (view >= 0) Web.emit(view, "rp:saved", { ok: !!result.ok, text: result.text || "" });
+    if (result.ok) {
+        wear(result.character);
+        closeCreator();
+    }
+});
+
+// "/character" in the chat: ask the server to reopen the creator.
+Events.on("chatSend", (text) => {
+    if (typeof text === "string" && text.trim() === "/character") {
+        Events.emitServer("rp:edit", {});
+        return false;
+    }
+});
+
+console.log("[ROLEPLAY] client started");

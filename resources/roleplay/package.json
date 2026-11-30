@@ -1,0 +1,11 @@
+{
+  "name": "roleplay",
+  "version": "0.1.0",
+  "description": "Example roleplay resource: character creation on first join, identities and looks saved per account",
+  "mafiahub": {
+    "server": "server/main.js",
+    "client": "client/main.js",
+    "files": ["client/main.js", "client/creator.html"],
+    "priority": 20
+  }
+}
