@@ -316,6 +316,8 @@ namespace AvatarMP::Game {
                    "retarget off\n"
                    "s unnpc hum_r\n";
         }
+
+        bool gHumanUp = false; // a human of ours follows the Na'vi (hum_r / hum_a)
     } // namespace
 
     void PlayHumanWithLook(const std::vector<std::string> &parts) {
@@ -323,7 +325,10 @@ namespace AvatarMP::Game {
         for (const auto &part : parts) {
             list += " " + part;
         }
-        std::string script = TeardownScript();
+        // A human already up (new clothes): the new one is made while the old one stays, the follow and
+        // the retarget move over to it, then the old one goes. The Na'vi is never shown in between.
+        const bool swap    = gHumanUp;
+        std::string script = swap ? std::string("s let hum_o hum_r\n") : TeardownScript();
         script += std::string("s npc ") + kHumanConfig + "\n";
         script += "s look set npca" + list + "\n"; // same server tick: before the client builds the replica
         script += "s let hum_r npcr\n"
@@ -332,11 +337,16 @@ namespace AvatarMP::Game {
                   "pickguid hum_a\n"
                   "retarget ca local 0.72\n"
                   "s rfollow hum_a me\n";
+        if (swap) {
+            script += "s unnpc hum_o\n";
+        }
+        gHumanUp = true;
         Core::LiveConsole::Submit(script);
         Core::Trace("human look: play as a human with%s", list.c_str());
     }
 
     void StopHumanPlayer() {
+        gHumanUp = false;
         Core::LiveConsole::Submit(TeardownScript());
         Core::Trace("human look: back to the Na'vi");
     }

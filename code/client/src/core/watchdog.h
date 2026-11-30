@@ -8,4 +8,7 @@ namespace AvatarMP::Core::Watchdog {
     void Start();
     // Main thread, every frame.
     void Beat();
+    // The game server's tick (ProfileSlot::ServerTick): when it stops for 8 s while the main loop
+    // runs, the same stacks go to AvatarMP/server_stall_<hhmmss>.log. Once per stall.
+    void ServerBeat();
 } // namespace AvatarMP::Core::Watchdog

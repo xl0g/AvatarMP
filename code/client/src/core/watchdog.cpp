@@ -14,6 +14,8 @@
 namespace AvatarMP::Core::Watchdog {
     namespace {
         std::atomic<ULONGLONG> gLastBeat {0};
+        std::atomic<ULONGLONG> gLastServerBeat {0};
+        constexpr ULONGLONG kServerStallMs = 8000;
         std::atomic_bool gStarted {false};
         constexpr ULONGLONG kFrozenMs   = 5000;
         constexpr int kMaxThreads       = 256;
@@ -61,18 +63,18 @@ namespace AvatarMP::Core::Watchdog {
             return taken;
         }
 
-        void Write(int taken, ULONGLONG frozenFor) {
+        void Write(int taken, ULONGLONG frozenFor, const char *kind = "freeze", const char *what = "main loop") {
             SYSTEMTIME now;
             GetLocalTime(&now);
             char path[MAX_PATH];
-            std::snprintf(path, sizeof(path), "%s\\freeze_%02u%02u%02u.log", gProjectPath.c_str(), now.wHour, now.wMinute, now.wSecond);
+            std::snprintf(path, sizeof(path), "%s\\%s_%02u%02u%02u.log", gProjectPath.c_str(), kind, now.wHour, now.wMinute, now.wSecond);
             const HANDLE file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (file == INVALID_HANDLE_VALUE) {
                 return;
             }
             char line[256];
             DWORD written = 0;
-            int n = std::snprintf(line, sizeof(line), "main loop silent for %llu ms; %d threads\r\n", static_cast<unsigned long long>(frozenFor), taken);
+            int n = std::snprintf(line, sizeof(line), "%s silent for %llu ms; %d threads\r\n", what, static_cast<unsigned long long>(frozenFor), taken);
             WriteFile(file, line, n, &written, nullptr);
             for (int t = 0; t < taken; ++t) {
                 n = std::snprintf(line, sizeof(line), "thread %lu:\r\n", gStacks[t].id);
@@ -88,11 +90,23 @@ namespace AvatarMP::Core::Watchdog {
         }
 
         void Watch() {
-            bool dumped = false;
+            bool dumped = false, serverDumped = false;
             for (;;) {
                 Sleep(1000);
                 const ULONGLONG last = gLastBeat.load();
                 const ULONGLONG now  = GetTickCount64();
+                const ULONGLONG server = gLastServerBeat.load();
+                if (server && last && now - last < kFrozenMs && now - server >= kServerStallMs) {
+                    if (!serverDumped) {
+                        serverDumped    = true;
+                        const int taken = TakeStacks(GetCurrentThreadId());
+                        Write(taken, now - server, "server_stall", "game server tick");
+                        Trace("watchdog: the game server's tick stopped %llu ms ago: stacks in server_stall_*.log", static_cast<unsigned long long>(now - server));
+                    }
+                }
+                else if (server && now - server < kServerStallMs) {
+                    serverDumped = false;
+                }
                 if (!last || now - last < kFrozenMs) {
                     dumped = false;
                     continue;
@@ -116,5 +130,9 @@ namespace AvatarMP::Core::Watchdog {
 
     void Beat() {
         gLastBeat = GetTickCount64();
+    }
+
+    void ServerBeat() {
+        gLastServerBeat = GetTickCount64();
     }
 } // namespace AvatarMP::Core::Watchdog

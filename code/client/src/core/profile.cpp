@@ -1,4 +1,5 @@
 #include "profile.h"
+#include "watchdog.h"
 
 #include <cstdio>
 
@@ -14,6 +15,9 @@ namespace AvatarMP::Core {
         const int i = static_cast<int>(slot);
         gTicks[i].fetch_add(ticks, std::memory_order_relaxed);
         gCalls[i].fetch_add(1, std::memory_order_relaxed);
+        if (slot == ProfileSlot::ServerTick) {
+            Watchdog::ServerBeat();
+        }
     }
 
     std::string ProfileReport() {
