@@ -959,6 +959,8 @@ namespace AvatarMP::Core {
             else {
                 Framework::External::ImGUI::Widgets::DrawCornerText(Framework::External::ImGUI::Widgets::CORNER_LEFT_BOTTOM, "player: none");
             }
+            // Before the loading screen returns: CEF starts behind it, so pages are up when it fades.
+            UpdateWebUi();
             if (_loading) {
                 DrawLoadingScreen();
                 return;
@@ -969,7 +971,6 @@ namespace AvatarMP::Core {
                 DrawWorldGizmo();
                 DrawWorldEditor();
             }
-            UpdateWebUi();
             // The keeper's time to the server, every 5 s.
             if (_timeKeeper.load() && GetTickCount64() - _timeReportAt >= 5000) {
                 _timeReportAt = GetTickCount64();
