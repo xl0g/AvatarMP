@@ -110,6 +110,7 @@ namespace AvatarMP::Features::Rules {
         struct Newcomer {
             MafiaNet::PeerGuid owner;
             std::string nickname;
+            uint64_t id;
         };
         std::vector<Newcomer> newcomers;
         replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
@@ -123,12 +124,13 @@ namespace AvatarMP::Features::Rules {
             }
             // Once in the world (a position sent).
             if (player->position != glm::vec3(0.0f) && std::find(_rulesSent.begin(), _rulesSent.end(), id) == _rulesSent.end()) {
-                newcomers.push_back({player->ownerGUID, player->nickname});
+                newcomers.push_back({player->ownerGUID, player->nickname, id});
                 _rulesSent.push_back(id);
             }
         });
         for (const auto &newcomer : newcomers) {
             net->SendRPC(rules, MafiaNet::ToGuid(newcomer.owner));
+            _server.EmitPlayerEvent("playerReady", newcomer.id); // in the world: scripts can talk to it
             Framework::Logging::GetLogger("AvatarMP")->info("Rules sent to {} (pvp {}, shot scale {:.2f}, arrow {:.0f}, hud {})", newcomer.nickname, rules.pvp, rules.shotScale, rules.arrowDamage, rules.hud);
         }
         // The time keeper: the one there is, else the first player in the world.

@@ -1,5 +1,8 @@
 #include "server.h"
 
+#include <chrono>
+#include <cstdlib>
+
 #include "features/world/world_module.h"
 #include "features/api/api_module.h"
 #include "features/bot/bot_module.h"
@@ -8,8 +11,11 @@
 #include "features/player/player_module.h"
 #include "features/recording/recording_service.h"
 #include "features/rules/rules_module.h"
+#include "shared/features/player/player_entity.h"
 
 #include <logging/logger.h>
+#include <integrations/server/scripting/module.h>
+#include <scripting/engine_scope.h>
 
 namespace AvatarMP {
     // The modules are complete types only here.
@@ -72,6 +78,32 @@ namespace AvatarMP {
         _player->UpdateInfo();
         _rules->Update();
         _world->Update();
+        WatchResourceFiles();
+    }
+
+    // Development mode (opts.developmentMode): the resource manager reloads a resource whose files
+    // changed, and sends it to the clients again, but only polls when the integration asks it to.
+    void Server::WatchResourceFiles() {
+        if (!std::getenv("AVATARMP_DEV_RESOURCES")) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now - _lastFileWatch < std::chrono::seconds(1)) {
+            return;
+        }
+        _lastFileWatch = now;
+        PostToScripts([this]() {
+            auto *module = GetScriptingModule();
+            if (!module || !module->GetResourceManager()) {
+                return;
+            }
+            if (!_fileWatchOn) {
+                module->SetDevMode(true); // opts.developmentMode alone left the manager's devMode off
+                _fileWatchOn = true;
+                Framework::Logging::GetLogger("AvatarMP")->info("resources: reloaded when their files change (AVATARMP_DEV_RESOURCES)");
+            }
+            module->GetResourceManager()->ProcessFileWatch();
+        });
     }
 
     void Server::OnChatMessage(uint64_t senderNetworkId, const std::string &text, EntityWorld &world) {
@@ -87,7 +119,30 @@ namespace AvatarMP {
         _world->OnPlayerConnect(info.guid);
     }
 
+    void Server::EmitPlayerEvent(const char *eventName, uint64_t playerId) {
+        PostToScripts([this, name = std::string(eventName), playerId]() {
+            auto *module = GetScriptingModule();
+            auto *engine = module ? module->GetEngine() : nullptr;
+            auto *manager = module ? module->GetResourceManager() : nullptr;
+            if (!engine || !manager || !engine->IsInitialized()) {
+                return;
+            }
+            Framework::Scripting::EngineScope scope(engine);
+            std::vector<v8::Local<v8::Value>> args {WrapScriptPlayer(scope.Isolate(), playerId)};
+            manager->GetEvents().EmitReserved(scope.Isolate(), scope.Context(), name, args);
+        });
+    }
+
     void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid, EntityWorld &world) {
+        uint64_t avatar = 0;
+        world.ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
+            if (player->ownerGUID == guid) {
+                avatar = player.Id();
+            }
+        });
+        if (avatar) {
+            EmitPlayerEvent("playerDisconnect", avatar);
+        }
         _player->OnPlayerDisconnect(guid, world);
     }
 } // namespace AvatarMP

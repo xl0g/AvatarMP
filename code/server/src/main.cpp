@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "core/server.h"
 
 #include "shared/constants.h"
@@ -24,6 +25,9 @@ int main(int argc, char **argv) {
     opts.rpcIdentifierSalt = AVATARMP_RPC_IDENTIFIER_SALT;
 #endif
     opts.enableSignals = true;
+    // Resources reloaded when their files change, on the server and on every client
+    // (scripts/run_server.sh sets it; leave it unset on a public server).
+    opts.developmentMode = std::getenv("AVATARMP_DEV_RESOURCES") != nullptr;
     // The session's rules (server.json "mod"), sent to every player (Shared::RPC::GameRules).
     using Framework::Utils::ConfigField;
     using Framework::Utils::ConfigFieldType;

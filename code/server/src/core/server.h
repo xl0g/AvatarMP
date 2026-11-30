@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 #include <integrations/server/instance.h>
 #include <networking/replication/world.h>
 
@@ -63,7 +65,16 @@ namespace AvatarMP {
         // run at the start of the next PostUpdate.
         void PostToTick(std::function<void()> task);
 
+        // To the resources' scripts (Events.on), with the player's Player object: "playerConnect" (an
+        // avatar was made for a connection), "playerReady" (in the world), "playerDisconnect". Any
+        // thread: run on the script thread.
+        void EmitPlayerEvent(const char *eventName, uint64_t playerId);
+
       private:
+        void WatchResourceFiles();
+        std::chrono::steady_clock::time_point _lastFileWatch {};
+        bool _fileWatchOn = false; // script thread
+
         void RunTickTasks();
         std::mutex _tickTasksMutex;
         std::vector<std::function<void()>> _tickTasks;
