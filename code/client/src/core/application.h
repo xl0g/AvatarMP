@@ -27,6 +27,19 @@ namespace AvatarMP::Core {
         void PostUpdate() override;
         void PreShutdown() override;
 
+        // Client scripts get the game's building blocks (core/script_natives.h).
+        void ModuleRegister(Framework::Scripting::Engine *engine) override;
+        // For the script natives: our look (worn, false if none yet), a look worn (share: kept in
+        // look.bin and sent to the server, which gives it to everyone), whether views can be made,
+        // and the human (empty parts: back to the Na'vi).
+        bool WornLook(Shared::Entities::PlayerLook &look) const;
+        void WearLook(const Shared::Entities::PlayerLook &look, bool share);
+        bool CanShowScriptViews();
+        void PlayHuman(const std::vector<std::string> &parts);
+        bool IsPlayingHuman() const {
+            return _humanShown;
+        }
+
         void OnConnectionFinalized(float serverTickRate) override;
         void OnConnectionClosed() override;
 
@@ -44,9 +57,7 @@ namespace AvatarMP::Core {
         void SetWebUi(int mode);
         // A fault while it was drawn (hooks/swap_chain.cpp): the panel is off for the session.
         void DisableWebUi(const char *why);
-        // The character creator (ui/creator.html, core/application_creator.cpp): from F8, the live
-        // console, or the server for a new account.
-        void OpenCreator(bool firstJoin);
+
         // Whether the overlay owns the keyboard and mouse (its window or the chat line is open).
         bool OverlayWantsInput() const {
             return OverlayHasInput();
@@ -111,6 +122,8 @@ namespace AvatarMP::Core {
         void Connect();
         // Whether the overlay currently owns the keyboard and mouse.
         bool OverlayHasInput() const;
+        // A web view of a resource's (or ours) has the keyboard: it gets the mouse and keys.
+        bool ScriptViewFocused() const;
 
         std::unique_ptr<Framework::Input::WindowInput> _input = std::make_unique<Framework::Input::WindowInput>();
 
@@ -173,20 +186,6 @@ namespace AvatarMP::Core {
         // CEF is started once the renderer is up; the page talks through window.callEvent and is
         // sent the world's state with EvaluateScript.
         void UpdateWebUi();
-        void UpdateCreator();
-        void ShowCreator(bool show);
-        void SendCreatorData();
-        void OnCreatorEvent(const std::string &name, const std::string &arg);
-        bool LookFromCreator(const std::string &json, Shared::Entities::PlayerLook &look);
-        // Our character's identity as the server keeps it (Shared::RPC::SetIdentity), for the creator.
-        std::mutex _identityMutex;
-        std::string _identityFirst, _identityLast, _identityClan;
-        int _identityAge = 0;
-        int _creatorViewId     = -1;
-        bool _creatorWanted    = false;
-        bool _creatorFirstJoin = false;
-        bool _creatorVisible   = false;
-        bool _creatorReady     = false; // its page said ready
         void OnWebUiEvent(const std::string &name, const std::string &payload);
         void SendWebUiState(bool full);
         bool _webStarted   = false;

@@ -13,6 +13,7 @@
 #include "game/bridge/core_services.h"
 #include "game/camera.h"
 #include "game/human_camera.h"
+#include "game/hud.h"
 #include "game/local_player.h"
 #include "game/mounts.h"
 #include "game/native_mount.h"
@@ -108,12 +109,7 @@ namespace AvatarMP::Core::GameModule {
             gServices.setStrictMode        = &SetStrictMode;
             gServices.webUi                = [](int mode) {
                 if (auto *app = gApplication.get()) {
-                    if (mode == 2) {
-                        app->OpenCreator(false);
-                    }
-                    else {
-                        app->SetWebUi(mode);
-                    }
+                    app->SetWebUi(mode);
                 }
             };
             return &gServices;
@@ -201,6 +197,7 @@ namespace AvatarMP::Core::GameModule {
         Game::InitLocalPlayer();
         Game::InitServerWorld();
         Game::InitCamera();
+        Game::InitPortraitCamera();
         Game::InitPuppetAnimation();
         Game::InitNativePlayers();
         // The native mount steps check their functions' first bytes once, now: later, a call trace

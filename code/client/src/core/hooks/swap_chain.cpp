@@ -14,6 +14,7 @@
 #include "core/application.h"
 #include "core/dump.h"
 #include "core/trace.h"
+#include "core/web_guard.h"
 
 #include "shared/constants.h"
 #include "shared/version.h"
@@ -194,6 +195,7 @@ namespace {
     }
 
     void StartApplication(IDXGISwapChain3 *swapChain) {
+        AvatarMP::Core::WebGuard::Install();
         const char *source = nullptr;
         auto *queue        = PresentQueue(swapChain, source);
         static bool reported = false;
@@ -333,7 +335,10 @@ namespace {
             app->FlushInput();
             {
                 AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Update);
+                AvatarMP::Core::WebGuard::EnterPump();
                 app->Update();
+                AvatarMP::Core::WebGuard::LeavePump();
+                AvatarMP::Core::WebGuard::Rearm(app->GetWebManager());
             }
             {
                 AvatarMP::Core::ProfileScope scope(AvatarMP::Core::ProfileSlot::Render);

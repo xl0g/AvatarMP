@@ -5,7 +5,9 @@
 #include "project_path.h"
 #include "trace.h"
 
+#include "game/camera.h"
 #include "game/human_look.h"
+#include "game/hud.h"
 #include "game/keep_store.h"
 #include "game/mounts.h"
 #include "game/player_clone.h"
@@ -842,10 +844,29 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 Game::FollowSharedWeather(state, !(words.size() > 2 && words[2] == "blend"));
                 Out("  weather %d requested", state);
             }
+            else if (cmd == "portrait") {
+                // portrait on|off [distance height side]: the creator's camera (game/camera.h).
+                const bool on = words.size() > 1 && words[1] == "on";
+                const float d = words.size() > 2 ? static_cast<float>(std::atof(words[2].c_str())) : 4.2f;
+                const float h = words.size() > 3 ? static_cast<float>(std::atof(words[3].c_str())) : 1.7f;
+                const float x = words.size() > 4 ? static_cast<float>(std::atof(words[4].c_str())) : 1.4f;
+                Game::SetPortraitCamera(on, d, h, x);
+                Out("  portrait camera %s", on ? "on" : "off");
+            }
+            else if (cmd == "hud") {
+                // hud on|off: the game's whole HUD (game/hud.h); hud <piece> on|off: one piece of it.
+                if (words.size() == 2) {
+                    Game::SetHudHidden(words[1] == "off");
+                    Out("  game HUD %s", words[1] == "off" ? "hidden" : "shown");
+                }
+                else if (words.size() == 3) {
+                    Out("  piece %s: %s", words[1].c_str(), Game::SetHudPiece(words[1].c_str(), words[2] == "on") ? "set" : "not found");
+                }
+            }
             else if (cmd == "webui") {
-                // webui on|off|toggle|creator: the F6 web panel (core/application.h SetWebUi), or the creator.
+                // webui on|off|toggle: the F6 web panel (core/application.h SetWebUi).
                 const std::string mode = words.size() > 1 ? words[1] : "toggle";
-                Core::WebUi(mode == "on" ? 1 : mode == "off" ? 0 : mode == "creator" ? 2 : -1);
+                Core::WebUi(mode == "on" ? 1 : mode == "off" ? 0 : -1);
                 Out("  web panel %s requested", mode.c_str());
             }
             else if (cmd == "shadertest") {

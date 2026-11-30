@@ -1,0 +1,21 @@
+#pragma once
+
+#include <v8.h>
+
+// The game's own building blocks for client scripts (resources' client/*.js), as globals:
+//   Character.isReady()            in the world, and web views can be made (Web.createView)
+//   Character.getCatalog()         the Na'vi's customization groups: [{slot, name, outfit, items: [{id, label}]}]
+//   Character.getLook()            {known, male, face[18], chosen: {slot: item id}}
+//   Character.setLook(look, share) worn at once; share (default true): kept and sent to everyone else
+//   Human.getParts()               the human parts the game has loaded: {skin, top, bottom, mask, hair}
+//   Human.play(parts)              play as a human wearing these parts (docs/re/human_looks.md)
+//   Human.stop()                   back to the Na'vi
+//   Human.isPlaying()
+//   Camera.portrait(on, {distance, height, side}?)  a fixed camera facing the player (a creator's view)
+//   Hud.setVisible(on) / Hud.isVisible()  the game's whole HUD: compass, bars, tutorials, notifications
+//   Hud.setPiece(name, enabled)           one piece of it ("Compass", "Tutorials", "QuestTracker"...)
+// What a server does with them (character creation, identities, saving) is the resource's: see
+// resources/roleplay.
+namespace AvatarMP::Core::ScriptNatives {
+    void Register(v8::Isolate *isolate, v8::Local<v8::Context> context);
+} // namespace AvatarMP::Core::ScriptNatives

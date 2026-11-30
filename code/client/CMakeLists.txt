@@ -28,6 +28,7 @@ set(AVATARMP_GAME_FILES
     src/game/relay_probe.cpp
     src/game/retarget.cpp
     src/game/human_look.cpp
+    src/game/hud.cpp
     src/game/state_probe.cpp
 )
 add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})
@@ -47,7 +48,8 @@ set(AVATARMP_CLIENT_FILES
     src/core/game_module.cpp
     src/core/baseline_save.cpp
     src/core/application.cpp
-    src/core/application_creator.cpp
+    src/core/script_natives.cpp
+    src/core/web_guard.cpp
     src/core/profile.cpp
     ../shared/register_entities.cpp
     src/core/dump.cpp

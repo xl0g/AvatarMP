@@ -4,10 +4,18 @@
 
 #include "patterns.h"
 
+#include "local_player.h"
+
+#include "core/crash.h"
 #include "core/trace.h"
 
+#include <MinHook.h>
+
+#include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 
 namespace AvatarMP::Game {
     namespace {
@@ -49,7 +57,222 @@ namespace AvatarMP::Game {
                 return false;
             }
         }
+        // --- Portrait camera ---
+
+        constexpr uintptr_t kUpdateClientViewRva = 0x3680CC0;
+        constexpr uintptr_t kDescriptor          = 0x000; // camera-to-world: right, up, forward, position rows
+        constexpr uintptr_t kDescriptorSecond    = 0x120;
+        constexpr uintptr_t kDescriptorLocal     = 0x0E4; // position less its sector (float[3])
+
+        struct Portrait {
+            bool on        = false;
+            bool hasSide   = false;
+            float distance = 4.0f, height = 1.6f, side = 0.0f;
+            float from[2] {};   // horizontal direction from the character towards the camera
+            float center[2] {}; // where the model shows, from the entity's position (x, z)
+        };
+        std::mutex gPortraitMutex;
+        Portrait gPortrait;
+
+        using UpdateClientView_t                     = void(__fastcall *)(uintptr_t);
+        UpdateClientView_t UpdateClientView_original = nullptr;
+
+        void Normalize(float v[3]) {
+            const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (l > 1e-5f) {
+                v[0] /= l, v[1] /= l, v[2] /= l;
+            }
+        }
+
+        void Cross(const float a[3], const float b[3], float out[3]) {
+            out[0] = a[1] * b[2] - a[2] * b[1];
+            out[1] = a[2] * b[0] - a[0] * b[2];
+            out[2] = a[0] * b[1] - a[1] * b[0];
+        }
+
+        // The render places the camera with the descriptor's split position (+0xE4: float[3] local, int16[3]
+        // sector of 1024 m), not with row 3: both get ours.
+        void WriteDescriptor(uintptr_t descriptor, const float rows[16]) {
+            std::memcpy(reinterpret_cast<float *>(descriptor), rows, sizeof(float) * 16);
+            float *local          = reinterpret_cast<float *>(descriptor + kDescriptorLocal);
+            const int16_t *sector = reinterpret_cast<const int16_t *>(descriptor + kDescriptorLocal + 12);
+            static ULONGLONG lastTrace = 0;
+            if (GetTickCount64() - lastTrace > 10000) {
+                lastTrace = GetTickCount64();
+                Core::Trace("portrait camera: game split position %.2f %.2f %.2f + sector %d %d %d (= %.1f %.1f %.1f)", local[0], local[1], local[2], sector[0], sector[1], sector[2],
+                    local[0] + sector[0] * 1024.0f, local[1] + sector[1] * 1024.0f, local[2] + sector[2] * 1024.0f);
+            }
+            for (int i = 0; i < 3; ++i) {
+                local[i] = rows[12 + i] - sector[i] * 1024.0f;
+            }
+            // The third-person camera frames the character off-centre with a projection offset (+0x108,
+            // from camera vf+0x98): none for a portrait. The projection is made again (+0xE0 dirty).
+            float *offset = reinterpret_cast<float *>(descriptor + 0x108);
+            static ULONGLONG lastOffsetTrace = 0;
+            if (GetTickCount64() - lastOffsetTrace > 10000) {
+                lastOffsetTrace = GetTickCount64();
+                Core::Trace("portrait camera: game projection offset %.4f %.4f", offset[0], offset[1]);
+            }
+            offset[0] = 0.0f;
+            offset[1] = 0.0f;
+            *reinterpret_cast<int32_t *>(descriptor + 0xE0) = 1;
+        }
+
+        // The active camera's camera-to-world matrix (its vf+0x30 getter returns the storage it keeps):
+        // RClient_Module -> client +0x128 -> world +0x28 -> cameras +0x418 -> active +0x48 (docs/re/camera.md).
+        float *ActiveCameraMatrix(uintptr_t module) {
+            const uintptr_t client = *reinterpret_cast<const uintptr_t *>(module + 0x128);
+            const uintptr_t world  = client ? *reinterpret_cast<const uintptr_t *>(client + 0x28) : 0;
+            const uintptr_t set    = world ? *reinterpret_cast<const uintptr_t *>(world + 0x418) : 0;
+            const uintptr_t cam    = set ? *reinterpret_cast<const uintptr_t *>(set + 0x48) : 0;
+            if (!cam) {
+                return nullptr;
+            }
+            const uintptr_t vtable = *reinterpret_cast<const uintptr_t *>(cam);
+            using Matrix_t         = float *(__fastcall *)(uintptr_t);
+            return reinterpret_cast<Matrix_t>(*reinterpret_cast<const uintptr_t *>(vtable + 0x30))(cam);
+        }
+
+        float gRows[16] {};
+        bool gHasRows = false;
+
+        void ApplyPortrait() {
+            Portrait p;
+            {
+                std::lock_guard lock(gPortraitMutex);
+                if (!gPortrait.on) {
+                    return;
+                }
+                p = gPortrait;
+            }
+            LocalPlayerState local;
+            if (!gClientView || !ReadLocalPlayer(local)) {
+                return;
+            }
+            const float *game = reinterpret_cast<const float *>(gClientView + kDescriptor);
+            if (!p.hasSide) {
+                // The game's camera looks at the character along its forward axis: the point of that axis
+                // nearest the player is where the model shows (about a metre from the entity's position).
+                float forward2[2] {game[8], game[10]};
+                const float l = std::sqrt(forward2[0] * forward2[0] + forward2[1] * forward2[1]);
+                if (l < 1e-3f) {
+                    return;
+                }
+                forward2[0] /= l, forward2[1] /= l;
+                const float along = (local.position[0] - game[12]) * forward2[0] + (local.position[2] - game[14]) * forward2[1];
+                (void)along;
+                p.center[0] = 0.0f; // the entity's position: the shoulder framing is the projection offset, zeroed below
+                p.center[1] = 0.0f;
+                // The game's camera is behind the character, looking along its forward axis: the portrait stands further along it, looking back.
+                p.from[0] = forward2[0];
+                p.from[1] = forward2[1];
+                p.hasSide = true;
+                std::lock_guard lock(gPortraitMutex);
+                gPortrait.from[0]   = p.from[0];
+                gPortrait.from[1]   = p.from[1];
+                gPortrait.center[0] = p.center[0];
+                gPortrait.center[1] = p.center[1];
+                gPortrait.hasSide = true;
+            }
+            // Which way "right" turns in this engine, read off the game's own rows.
+            float gameRight[3] {game[0], game[1], game[2]}, gameUp[3] {game[4], game[5], game[6]}, gameForward[3] {game[8], game[9], game[10]};
+            float check[3];
+            Cross(gameUp, gameForward, check);
+            const float hand = check[0] * gameRight[0] + check[1] * gameRight[1] + check[2] * gameRight[2] >= 0.0f ? 1.0f : -1.0f;
+
+            const float worldUp[3] {0.0f, 1.0f, 0.0f};
+            const float cx = local.position[0] + p.center[0], cz = local.position[2] + p.center[1];
+            const float target[3] {cx, local.position[1] + p.height * 0.85f, cz};
+            float eye[3] {cx + p.from[0] * p.distance, local.position[1] + p.height, cz + p.from[1] * p.distance};
+            float forward[3] {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
+            Normalize(forward);
+            float right[3];
+            Cross(worldUp, forward, right);
+            right[0] *= hand, right[1] *= hand, right[2] *= hand;
+            Normalize(right);
+            // Shifted to the camera's left: the character shows right of the middle.
+            eye[0] -= right[0] * p.side;
+            eye[2] -= right[2] * p.side;
+            float up[3];
+            Cross(forward, right, up);
+            up[0] *= hand, up[1] *= hand, up[2] *= hand;
+            Normalize(up);
+            static ULONGLONG lastTrace = 0;
+            if (GetTickCount64() - lastTrace > 10000) {
+                lastTrace = GetTickCount64();
+                Core::Trace("portrait camera: player %.1f %.1f %.1f; game cam %.1f %.1f %.1f fwd %.2f %.2f %.2f; ours %.1f %.1f %.1f fwd %.2f %.2f %.2f, hand %.0f", local.position[0], local.position[1], local.position[2],
+                    game[12], game[13], game[14], game[8], game[9], game[10], eye[0], eye[1], eye[2], forward[0], forward[1], forward[2], hand);
+            }
+            const float rows[16] {right[0], right[1], right[2], 0.0f, up[0], up[1], up[2], 0.0f, forward[0], forward[1], forward[2], 0.0f, eye[0], eye[1], eye[2], 1.0f};
+            std::memcpy(gRows, rows, sizeof(rows));
+            gHasRows = true;
+            WriteDescriptor(gClientView + kDescriptor, rows);
+            WriteDescriptor(gClientView + kDescriptorSecond, rows);
+            *reinterpret_cast<volatile int32_t *>(gClientView + kViewDirty) = 1;
+        }
+
+        bool PortraitOn() {
+            std::lock_guard lock(gPortraitMutex);
+            return gPortrait.on;
+        }
+
+        void WriteActiveCamera(uintptr_t module) {
+            if (!PortraitOn()) {
+                gHasRows = false;
+                return;
+            }
+            if (!gHasRows) {
+                return;
+            }
+            if (float *m = ActiveCameraMatrix(module)) {
+
+                static ULONGLONG lastTrace = 0;
+                if (GetTickCount64() - lastTrace > 3000) {
+                    lastTrace = GetTickCount64();
+                    const float *d = reinterpret_cast<const float *>(gClientView + kDescriptor);
+                    Core::Trace("portrait camera: raw camera rows r %.2f %.2f %.2f | u %.2f %.2f %.2f | f %.2f %.2f %.2f | p %.1f %.1f %.1f", m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[12], m[13], m[14]);
+                    Core::Trace("portrait camera: descriptor rows r %.2f %.2f %.2f | u %.2f %.2f %.2f | f %.2f %.2f %.2f | p %.1f %.1f %.1f", d[0], d[1], d[2], d[4], d[5], d[6], d[8], d[9], d[10], d[12], d[13], d[14]);
+                }
+                std::memcpy(m, gRows, sizeof(gRows));
+            }
+        }
+
+        void __fastcall UpdateClientView(uintptr_t module) {
+            // Before the game reads its camera: ours in the camera itself (the frame's render view comes from it).
+            __try {
+                WriteActiveCamera(module);
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+            UpdateClientView_original(module);
+            __try {
+                ApplyPortrait();
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
     } // namespace
+
+    bool InitPortraitCamera() {
+        const uintptr_t base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const uintptr_t target = FindPattern("48 8B C4 55 53 56 57 48 8D A8 D8");
+        const bool ok          = gClientView && target == base + kUpdateClientViewRva
+                       && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&UpdateClientView), reinterpret_cast<void **>(&UpdateClientView_original)) == MH_OK;
+        Core::Trace("portrait camera: client view update %p %s", reinterpret_cast<void *>(target), ok ? "hooked" : "NOT hooked");
+        return ok;
+    }
+
+    void SetPortraitCamera(bool on, float distance, float height, float side) {
+        std::lock_guard lock(gPortraitMutex);
+        if (on && !gPortrait.on) {
+            gPortrait.hasSide = false; // the side is taken from the game's camera on the next frame
+        }
+        gPortrait.on       = on;
+        gPortrait.distance = distance;
+        gPortrait.height   = height;
+        gPortrait.side     = side;
+        Core::Trace("portrait camera: %s (distance %.1f, height %.1f, side %.1f)", on ? "on" : "off", distance, height, side);
+    }
 
     bool InitCamera() {
         const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));

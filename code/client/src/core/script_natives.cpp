@@ -1,0 +1,217 @@
+#include "script_natives.h"
+
+#include "application.h"
+#include "trace.h"
+
+#include "game/appearance.h"
+#include "game/camera.h"
+#include "game/hud.h"
+#include "game/server_world.h"
+#include "game/human_look.h"
+#include "game/local_player.h"
+#include "game/player_clone.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+
+namespace AvatarMP::Core::ScriptNatives {
+    namespace {
+        v8::Local<v8::Value> FromJson(v8::Isolate *isolate, const nlohmann::json &value) {
+            const std::string text = value.dump();
+            v8::Local<v8::String> source;
+            v8::Local<v8::Value> parsed;
+            if (!v8::String::NewFromUtf8(isolate, text.c_str(), v8::NewStringType::kNormal, static_cast<int>(text.size())).ToLocal(&source)
+                || !v8::JSON::Parse(isolate->GetCurrentContext(), source).ToLocal(&parsed)) {
+                return v8::Undefined(isolate);
+            }
+            return parsed;
+        }
+
+        nlohmann::json ToJson(v8::Isolate *isolate, v8::Local<v8::Value> value) {
+            v8::Local<v8::String> text;
+            if (!v8::JSON::Stringify(isolate->GetCurrentContext(), value).ToLocal(&text)) {
+                return {};
+            }
+            const v8::String::Utf8Value utf8(isolate, text);
+            return nlohmann::json::parse(*utf8 ? *utf8 : "null", nullptr, false);
+        }
+
+        void Throw(v8::Isolate *isolate, const char *message) {
+            isolate->ThrowException(v8::Exception::TypeError(v8::String::NewFromUtf8(isolate, message).ToLocalChecked()));
+        }
+
+        // --- Character (the Na'vi) ---
+
+        void IsReady(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            auto *app = gApplication.get();
+            Game::LocalPlayerState local;
+            args.GetReturnValue().Set(app && app->CanShowScriptViews() && Game::ReadLocalPlayer(local));
+        }
+
+        void GetCatalog(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            std::map<uint32_t, nlohmann::json> groups;
+            for (const auto &item : Game::GetCatalog()) {
+                const bool feature = item.slot >= 0x10 && item.slot < 0x20;
+                const bool outfit  = item.slot >= 0x100;
+                if ((!feature && !outfit) || Game::IsRefusedItem(item.guid)) {
+                    continue;
+                }
+                auto &group = groups[item.slot];
+                if (group.is_null()) {
+                    group = {{"slot", std::to_string(item.slot)}, {"name", item.group}, {"outfit", outfit}, {"items", nlohmann::json::array()}};
+                }
+                group["items"].push_back({{"id", item.name}, {"label", item.uiName}});
+            }
+            nlohmann::json out = nlohmann::json::array();
+            for (auto &[slot, group] : groups) {
+                out.push_back(std::move(group));
+            }
+            args.GetReturnValue().Set(FromJson(args.GetIsolate(), out));
+        }
+
+        void GetLook(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            Shared::Entities::PlayerLook look;
+            auto *app = gApplication.get();
+            if (!(app && app->WornLook(look))) {
+                Game::GetLocalLook(look);
+            }
+            nlohmann::json out {{"known", look.known != 0}, {"male", look.isMale != 0}, {"face", nlohmann::json::array()}, {"chosen", nlohmann::json::object()}};
+            for (float value : look.facial) {
+                out["face"].push_back(value);
+            }
+            for (const auto &item : Game::GetCatalog()) {
+                for (uint8_t i = 0; i < look.itemCount; ++i) {
+                    if (std::memcmp(look.items[i], item.guid, 16) == 0) {
+                        out["chosen"][std::to_string(item.slot)] = item.name;
+                    }
+                }
+            }
+            args.GetReturnValue().Set(FromJson(args.GetIsolate(), out));
+        }
+
+        void SetLook(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 1 || !args[0]->IsObject()) {
+                Throw(isolate, "Character.setLook: expected {male, face, chosen}");
+                return;
+            }
+            const auto in    = ToJson(isolate, args[0]);
+            const bool share = args.Length() < 2 || args[1]->BooleanValue(isolate);
+            Shared::Entities::PlayerLook look;
+            look.known  = 1;
+            look.isMale = in.value("male", true) ? 1 : 0;
+            const auto face = in.value("face", nlohmann::json::array());
+            for (size_t i = 0; i < face.size() && i < std::size(look.facial); ++i) {
+                look.facial[i] = face[i].is_number() ? face[i].get<float>() : 0.5f;
+            }
+            const auto catalog = Game::GetCatalog();
+            for (const auto &[slot, name] : in.value("chosen", nlohmann::json::object()).items()) {
+                if (!name.is_string() || name.get<std::string>().empty() || look.itemCount >= Shared::Entities::PlayerLook::kMaxItems) {
+                    continue;
+                }
+                const uint32_t wanted = static_cast<uint32_t>(std::strtoul(slot.c_str(), nullptr, 10));
+                for (const auto &item : catalog) {
+                    if (item.slot == wanted && item.name == name.get<std::string>()) {
+                        std::memcpy(look.items[look.itemCount++], item.guid, 16);
+                        break;
+                    }
+                }
+            }
+            if (auto *app = gApplication.get()) {
+                app->WearLook(look, share);
+            }
+        }
+
+        // --- Human ---
+
+        void GetParts(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            const auto parts = Game::ScanLookCatalog();
+            args.GetReturnValue().Set(FromJson(args.GetIsolate(), {{"skin", parts.skin}, {"top", parts.top}, {"bottom", parts.bottom}, {"mask", parts.mask}, {"hair", parts.hair}}));
+        }
+
+        void Play(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 1 || !args[0]->IsArray()) {
+                Throw(isolate, "Human.play: expected an array of part names");
+                return;
+            }
+            std::vector<std::string> parts;
+            for (const auto &part : ToJson(isolate, args[0])) {
+                if (part.is_string() && !part.get<std::string>().empty()) {
+                    parts.push_back(part.get<std::string>());
+                }
+            }
+            if (auto *app = gApplication.get()) {
+                app->PlayHuman(parts);
+            }
+        }
+
+        void Stop(const v8::FunctionCallbackInfo<v8::Value> &) {
+            if (auto *app = gApplication.get()) {
+                app->PlayHuman({});
+            }
+        }
+
+        void IsPlaying(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            auto *app = gApplication.get();
+            args.GetReturnValue().Set(app && app->IsPlayingHuman());
+        }
+
+        // --- Camera ---
+
+        // Camera.portrait(on, {distance, height, side}?)
+        void Portrait(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            const bool on        = args.Length() > 0 && args[0]->BooleanValue(isolate);
+            const auto options   = args.Length() > 1 && args[1]->IsObject() ? ToJson(isolate, args[1]) : nlohmann::json::object();
+            const auto number    = [&](const char *key, float fallback, float low, float high) {
+                const auto it = options.find(key);
+                return it != options.end() && it->is_number() ? std::clamp(it->get<float>(), low, high) : fallback;
+            };
+            Game::SetPortraitCamera(on, number("distance", 4.0f, 0.5f, 20.0f), number("height", 1.6f, -2.0f, 10.0f), number("side", 0.0f, -10.0f, 10.0f));
+        }
+
+        // --- Hud (the game's own) ---
+
+        bool gHudVisible = true; // as scripts last set it (the server's "hud" rule sets it on join too)
+
+        void HudSetVisible(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            gHudVisible = args.Length() > 0 && args[0]->BooleanValue(args.GetIsolate());
+            Game::SetHudHidden(!gHudVisible);
+        }
+
+        void HudIsVisible(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            args.GetReturnValue().Set(gHudVisible);
+        }
+
+        // Hud.setPiece(name, enabled): false when the game has no piece of that name.
+        void HudSetPiece(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 2 || !args[0]->IsString()) {
+                Throw(isolate, "Hud.setPiece: expected (name, enabled)");
+                return;
+            }
+            const v8::String::Utf8Value name(isolate, args[0]);
+            args.GetReturnValue().Set(Game::SetHudPiece(*name, args[1]->BooleanValue(isolate)));
+        }
+
+        void Object(v8::Isolate *isolate, v8::Local<v8::Context> context, const char *name, std::initializer_list<std::pair<const char *, v8::FunctionCallback>> methods) {
+            v8::Local<v8::Object> object = v8::Object::New(isolate);
+            for (const auto &[method, callback] : methods) {
+                object->Set(context, v8::String::NewFromUtf8(isolate, method).ToLocalChecked(), v8::FunctionTemplate::New(isolate, callback)->GetFunction(context).ToLocalChecked()).Check();
+            }
+            context->Global()->Set(context, v8::String::NewFromUtf8(isolate, name).ToLocalChecked(), object).Check();
+        }
+    } // namespace
+
+    void Register(v8::Isolate *isolate, v8::Local<v8::Context> context) {
+        Object(isolate, context, "Character", {{"isReady", IsReady}, {"getCatalog", GetCatalog}, {"getLook", GetLook}, {"setLook", SetLook}});
+        Object(isolate, context, "Human", {{"getParts", GetParts}, {"play", Play}, {"stop", Stop}, {"isPlaying", IsPlaying}});
+        Object(isolate, context, "Camera", {{"portrait", Portrait}});
+        Object(isolate, context, "Hud", {{"setVisible", HudSetVisible}, {"isVisible", HudIsVisible}, {"setPiece", HudSetPiece}});
+        Trace("scripting: Character, Human, Camera and Hud natives registered");
+    }
+} // namespace AvatarMP::Core::ScriptNatives

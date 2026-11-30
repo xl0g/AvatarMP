@@ -13,4 +13,12 @@ namespace AvatarMP::Game {
     // docs/re/camera.md), for ImGuizmo, which takes that memory layout as it is. False until the game
     // has computed them (the last pair is kept while it rewrites them).
     bool CameraMatrices(float view[16], float projection[16]);
+
+    // A fixed camera in front of the local player, looking at them (a character creator's view):
+    // `distance` metres away, at `height` above their feet, shifted `side` metres to the camera's
+    // left so the character stands right of a panel. The side it looks from is taken when it is
+    // turned on: the side the game's camera was looking from. Written over the game's view each
+    // frame after the game has made it (docs/re/camera.md); off gives the game's camera back.
+    bool InitPortraitCamera();
+    void SetPortraitCamera(bool on, float distance, float height, float side);
 } // namespace AvatarMP::Game
