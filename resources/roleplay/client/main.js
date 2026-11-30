@@ -132,8 +132,15 @@ function openCreator(data) {
     });
 }
 
-// Roleplay: none of the game's own HUD (compass, tutorials, rewards, quest popups).
-whenReady(() => Hud.setVisible(false));
+// Roleplay: none of the game's own HUD. The whole HUD leaves tutorial tooltips and discovery
+// popups up: those are pieces of their own.
+const HIDDEN_PIECES = ["Tutorials", "NearbyDiscoveries", "QuestTracker"];
+whenReady(() => {
+    Hud.setVisible(false);
+    for (const piece of HIDDEN_PIECES) {
+        if (!Hud.setPiece(piece, false)) console.log(`[ROLEPLAY] the game has no HUD piece ${piece}`);
+    }
+});
 
 Events.on("rp:openCreator", (data) => whenReady(() => openCreator(data)));
 
