@@ -11,7 +11,7 @@
     --cyan: #3fe0ff;
     --violet: #9b7bff;
     --pink: #ff6fd8;
-    --panel: rgba(4, 12, 18, 0.78);
+    --panel: rgba(4, 12, 18, 0.86); /* no backdrop-filter: it faults CEF off-screen rendering (libcef+4bf1d88) */
     --tile: rgba(255, 255, 255, 0.04);
     --tile-hover: rgba(255, 255, 255, 0.08);
     --line: rgba(140, 230, 255, 0.14);
@@ -33,7 +33,7 @@
 
   #panel { position: fixed; left: 2.4rem; top: 2.4rem; bottom: 2.4rem; width: min(40rem, 38vw); display: flex; flex-direction: column;
            background: var(--panel); border: 1px solid var(--line); border-radius: 1.4rem; overflow: hidden;
-           box-shadow: 0 2rem 5rem rgba(0, 0, 0, 0.6); backdrop-filter: blur(14px); }
+           box-shadow: 0 2rem 5rem rgba(0, 0, 0, 0.6); }
   /* Spores drifting in the panel's top corner. */
   #panel::before { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0.55;
     background:

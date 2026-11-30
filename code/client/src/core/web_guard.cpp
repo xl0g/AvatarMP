@@ -25,11 +25,15 @@ namespace AvatarMP::Core::WebGuard {
         };
         template struct Expose<PumpFailedTag, &Framework::GUI::Manager::_cefPumpFailed>;
 
-        constexpr int kMaxRearms       = 5;
+        constexpr int kMaxRearms       = 8;
         constexpr ULONGLONG kWindowMs  = 60'000;
         constexpr int kMaxTracedPerMin = 30;
 
         uintptr_t gCefBegin = 0, gCefEnd = 0;
+        // The last fault's address, and how many pumps in a row faulted there.
+        std::atomic<uintptr_t> gLastFault {0};
+        uintptr_t gRepeatAt  = 0;
+        int gRepeats         = 0;
         thread_local bool tInPump = false;
         std::atomic<ULONGLONG> gTraceWindow {0};
         std::atomic<int> gTraced {0};
@@ -76,6 +80,7 @@ namespace AvatarMP::Core::WebGuard {
                 gTraceWindow = now;
                 gTraced      = 0;
             }
+            gLastFault = address;
             if (gTraced.fetch_add(1) < kMaxTracedPerMin) {
                 char where[160] {};
                 DescribeAddress(info->ExceptionRecord->ExceptionAddress, where, sizeof(where));
@@ -120,6 +125,25 @@ namespace AvatarMP::Core::WebGuard {
             gGaveUp = true;
             Trace("web guard: CEF faulted %d times in a minute: left off for this session", kMaxRearms);
             return false;
+        }
+        // The same fault again: a page drives CEF into it on every pump. The newest view goes (its
+        // resource is told by the reserved browser events), so the others keep working.
+        const uintptr_t at = gLastFault.exchange(0);
+        gRepeats           = at && at == gRepeatAt ? gRepeats + 1 : 1;
+        gRepeatAt          = at;
+        if (gRepeats >= 2) {
+            Framework::GUI::View *newest = nullptr;
+            for (auto *view : manager->GetAllViews()) {
+                if (view && (!newest || view->GetId() > newest->GetId())) {
+                    newest = view;
+                }
+            }
+            if (newest) {
+                const int id = newest->GetId();
+                manager->DestroyView(id);
+                Trace("web guard: CEF faults at the same place on every pump: view %d closed", id);
+                gRepeats = 0;
+            }
         }
         failed = false;
         Trace("web guard: CEF pump faulted (see the exceptions above): pumping again (%d this minute)", gRearms);

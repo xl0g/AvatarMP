@@ -76,7 +76,18 @@ function openCreator(data) {
     Camera.portrait(true, { distance: 4.2, height: 1.7, side: 1.4 });
     console.log(`[ROLEPLAY] creator opened (view ${view})`);
 
+    // A page that never answers (the web UI down): no creator, the game's camera back.
+    let answered = false;
+    const opened = view;
+    setTimeout(() => {
+        if (!answered && view === opened) {
+            console.log("[ROLEPLAY] the creator page did not answer in 10 s: closed");
+            closeCreator();
+        }
+    }, 10000);
+
     Web.on(view, "ready", () => {
+        answered = true;
         const saved = opening.character || {};
         const look = Character.getLook();
         const parts = Human.getParts();
@@ -135,12 +146,21 @@ function openCreator(data) {
 // Roleplay: none of the game's own HUD. The whole HUD leaves tutorial tooltips and discovery
 // popups up: those are pieces of their own.
 const HIDDEN_PIECES = ["Tutorials", "NearbyDiscoveries", "QuestTracker"];
-whenReady(() => {
+// From the start (the spawn's popups come before any page can show), and again for a while: the
+// game builds its HUD settings as it loads.
+function hideHud() {
     Hud.setVisible(false);
-    for (const piece of HIDDEN_PIECES) {
-        if (!Hud.setPiece(piece, false)) console.log(`[ROLEPLAY] the game has no HUD piece ${piece}`);
-    }
-});
+    return HIDDEN_PIECES.every((piece) => Hud.setPiece(piece, false));
+}
+hideHud();
+let hudTries = 0;
+const hudTimer = setInterval(() => {
+    hideHud();
+    if (++hudTries >= 30) clearInterval(hudTimer);
+}, 1000);
+
+// A camera left in portrait by an earlier run of this script (a reload) goes back.
+Camera.portrait(false);
 
 Events.on("rp:openCreator", (data) => whenReady(() => openCreator(data)));
 
