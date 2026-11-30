@@ -177,7 +177,8 @@ namespace AvatarMP::Core::ScriptNatives {
                 const auto it = options.find(key);
                 return it != options.end() && it->is_number() ? std::clamp(it->get<float>(), low, high) : fallback;
             };
-            Game::SetPortraitCamera(on, number("distance", 4.0f, 0.5f, 20.0f), number("height", 1.6f, -2.0f, 10.0f), number("side", 0.0f, -10.0f, 10.0f));
+            Game::SetPortraitCamera(on, number("distance", 4.0f, 0.3f, 20.0f), number("height", 1.6f, -2.0f, 10.0f), number("side", 0.0f, -10.0f, 10.0f), number("look", -1.0f, -1.0f, 10.0f),
+                number("orbit", 0.0f, -100.0f, 100.0f));
         }
 
         // --- Hud (the game's own) ---

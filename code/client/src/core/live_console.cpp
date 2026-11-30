@@ -845,12 +845,14 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 Out("  weather %d requested", state);
             }
             else if (cmd == "portrait") {
-                // portrait on|off [distance height side]: the creator's camera (game/camera.h).
+                // portrait on|off [distance height side look orbit]: the creator's camera (game/camera.h).
                 const bool on = words.size() > 1 && words[1] == "on";
                 const float d = words.size() > 2 ? static_cast<float>(std::atof(words[2].c_str())) : 4.2f;
                 const float h = words.size() > 3 ? static_cast<float>(std::atof(words[3].c_str())) : 1.7f;
                 const float x = words.size() > 4 ? static_cast<float>(std::atof(words[4].c_str())) : 1.4f;
-                Game::SetPortraitCamera(on, d, h, x);
+                const float l = words.size() > 5 ? static_cast<float>(std::atof(words[5].c_str())) : -1.0f;
+                const float o = words.size() > 6 ? static_cast<float>(std::atof(words[6].c_str())) : 0.0f;
+                Game::SetPortraitCamera(on, d, h, x, l, o);
                 Out("  portrait camera %s", on ? "on" : "off");
             }
             else if (cmd == "hud") {

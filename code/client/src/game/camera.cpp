@@ -67,7 +67,7 @@ namespace AvatarMP::Game {
         struct Portrait {
             bool on        = false;
             bool hasSide   = false;
-            float distance = 4.0f, height = 1.6f, side = 0.0f;
+            float distance = 4.0f, height = 1.6f, side = 0.0f, look = -1.0f, orbit = 0.0f;
             float from[2] {};   // horizontal direction from the character towards the camera
             float center[2] {}; // where the model shows, from the entity's position (x, z)
         };
@@ -151,21 +151,12 @@ namespace AvatarMP::Game {
             }
             const float *game = reinterpret_cast<const float *>(gClientView + kDescriptor);
             if (!p.hasSide) {
-                // The game's camera looks at the character along its forward axis: the point of that axis
-                // nearest the player is where the model shows (about a metre from the entity's position).
-                float forward2[2] {game[8], game[10]};
-                const float l = std::sqrt(forward2[0] * forward2[0] + forward2[1] * forward2[1]);
-                if (l < 1e-3f) {
-                    return;
-                }
-                forward2[0] /= l, forward2[1] /= l;
-                const float along = (local.position[0] - game[12]) * forward2[0] + (local.position[2] - game[14]) * forward2[1];
-                (void)along;
-                p.center[0] = 0.0f; // the entity's position: the shoulder framing is the projection offset, zeroed below
+                // In front of the character, whichever way the game's camera was turned: its facing is
+                // (sin heading, cos heading) on the ground, as everywhere else (puppet_animation.cpp).
+                p.center[0] = 0.0f;
                 p.center[1] = 0.0f;
-                // The game's camera is behind the character, looking along its forward axis: the portrait stands further along it, looking back.
-                p.from[0] = forward2[0];
-                p.from[1] = forward2[1];
+                p.from[0]   = std::sin(local.heading);
+                p.from[1]   = std::cos(local.heading);
                 p.hasSide = true;
                 std::lock_guard lock(gPortraitMutex);
                 gPortrait.from[0]   = p.from[0];
@@ -182,8 +173,11 @@ namespace AvatarMP::Game {
 
             const float worldUp[3] {0.0f, 1.0f, 0.0f};
             const float cx = local.position[0] + p.center[0], cz = local.position[2] + p.center[1];
-            const float target[3] {cx, local.position[1] + p.height * 0.85f, cz};
-            float eye[3] {cx + p.from[0] * p.distance, local.position[1] + p.height, cz + p.from[1] * p.distance};
+            const float targetHeight = p.look >= 0.0f ? p.look : p.height * 0.85f;
+            const float target[3] {cx, local.position[1] + targetHeight, cz};
+            const float co = std::cos(p.orbit), so = std::sin(p.orbit);
+            const float from[2] {p.from[0] * co - p.from[1] * so, p.from[0] * so + p.from[1] * co};
+            float eye[3] {cx + from[0] * p.distance, local.position[1] + p.height, cz + from[1] * p.distance};
             float forward[3] {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
             Normalize(forward);
             float right[3];
@@ -262,7 +256,7 @@ namespace AvatarMP::Game {
         return ok;
     }
 
-    void SetPortraitCamera(bool on, float distance, float height, float side) {
+    void SetPortraitCamera(bool on, float distance, float height, float side, float look, float orbit) {
         std::lock_guard lock(gPortraitMutex);
         if (on && !gPortrait.on) {
             gPortrait.hasSide = false; // the side is taken from the game's camera on the next frame
@@ -271,7 +265,13 @@ namespace AvatarMP::Game {
         gPortrait.distance = distance;
         gPortrait.height   = height;
         gPortrait.side     = side;
-        Core::Trace("portrait camera: %s (distance %.1f, height %.1f, side %.1f)", on ? "on" : "off", distance, height, side);
+        gPortrait.look     = look;
+        gPortrait.orbit    = orbit;
+        static bool wasOn = false;
+        if (on != wasOn) {
+            wasOn = on;
+            Core::Trace("portrait camera: %s (distance %.1f, height %.1f, side %.1f)", on ? "on" : "off", distance, height, side);
+        }
     }
 
     bool InitCamera() {

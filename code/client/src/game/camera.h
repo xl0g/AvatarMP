@@ -20,5 +20,7 @@ namespace AvatarMP::Game {
     // turned on: the side the game's camera was looking from. Written over the game's view each
     // frame after the game has made it (docs/re/camera.md); off gives the game's camera back.
     bool InitPortraitCamera();
-    void SetPortraitCamera(bool on, float distance, float height, float side);
+    // `look`: the height above the feet it aims at (head or chest); `orbit`: radians around the
+    // character from its front (turning the view, not the character). Calls while on move it.
+    void SetPortraitCamera(bool on, float distance, float height, float side, float look = -1.0f, float orbit = 0.0f);
 } // namespace AvatarMP::Game

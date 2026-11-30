@@ -166,6 +166,13 @@
   #plate .meta { margin-top: 0.6rem; opacity: 0.75; font-size: 1.05rem; letter-spacing: 0.08em; }
   #plate.empty .name { opacity: 0.35; }
 
+  /* Turning and framing the character: drag anywhere off the panel, the wheel, or these. */
+  #view { position: fixed; right: 4rem; top: 4rem; display: flex; flex-direction: column; align-items: flex-end; gap: 0.7rem; }
+  #view .seg button { padding: 0.5rem 1.2rem; font-size: 0.9rem; }
+  #view .hint { font-size: 0.78rem; color: var(--ink); opacity: 0.6; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8); }
+  #grab { position: fixed; inset: 0; cursor: grab; }
+  #grab.dragging { cursor: grabbing; }
+
   #toast { position: fixed; left: 50%; bottom: 3rem; transform: translate(-50%, 1rem); padding: 0.8rem 1.6rem; border-radius: 999px; background: rgba(4, 14, 20, 0.92);
            border: 1px solid var(--line-strong); opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; font-size: 1rem; }
   #toast.on { opacity: 1; transform: translate(-50%, 0); }
@@ -176,6 +183,7 @@
 </head>
 <body>
 <div id="veil"></div>
+<div id="grab"></div>
 <aside id="panel">
   <header>
     <div class="brand"><i></i><span id="eyebrow">Character</span></div>
@@ -195,6 +203,10 @@
   <div class="name" id="plate-name">Your name</div>
   <div class="meta" id="plate-meta"></div>
 </section>
+<div id="view">
+  <div class="seg" id="framing"><button data-zoom="0" class="on">Body</button><button data-zoom="0.55">Torso</button><button data-zoom="1">Face</button></div>
+  <div class="hint">Drag to turn · Wheel to zoom</div>
+</div>
 <div id="toast"></div>
 
 <script>
@@ -550,6 +562,25 @@
     }
     render();
   }
+
+  // The camera: zoom 0 (whole body) .. 1 (face), orbit in radians around the character.
+  const camera = { zoom: 0, orbit: 0 };
+  let cameraTimer = 0;
+  function sendCamera() {
+    if (cameraTimer) return;
+    cameraTimer = setTimeout(() => { cameraTimer = 0; send('camera', { zoom: camera.zoom, orbit: camera.orbit, species: state ? state.species : 'navi' }); }, 30);
+  }
+  function setZoom(z) {
+    camera.zoom = Math.max(0, Math.min(1, z));
+    document.querySelectorAll('#framing button').forEach(b => b.classList.toggle('on', Math.abs(parseFloat(b.dataset.zoom) - camera.zoom) < 0.08));
+    sendCamera();
+  }
+  document.querySelectorAll('#framing button').forEach(b => b.onclick = () => setZoom(parseFloat(b.dataset.zoom)));
+  let drag = null;
+  $('grab').addEventListener('mousedown', e => { drag = { x: e.clientX, orbit: camera.orbit }; $('grab').classList.add('dragging'); });
+  window.addEventListener('mousemove', e => { if (drag) { camera.orbit = drag.orbit - (e.clientX - drag.x) * 0.008; sendCamera(); } });
+  window.addEventListener('mouseup', () => { drag = null; $('grab').classList.remove('dragging'); });
+  $('grab').addEventListener('wheel', e => { e.preventDefault(); setZoom(camera.zoom - Math.sign(e.deltaY) * 0.12); }, { passive: false });
 
   $('random').onclick = randomize;
   $('back').onclick = () => { if (step > 0) { step--; render(); } };

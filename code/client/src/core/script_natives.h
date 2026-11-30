@@ -11,7 +11,8 @@
 //   Human.play(parts)              play as a human wearing these parts (docs/re/human_looks.md)
 //   Human.stop()                   back to the Na'vi
 //   Human.isPlaying()
-//   Camera.portrait(on, {distance, height, side}?)  a fixed camera facing the player (a creator's view)
+//   Camera.portrait(on, {distance, height, side, look, orbit}?)  a camera facing the player (a creator's
+//                                  view): look = height aimed at, orbit = radians around them; again to move it
 //   Hud.setVisible(on) / Hud.isVisible()  the game's whole HUD: compass, bars, tutorials, notifications
 //   Hud.setPiece(name, enabled)           one piece of it ("Compass", "Tutorials", "QuestTracker"...)
 // What a server does with them (character creation, identities, saving) is the resource's: see

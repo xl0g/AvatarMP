@@ -61,6 +61,19 @@ function wear(character) {
 // Page events (callEvent) arrive parsed; accept JSON text too.
 const parsed = (payload) => (typeof payload === "string" ? JSON.parse(payload) : payload);
 
+// The creator's camera between two framings, by species (a Na'vi stands about 2.7 m, a human 1.8 m):
+// zoom 0 the whole body, 1 the face. Orbit turns the view around the character.
+const FRAMING = {
+    navi: { body: { distance: 4.2, height: 1.7, look: 1.45, side: 1.4 }, face: { distance: 1.1, height: 2.5, look: 2.45, side: 0.35 } },
+    human: { body: { distance: 3.2, height: 1.2, look: 1.0, side: 1.05 }, face: { distance: 0.9, height: 1.65, look: 1.62, side: 0.28 } },
+};
+function frame({ zoom = 0, orbit = 0, species = "navi" }) {
+    const f = FRAMING[species === "human" ? "human" : "navi"];
+    const t = Math.max(0, Math.min(1, Number(zoom) || 0));
+    const mix = (k) => f.body[k] + (f.face[k] - f.body[k]) * t;
+    Camera.portrait(true, { distance: mix("distance"), height: mix("height"), look: mix("look"), side: mix("side"), orbit: Number(orbit) || 0 });
+}
+
 function closeCreator() {
     Camera.portrait(false);
     if (view >= 0) {
@@ -93,7 +106,7 @@ function openCreator(data) {
     Web.on(view, "ready", () => {
         answered = true;
         // Facing the character, who stands right of the panel: once the page is up.
-        Camera.portrait(true, { distance: 4.2, height: 1.7, side: 1.4 });
+        frame({ zoom: 0, orbit: 0, species: "navi" });
         const saved = opening.character || {};
         const look = Character.getLook();
         const parts = Human.getParts();
@@ -132,6 +145,14 @@ function openCreator(data) {
     Web.on(view, "human", (payload) => previewOnce("human", payload, (look) => {
         if (look.bottom) playHuman(humanParts(look));
     }));
+
+    Web.on(view, "camera", (payload) => {
+        try {
+            frame(parsed(payload));
+        } catch (e) {
+            console.log(`[ROLEPLAY] bad camera: ${e}`);
+        }
+    });
 
     Web.on(view, "close", () => {
         if (!wasHuman) stopHuman();
