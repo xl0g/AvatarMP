@@ -338,8 +338,11 @@ namespace AvatarMP::Core {
         }
     }
 
+    // Not as soon as CEF is initialised: a view made while CEF still brings up its first one (the F6
+    // panel, preloaded) faulted every later pump (libcef+4bf1d88, a dead WeakPtr). Once that page has
+    // answered, and a moment more.
     bool Application::CanShowScriptViews() {
-        return _webStarted && !_webFailed && GetWebManager() && GetWebManager()->IsInitialized();
+        return _webStarted && !_webFailed && GetWebManager() && GetWebManager()->IsInitialized() && _webPageReadyAt && GetTickCount64() - _webPageReadyAt > 1000;
     }
 
     void Application::PlayHuman(const std::vector<std::string> &parts) {
@@ -1546,6 +1549,7 @@ namespace AvatarMP::Core {
         Game::LocalPlayerState local;
         const bool hasLocal = Game::ReadLocalPlayer(local);
         if (name == "ready") {
+            _webPageReadyAt = GetTickCount64();
             SendWebUiState(true);
         }
         else if (name == "close") {

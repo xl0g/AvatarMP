@@ -72,8 +72,6 @@ function openCreator(data) {
     wornBefore = Character.getLook();
     wasHuman = Human.isPlaying();
     view = Web.createView(CREATOR_URL, { focus: true, visible: true });
-    // Facing the character, who stands right of the panel.
-    Camera.portrait(true, { distance: 4.2, height: 1.7, side: 1.4 });
     console.log(`[ROLEPLAY] creator opened (view ${view})`);
 
     // A page that never answers (the web UI down): no creator, the game's camera back.
@@ -88,6 +86,8 @@ function openCreator(data) {
 
     Web.on(view, "ready", () => {
         answered = true;
+        // Facing the character, who stands right of the panel: once the page is up.
+        Camera.portrait(true, { distance: 4.2, height: 1.7, side: 1.4 });
         const saved = opening.character || {};
         const look = Character.getLook();
         const parts = Human.getParts();

@@ -189,6 +189,7 @@ namespace AvatarMP::Core {
         void OnWebUiEvent(const std::string &name, const std::string &payload);
         void SendWebUiState(bool full);
         bool _webStarted   = false;
+        ULONGLONG _webPageReadyAt = 0; // the F6 page answered: CEF is up
         bool _webWanted    = false; // F6 pressed once: CEF is started only then
         float _webSize[2] {};        // the overlay size the views were made for
         int _webSettleFrames = 0;    // frames left without drawing the views after a resize
