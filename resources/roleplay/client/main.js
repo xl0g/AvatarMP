@@ -33,13 +33,19 @@ function humanParts(h) {
     return parts;
 }
 
-// Human.play respawns the human: not again for the parts already worn.
+// Human.play respawns the human: not again for the parts already worn. Which body we show is
+// kept here: the human, with its parts, or "" for the Na'vi.
 let humanWorn = "";
 function playHuman(parts) {
     const key = parts.join(",");
-    if (key === humanWorn && Human.isPlaying()) return;
+    if (key === humanWorn) return;
     humanWorn = key;
     Human.play(parts);
+}
+function stopHuman() {
+    if (!humanWorn) return;
+    humanWorn = "";
+    Human.stop();
 }
 
 // Wears a saved character: {species, navi: {male, face, chosen}, human: {tone, torso, top, bottom, mask, hair}}.
@@ -48,7 +54,7 @@ function wear(character) {
         playHuman(humanParts(character.human));
         return;
     }
-    if (Human.isPlaying()) Human.stop();
+    stopHuman();
     if (character.navi) Character.setLook(character.navi, true);
 }
 
@@ -70,7 +76,7 @@ function openCreator(data) {
         return;
     }
     wornBefore = Character.getLook();
-    wasHuman = Human.isPlaying();
+    wasHuman = humanWorn !== "";
     view = Web.createView(CREATOR_URL, { focus: true, visible: true });
     console.log(`[ROLEPLAY] creator opened (view ${view})`);
 
@@ -120,7 +126,7 @@ function openCreator(data) {
         }
     };
     Web.on(view, "navi", (payload) => previewOnce("navi", payload, (look) => {
-        if (Human.isPlaying()) Human.stop();
+        stopHuman();
         Character.setLook(look, false);
     }));
     Web.on(view, "human", (payload) => previewOnce("human", payload, (look) => {
@@ -128,7 +134,7 @@ function openCreator(data) {
     }));
 
     Web.on(view, "close", () => {
-        if (!wasHuman && Human.isPlaying()) Human.stop();
+        if (!wasHuman) stopHuman();
         if (wornBefore && wornBefore.known) Character.setLook(wornBefore, false);
         closeCreator();
     });
@@ -181,5 +187,8 @@ Events.on("chatSend", (text) => {
         return false;
     }
 });
+
+// Who we are, asked by this script once it runs (on join, and again after a reload of the resource).
+Events.emitServer("rp:hello", {});
 
 console.log("[ROLEPLAY] client started");

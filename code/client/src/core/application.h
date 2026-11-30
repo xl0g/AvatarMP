@@ -143,6 +143,7 @@ namespace AvatarMP::Core {
         // walked to our pose every server tick.
         bool _playHuman            = false;
         bool _humanShown           = false;
+        bool _puppetHumanShown     = false; // the old play-as-human puppet mode
         char _humanConfig[96]      = "human_resistance_munition_expert_patroller_male1";
         // F8 "Human" tab: play as a human made of chosen parts (docs/re/human_looks.md).
         void DrawHumanTab();

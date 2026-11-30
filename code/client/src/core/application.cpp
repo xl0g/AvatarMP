@@ -895,7 +895,7 @@ namespace AvatarMP::Core {
                 // Move orders ahead of us plus placement (no teleport, which cancelled the orders) on the
                 // game's server; this client places its replica on our pose every frame.
                 Game::SetExactPlacement(false);
-                _humanShown = true;
+                _puppetHumanShown = true;
             }
             else {
                 Game::SetRemotePlayers({});
@@ -904,9 +904,10 @@ namespace AvatarMP::Core {
                 Game::SetPuppetAnimation(_driveAnimation);
                 Game::SetPuppetMotionOnly(false);
                 Game::SetExactPlacement(_exactPlacement);
-                if (_humanShown && hasLocal) {
+                // (Its own flag: _humanShown is the modular human's, Human.play and F8.)
+                if (_puppetHumanShown && hasLocal) {
                     Game::SetAgentVisible(local.entity, true);
-                    _humanShown = false;
+                    _puppetHumanShown = false;
                 }
             }
             // Poses for movement only: which players have a character comes from replication

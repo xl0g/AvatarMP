@@ -1063,6 +1063,11 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  follow on");
                 }
             }
+            else if (cmd == "humanlook") {
+                // humanlook off: back to the Na'vi from Human.play / F8 (game/human_look.h).
+                Game::StopHumanPlayer();
+                Out("  back to the Na'vi");
+            }
             else if (cmd == "human") {
                 // human on [config] | human off: play as a human NPC walked natively where our Na'vi goes.
                 const bool on     = words.size() > 1 && (words[1] == "on" || words[1] == "follow");

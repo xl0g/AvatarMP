@@ -101,8 +101,9 @@ function send(player, event, data) {
     player.emit(event, JSON.stringify(data));
 }
 
-// In the world: wear the saved character, or make one.
-Events.on("playerReady", (player) => {
+// The client script asks once it runs (on join, and after a reload of this resource): wear the
+// saved character, or make one. (The client waits until it is in the world to act on it.)
+Events.onClient("rp:hello", (player) => {
     const character = load(player.accountId);
     if (character) {
         console.log(`[ROLEPLAY] ${player.accountId} is ${fullName(character)}`);

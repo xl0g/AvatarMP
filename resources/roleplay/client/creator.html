@@ -46,7 +46,7 @@
 
   header { position: relative; padding: 2.2rem 2.4rem 1.2rem; }
   .brand { display: flex; align-items: center; gap: 0.7rem; font-size: 0.78rem; letter-spacing: 0.32em; text-transform: uppercase; color: var(--muted); }
-  .brand i { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 10px var(--cyan); animation: pulse 2.4s ease-in-out infinite; }
+  .brand i { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
   @keyframes pulse { 50% { opacity: 0.35; box-shadow: 0 0 2px var(--cyan); } }
   h1 { margin: 0.6rem 0 0; font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; font-weight: 300; font-size: 2.6rem; line-height: 1.1; letter-spacing: -0.01em; }
   h1 em { font-style: normal; font-weight: 600; background: var(--bio); -webkit-background-clip: text; color: transparent; }
@@ -154,7 +154,7 @@
   .btn:hover { background: var(--tile-hover); border-color: var(--line-strong); }
   .btn.go { border: none; padding: 0.85rem 2rem; background: var(--bio); color: #021018; font-weight: 700; letter-spacing: 0.04em; box-shadow: 0 0.5rem 1.8rem rgba(63, 180, 255, 0.4); }
   .btn.go:hover { filter: brightness(1.1); }
-  .btn.go.final { padding: 0.85rem 2.4rem; animation: breathe 2.6s ease-in-out infinite; }
+  .btn.go.final { padding: 0.85rem 2.4rem; box-shadow: 0 0.5rem 2.2rem rgba(155, 123, 255, 0.55); }
   @keyframes breathe { 50% { box-shadow: 0 0.5rem 2.6rem rgba(155, 123, 255, 0.65); } }
   .btn:disabled { opacity: 0.45; cursor: default; animation: none; }
 
@@ -170,7 +170,7 @@
            border: 1px solid var(--line-strong); opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; font-size: 1rem; }
   #toast.on { opacity: 1; transform: translate(-50%, 0); }
   #loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; height: 100%; color: var(--muted); }
-  #loading i { width: 2.4rem; height: 2.4rem; border-radius: 50%; border: 3px solid rgba(63, 224, 255, 0.15); border-top-color: var(--cyan); animation: spin 0.9s linear infinite; }
+  #loading i { width: 2.4rem; height: 2.4rem; border-radius: 50%; border: 3px solid rgba(63, 224, 255, 0.15); border-top-color: var(--cyan); }
   @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
@@ -288,7 +288,7 @@
   function preview() {
     clearTimeout(previewTimer);
     if (state.species === 'navi') previewTimer = setTimeout(() => send('navi', state.navi), 250);
-    else if (state.human.bottom) previewTimer = setTimeout(() => send('human', state.human), 700);
+    else if (state.human.bottom) previewTimer = setTimeout(() => send('human', state.human), 300);
   }
 
   function renderPlate() {
