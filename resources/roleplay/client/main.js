@@ -168,9 +168,15 @@ const hudTimer = setInterval(() => {
 // A camera left in portrait by an earlier run of this script (a reload) goes back.
 Camera.portrait(false);
 
-Events.on("rp:openCreator", (data) => whenReady(() => openCreator(data)));
+Events.on("rp:openCreator", (data) => {
+    answeredByServer = true;
+    whenReady(() => openCreator(data));
+});
 
-Events.on("rp:apply", (character) => whenReady(() => wear(character)));
+Events.on("rp:apply", (character) => {
+    answeredByServer = true;
+    whenReady(() => wear(character));
+});
 
 Events.on("rp:saved", (result) => {
     if (view >= 0) Web.emit(view, "rp:saved", { ok: !!result.ok, text: result.text || "" });
@@ -188,7 +194,16 @@ Events.on("chatSend", (text) => {
     }
 });
 
-// Who we are, asked by this script once it runs (on join, and again after a reload of the resource).
-Events.emitServer("rp:hello", {});
+// Who we are, asked once in the world (on join, and again after a reload of the resource): sent
+// earlier, during the load, the server has no player for us yet and drops it. Asked again until it answers.
+let answeredByServer = false;
+whenReady(() => {
+    const ask = () => {
+        if (answeredByServer) return;
+        Events.emitServer("rp:hello", {});
+        setTimeout(ask, 5000);
+    };
+    ask();
+});
 
 console.log("[ROLEPLAY] client started");

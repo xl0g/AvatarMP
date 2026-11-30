@@ -103,7 +103,7 @@ function send(player, event, data) {
 
 // The client script asks once it runs (on join, and after a reload of this resource): wear the
 // saved character, or make one. (The client waits until it is in the world to act on it.)
-Events.onClient("rp:hello", (player) => {
+function greet(player) {
     const character = load(player.accountId);
     if (character) {
         console.log(`[ROLEPLAY] ${player.accountId} is ${fullName(character)}`);
@@ -113,7 +113,9 @@ Events.onClient("rp:hello", (player) => {
         console.log(`[ROLEPLAY] ${player.accountId} has no character yet: opening the creator`);
         send(player, "rp:openCreator", { firstJoin: true });
     }
-});
+}
+Events.onClient("rp:hello", (player) => greet(player));
+Events.on("playerReady", (player) => greet(player)); // as well: the client may ask before it can
 
 Events.onClient("rp:edit", (player) => {
     send(player, "rp:openCreator", { firstJoin: false, character: load(player.accountId) });

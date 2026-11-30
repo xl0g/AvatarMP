@@ -1463,11 +1463,11 @@ namespace AvatarMP::Core {
     // Main thread, every frame: CEF started once the D3D12 overlay is up, the panel's view made, and
     // while shown its state sent twice a second.
     void Application::UpdateWebUi() {
-        // Started hidden once we are in the world (past the loading screen), so that F6 shows it at
-        // once: CEF and the page took ~4.5 s under Proton when F6 started them. switches.txt
-        // "web_ui 0" keeps it off.
+        // Started hidden as soon as we have a character, behind our own loading screen, so that pages
+        // (F6, a resource's character creator) are up when it fades: CEF and the page take ~4.5 s
+        // under Proton. switches.txt "web_ui 0" keeps it off.
         Game::LocalPlayerState inWorld;
-        const bool preload = !_webWanted && !_loading && !_webStarted && !_webFailed && _gameSupported && Game::ReadLocalPlayer(inWorld) && WebUiAllowedOnce();
+        const bool preload = !_webWanted && !_webStarted && !_webFailed && _gameSupported && Game::ReadLocalPlayer(inWorld) && WebUiAllowedOnce();
         if ((_webWanted || preload) && !_webStarted && !_webFailed && GetWebManager() && GetRenderer() && GetRenderer()->GetD3D12Backend()) {
             _webStarted       = true;
             const ImVec2 size = ImGui::GetIO().DisplaySize;
