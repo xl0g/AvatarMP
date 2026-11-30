@@ -167,9 +167,12 @@
   #plate.empty .name { opacity: 0.35; }
 
   /* Turning and framing the character: drag anywhere off the panel, the wheel, or these. */
-  #view { position: fixed; right: 4rem; top: 4rem; display: flex; flex-direction: column; align-items: flex-end; gap: 0.7rem; }
-  #view .seg button { padding: 0.5rem 1.2rem; font-size: 0.9rem; }
-  #view .hint { font-size: 0.78rem; color: var(--ink); opacity: 0.6; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8); }
+  #view { position: fixed; right: 4rem; top: 4rem; display: flex; flex-direction: column; align-items: flex-end; gap: 0.7rem;
+          padding: 0.9rem 1rem; background: rgba(4, 12, 18, 0.72); border: 1px solid var(--line); border-radius: 1rem; }
+  #view .label { font-size: 0.72rem; letter-spacing: 0.24em; text-transform: uppercase; color: var(--muted); }
+  #view .seg { background: rgba(255, 255, 255, 0.06); }
+  #view .seg button { padding: 0.6rem 1.4rem; font-size: 1rem; color: var(--ink); }
+  #view .hint { font-size: 0.85rem; color: var(--ink); opacity: 0.75; }
   #grab { position: fixed; inset: 0; cursor: grab; }
   #grab.dragging { cursor: grabbing; }
 
@@ -204,6 +207,7 @@
   <div class="meta" id="plate-meta"></div>
 </section>
 <div id="view">
+  <span class="label">Camera</span>
   <div class="seg" id="framing"><button data-zoom="0" class="on">Body</button><button data-zoom="0.55">Torso</button><button data-zoom="1">Face</button></div>
   <div class="hint">Drag to turn · Wheel to zoom</div>
 </div>
@@ -377,8 +381,10 @@
   }
 
   let shownStep = -1;
+  let framedSpecies = null;
   function render() {
     preview();
+    if (framedSpecies !== state.species) { framedSpecies = state.species; if (typeof sendCamera === 'function') sendCamera(); }
     renderSteps();
     renderPlate();
     const main = $('main');

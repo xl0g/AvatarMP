@@ -125,7 +125,7 @@ function openCreator(data) {
     Web.on(view, "ready", () => {
         answered = true;
         // Facing the character, who stands right of the panel: once the page is up.
-        frame({ zoom: 0, orbit: 0, species: "navi" });
+        frame({ zoom: 0, orbit: 0, species: (opening.character && opening.character.species) || (humanWorn ? "human" : "navi") });
         const saved = opening.character || {};
         const look = Character.getLook();
         const parts = Human.getParts();
