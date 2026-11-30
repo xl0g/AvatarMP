@@ -1266,6 +1266,9 @@ namespace AvatarMP::Game {
 
         // The Na'vi hidden, as photo mode's toggle does (docs/re/play_as_human.md 1.1): every frame, some
         // of the player's controllers show it again.
+        std::atomic<uintptr_t> gShowAgain {0}; // the Na'vi to show on its next updates (SetRetargetFollow off)
+        std::atomic<int> gShowAgainCount {0};
+
         void HideAgent(uintptr_t agent, bool hidden) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
@@ -1445,15 +1448,20 @@ namespace AvatarMP::Game {
     } // namespace
 
     void SetRetargetFollow(uintptr_t serverTarget, uintptr_t serverSource) {
-        if (!serverTarget && gFollowSource.load()) {
-            HideAgent(gFollowSource.load(), false); // shown again
-        }
+        const uintptr_t wasSource = gFollowSource.load();
         gServerTarget = serverTarget;
         gServerSource = serverSource;
         {
             std::lock_guard lock(gMutex);
             gFollowTarget = serverTarget ? gTargetForFollow : 0;
             gFollowSource = serverTarget ? gSourceForFollow : 0;
+        }
+        // The Na'vi shown again once it is no longer followed: an update already past the check hid it
+        // after an earlier show (back to the Na'vi left it invisible), so its next updates show it too.
+        if (!serverTarget && wasSource) {
+            HideAgent(wasSource, false);
+            gShowAgain      = wasSource;
+            gShowAgainCount = 30;
         }
         ForceHumanCamera(serverTarget != 0); // the third-person camera brought down to a human's size
         Core::Trace("retarget: follow %s (server %p on %p; client %p on %p)", serverTarget ? "on" : "off", reinterpret_cast<void *>(serverTarget), reinterpret_cast<void *>(serverSource),
@@ -1931,6 +1939,12 @@ namespace AvatarMP::Game {
     void RetargetAfterUpdate(uintptr_t agent) {
         if (!agent) {
             return;
+        }
+        if (agent == gShowAgain.load() && agent != gFollowSource.load() && gShowAgainCount.load() > 0) {
+            HideAgent(agent, false);
+            if (--gShowAgainCount == 0) {
+                gShowAgain = 0;
+            }
         }
         if (agent == gFollowSource.load()) {
             if (gSideBySide.load()) {
