@@ -169,9 +169,10 @@ function openCreator(data) {
             console.log(`[ROLEPLAY] bad ${what}: ${e}`);
         }
     };
-    Web.on(view, "species", (payload) => safely("species", payload, (species) => {
-        if (species === "navi") stopHuman();
-    }));
+    // (A plain string arrives decoded: "navi", not JSON text.)
+    Web.on(view, "species", (species) => {
+        if (species === "navi" || species === '"navi"') stopHuman();
+    });
     Web.on(view, "navi", (payload) => safely("navi preview", payload, (look) => {
         stopHuman();
         Character.setLook(look, false);
