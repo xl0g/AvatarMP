@@ -145,6 +145,7 @@ function openCreator(data) {
         // Facing the character, who stands right of the panel: once the page is up.
         frame({ zoom: 0, orbit: 0, species: (opening.character && opening.character.species) || (humanWorn ? "human" : "navi") });
         const saved = opening.character || {};
+        const savedNavi = saved.navi && saved.navi.chosen && Object.keys(saved.navi.chosen).length ? saved.navi : null;
         const look = Character.getLook();
         const parts = Human.getParts();
         Web.emit(view, "rp:data", {
@@ -153,9 +154,10 @@ function openCreator(data) {
             species: saved.species || (Human.isPlaying() ? "human" : "navi"),
             identity: saved.identity || null,
             navi: {
-                male: saved.navi ? saved.navi.male : look.male,
-                face: saved.navi ? saved.navi.face : look.face,
-                chosen: saved.navi ? saved.navi.chosen : look.chosen,
+                // A saved human keeps an empty Na'vi part ({}): the look worn then, not an empty one.
+                male: savedNavi ? savedNavi.male : look.male,
+                face: savedNavi ? savedNavi.face : look.face,
+                chosen: savedNavi ? savedNavi.chosen : look.chosen,
                 groups: Character.getCatalog(),
             },
             human: Object.assign({}, parts, { chosen: saved.human || {} }),
