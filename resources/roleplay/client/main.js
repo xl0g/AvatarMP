@@ -160,24 +160,23 @@ function openCreator(data) {
         });
     });
 
-    // A preview: worn here only, not sent to anyone. The page sends one per change; the same look twice is skipped.
-    let lastPreview = "";
-    const previewOnce = (kind, payload, wearIt) => {
+    // Previews: worn here only, not sent to anyone. The page sends a Na'vi look only when it changed
+    // (wearing one again re-dresses the character, about a second); the species on its own.
+    const safely = (what, payload, fn) => {
         try {
-            const look = parsed(payload);
-            const key = kind + JSON.stringify(look);
-            if (key === lastPreview) return;
-            lastPreview = key;
-            wearIt(look);
+            fn(parsed(payload));
         } catch (e) {
-            console.log(`[ROLEPLAY] bad ${kind} preview: ${e}`);
+            console.log(`[ROLEPLAY] bad ${what}: ${e}`);
         }
     };
-    Web.on(view, "navi", (payload) => previewOnce("navi", payload, (look) => {
+    Web.on(view, "species", (payload) => safely("species", payload, (species) => {
+        if (species === "navi") stopHuman();
+    }));
+    Web.on(view, "navi", (payload) => safely("navi preview", payload, (look) => {
         stopHuman();
         Character.setLook(look, false);
     }));
-    Web.on(view, "human", (payload) => previewOnce("human", payload, (look) => {
+    Web.on(view, "human", (payload) => safely("human preview", payload, (look) => {
         if (look.bottom) playHuman(humanParts(look));
     }));
 
