@@ -1148,6 +1148,15 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  follow on");
                 }
             }
+            else if (cmd == "visible") {
+                // visible <client agent> on|off: shown or hidden (photo mode's toggle, game/server_world.h).
+                uint64_t agent = 0;
+                if (!eval(1, &agent) || words.size() < 3) {
+                    error = error.empty() ? "visible <client agent> on|off" : error;
+                    return fail();
+                }
+                Out("  %s", Game::SetAgentVisible(static_cast<uintptr_t>(agent), words[2] == "on") ? "done" : "failed");
+            }
             else if (cmd == "humanlook") {
                 // humanlook off: back to the Na'vi from Human.play / F8 (game/human_look.h).
                 Game::StopHumanPlayer();

@@ -317,13 +317,24 @@ namespace AvatarMP::Game {
                    "s unnpc hum_r\n";
         }
 
-        bool gHumanUp = false; // a human of ours follows the Na'vi (hum_r / hum_a)
+        bool gHumanUp       = false; // a human of ours exists (hum_r record, hum_a agent, hum_c its replica)
+        bool gHumanAttached = false; // and follows the Na'vi (else it is hidden where it was left)
+        std::string gHumanParts;     // what it wears
     } // namespace
 
     void PlayHumanWithLook(const std::vector<std::string> &parts) {
         std::string list;
         for (const auto &part : parts) {
             list += " " + part;
+        }
+        // The same human, left hidden by StopHumanPlayer: shown and followed again at once.
+        if (gHumanUp && !gHumanAttached && list == gHumanParts) {
+            gHumanAttached = true;
+            Core::LiveConsole::Submit("visible hum_c on\n"
+                                      "retarget hum_c local 0.72\n"
+                                      "s rfollow hum_a me\n");
+            Core::Trace("human look: the human back (same clothes)");
+            return;
         }
         // A human already up (new clothes): the new one is made while the old one stays, the follow and
         // the retarget move over to it, then the old one goes. The Na'vi is never shown in between.
@@ -336,7 +347,8 @@ namespace AvatarMP::Game {
                   // Its replica takes from a few frames to seconds (more while the world loads): only then
                   // is the retarget put on it and the Na'vi hidden (a fixed wait left us invisible).
                   "awaitbuilt hum_a 20000\n"
-                  "retarget ca local 0.72\n"
+                  "let hum_c ca\n"
+                  "retarget hum_c local 0.72\n"
                   "s rfollow hum_a me\n";
         if (swap) {
             script += "s unnpc hum_o\n";
@@ -348,14 +360,23 @@ namespace AvatarMP::Game {
             script += "s let hum_r hum_o\n";
         }
         script += "#endawait\n";
-        gHumanUp = true;
+        gHumanUp       = true;
+        gHumanAttached = true;
+        gHumanParts    = list;
         Core::LiveConsole::Submit(script);
         Core::Trace("human look: play as a human with%s", list.c_str());
     }
 
+    // Back to the Na'vi at once: the human is let go and hidden, not taken down, so that the same human
+    // comes back at once (the creator's Na'vi / Human switch); new clothes swap it as above.
     void StopHumanPlayer() {
-        gHumanUp = false;
-        Core::LiveConsole::Submit(TeardownScript());
+        if (!gHumanUp || !gHumanAttached) {
+            return;
+        }
+        gHumanAttached = false;
+        Core::LiveConsole::Submit("s rfollow off\n"
+                                  "retarget off\n"
+                                  "visible hum_c off\n");
         Core::Trace("human look: back to the Na'vi");
     }
 } // namespace AvatarMP::Game

@@ -41,38 +41,46 @@ function humanParts(h) {
     return parts;
 }
 
-// Human.play takes the human down and spawns it again (about 3 s): one at a time, and only the
-// latest choice. Several at once piled up in the game and froze it. Which body we show is kept
-// here: the human's parts, or "" for the Na'vi.
-const HUMAN_BUSY_MS = 4000;
-let humanWorn = "";
+// Human.play with new clothes makes a new human (about 2.5 s before it shows); with the clothes it
+// already has, or Human.stop, it is instant (the human is kept hidden while we are the Na'vi). New
+// clothes one at a time, and only the latest choice: several at once piled up in the game.
+const HUMAN_NEW_MS = 2600;
+let humanWorn = "";   // what is shown: the human's parts, or "" for the Na'vi
+let humanBuilt = "";  // the parts of the human kept for us
 let humanWanted = null; // the parts to show next, null when nothing waits
 let humanBusyUntil = 0;
 let humanTimer = 0;
 function pumpHuman() {
     humanTimer = 0;
     if (humanWanted === null) return;
+    const parts = humanWanted;
+    const key = parts.join(",");
+    const isNew = parts.length > 0 && key !== humanBuilt;
     const wait = humanBusyUntil - Date.now();
-    if (wait > 0) {
+    if (isNew && wait > 0) {
         humanTimer = setTimeout(pumpHuman, wait);
         return;
     }
-    const parts = humanWanted;
     humanWanted = null;
-    const key = parts.join(",");
     if (key === humanWorn) return;
     humanWorn = key;
-    humanBusyUntil = Date.now() + (parts.length ? HUMAN_BUSY_MS : 1000);
-    if (parts.length) Human.play(parts);
-    else Human.stop();
+    if (!parts.length) {
+        Human.stop();
+        return;
+    }
+    if (isNew) {
+        humanBuilt = key;
+        humanBusyUntil = Date.now() + HUMAN_NEW_MS;
+    }
+    Human.play(parts);
 }
 function playHuman(parts) {
     humanWanted = parts;
-    if (!humanTimer) pumpHuman();
+    clearTimeout(humanTimer);
+    pumpHuman();
 }
 function stopHuman() {
-    humanWanted = [];
-    if (!humanTimer) pumpHuman();
+    playHuman([]);
 }
 
 // Wears a saved character: {species, navi: {male, face, chosen}, human: {tone, torso, top, bottom, mask, hair}}.
