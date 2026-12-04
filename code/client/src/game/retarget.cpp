@@ -1246,18 +1246,59 @@ namespace AvatarMP::Game {
 
     namespace {
 
+        // A physics component's key map (0x143E04AE0, read as the game does): the entry of `key`, or -1.
+        // The chain walk is bounded: the game fills these maps on its own threads, and a walk caught in
+        // the middle followed a broken chain for ever (the game server's tick hung in it, issue #1).
+        int FindPhysicsKey(uintptr_t map, uint32_t key) {
+            const uint32_t count = *reinterpret_cast<const uint32_t *>(map + 8);
+            const uint32_t cap   = *reinterpret_cast<const uint32_t *>(map + 0xC);
+            const uintptr_t data = *reinterpret_cast<const uintptr_t *>(map);
+            if (!count || !cap || !data || count > 4096 || cap > 4096) {
+                return -1;
+            }
+            const uint64_t h = static_cast<uint64_t>(key) * 0x9E3779B97F4A7C19ull;
+            const uint32_t bucket = (static_cast<uint32_t>(h >> 32) ^ static_cast<uint32_t>(h)) % (cap * 2 - 1);
+            uint32_t i            = *reinterpret_cast<const uint32_t *>(data + (static_cast<uint64_t>(bucket) + static_cast<uint64_t>(cap) * 0x19) * 4);
+            for (int steps = 0; i < count && steps < 256; ++steps) {
+                if (*reinterpret_cast<const uint32_t *>(data + static_cast<uint64_t>(i) * 0x60) == key) {
+                    return static_cast<int>(i);
+                }
+                i = *reinterpret_cast<const uint32_t *>(data + static_cast<uint64_t>(cap) * 0x60 + static_cast<uint64_t>(i) * 4);
+            }
+            return -1;
+        }
+
         // The follower's phantom bodies out of the physics world (docs/re/play_as_human.md 8.3): they
-        // pushed our character back in a loop. Done every frame: a key change (stance) puts them back,
-        // and the call does nothing to bodies already out.
+        // pushed our character back in a loop. Done every tick: a key change (stance) puts them back.
+        // What 0x143DC1430(physics, false) does, with the bounded lookup above: the active key's bodies
+        // (maps +0x90 and +0x80, key +0xA0), each taken out by 0x143430790.
         void DisablePhantoms(uintptr_t agent) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
                 const uintptr_t controller = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
                 const uintptr_t physics    = controller ? *reinterpret_cast<const uintptr_t *>(controller + 0x588) : 0;
                 // Another controller kind (an NPC with an activity: the mechanic) has something else
-                // there (seen: 0xB446226A): only a heap object pointer is called with.
-                if (physics > 0x10000000 && (physics & 7) == 0 && physics < 0x7FFFFFFFFFFFull) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t, bool)>(base + 0x3DC1430)(physics, false);
+                // there (seen: 0xB446226A): only a heap object pointer is read.
+                if (!(physics > 0x10000000 && (physics & 7) == 0 && physics < 0x7FFFFFFFFFFFull)) {
+                    return;
+                }
+                const uint32_t key = *reinterpret_cast<const uint32_t *>(physics + 0xA0);
+                if (key == 0xFFFFFFFFu) {
+                    return;
+                }
+                using TakeOut_t = void(__fastcall *)(uintptr_t);
+                const auto takeOut = reinterpret_cast<TakeOut_t>(base + 0x3430790);
+                for (const uintptr_t map : {physics + 0x90, physics + 0x80}) {
+                    const int entry = FindPhysicsKey(map, key);
+                    if (entry < 0) {
+                        continue;
+                    }
+                    const uintptr_t list  = *reinterpret_cast<const uintptr_t *>(map) + 8 + static_cast<uint64_t>(entry) * 0x60;
+                    const uintptr_t *body = *reinterpret_cast<uintptr_t *const *>(list);
+                    const uint32_t bodies = *reinterpret_cast<const uint32_t *>(list + 8);
+                    for (uint32_t b = 0; body && b < bodies && b < 64; ++b) {
+                        takeOut(body[b]);
+                    }
                 }
             }
             __except (AVATARMP_EXCEPT) {

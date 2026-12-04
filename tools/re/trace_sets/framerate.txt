@@ -1,0 +1,2 @@
+# Who caps the main loop's frame rate (the server ticks once per frame): docs issue #1.
+143332E80 MainLoop_RequestFrameRate

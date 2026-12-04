@@ -487,7 +487,7 @@ namespace AvatarMP::Core::LiveConsole {
                 text.erase(0, 2);
             }
             const std::string word = text.substr(0, text.find(' '));
-            if (word == "wait" || word == "let" || word == "echo" || word == "loop" || word == "run" || word == "#done" || word == "trace" || word == "untrace") {
+            if (word == "wait" || word == "let" || word == "echo" || word == "loop" || word == "run" || word == "#done" || word == "#endawait" || word == "trace" || word == "untrace") {
                 where = where == Where::Server && word == "let" ? Where::Server : Where::Any;
             }
             return {where, text};
@@ -933,6 +933,85 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     error = "not built yet";
                     return fail();
                 }
+            }
+            else if (cmd == "awaitbuilt") {
+                // awaitbuilt <agent> <ms>: waits (without blocking) until the client has built that agent's
+                // entity, then let ca as pickguid does. Not in time: the lines up to "#endawait" are
+                // skipped and the lines after "awaitbuilt-else" in it run instead (or nothing).
+                uint64_t agent = 0, ms = 0;
+                Game::EntityGuid guid;
+                if (!eval(1, &agent) || !eval(2, &ms) || !Game::ReadEntityGuid(agent, &guid)) {
+                    error = error.empty() ? "awaitbuilt <agent> <ms>" : error;
+                    return fail();
+                }
+                const ULONGLONG now = GetTickCount64();
+                const uintptr_t built = Game::BuiltAgentOfEntity(guid);
+                uint64_t until = 0;
+                {
+                    std::lock_guard lock(c.varsMutex);
+                    auto it = c.vars.find("_await_until");
+                    if (it == c.vars.end() || !it->second) {
+                        c.vars["_await_until"] = until = now + ms;
+                    }
+                    else {
+                        until = it->second;
+                    }
+                    if (built) {
+                        c.vars["ca"]           = built;
+                        c.vars["_await_until"] = 0;
+                    }
+                }
+                if (built) {
+                    Out("  ca = 0x%llx (built)", static_cast<unsigned long long>(built));
+                }
+                else if (now < until) {
+                    PushFront({line});
+                    std::lock_guard lock(c.queueMutex);
+                    c.resumeAt = now + 100;
+                }
+                else {
+                    {
+                        std::lock_guard lock(c.varsMutex);
+                        c.vars["_await_until"] = 0;
+                    }
+                    // Skip to the block's end, keeping its "awaitbuilt-else" lines.
+                    std::vector<Line> otherwise;
+                    {
+                        std::lock_guard lock(c.queueMutex);
+                        bool inElse = false;
+                        while (!c.queue.empty()) {
+                            Line next = c.queue.front();
+                            c.queue.pop_front();
+                            if (next.text == "#endawait") {
+                                break;
+                            }
+                            if (next.text == "awaitbuilt-else") {
+                                inElse = true;
+                                continue;
+                            }
+                            if (inElse) {
+                                otherwise.push_back(next);
+                            }
+                        }
+                    }
+                    PushFront(otherwise);
+                    error = "not built in time";
+                    return fail();
+                }
+            }
+            else if (cmd == "awaitbuilt-else") {
+                // Reached after a built awaitbuilt: its fallback lines are skipped.
+                std::lock_guard lock(c.queueMutex);
+                while (!c.queue.empty()) {
+                    const bool end = c.queue.front().text == "#endawait";
+                    c.queue.pop_front();
+                    if (end) {
+                        break;
+                    }
+                }
+            }
+            else if (cmd == "#endawait") {
+                // The end of an awaitbuilt block: nothing to run.
             }
             else if (cmd == "unnpc") {
                 // s unnpc <record>: an NPC spawned by s npc (its spawn record, npcr) despawned.

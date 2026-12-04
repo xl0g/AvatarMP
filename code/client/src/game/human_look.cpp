@@ -333,13 +333,21 @@ namespace AvatarMP::Game {
         script += "s look set npca" + list + "\n"; // same server tick: before the client builds the replica
         script += "s let hum_r npcr\n"
                   "s let hum_a npca\n"
-                  "wait 2500\n"
-                  "pickguid hum_a\n"
+                  // Its replica takes from a few frames to seconds (more while the world loads): only then
+                  // is the retarget put on it and the Na'vi hidden (a fixed wait left us invisible).
+                  "awaitbuilt hum_a 20000\n"
                   "retarget ca local 0.72\n"
                   "s rfollow hum_a me\n";
         if (swap) {
             script += "s unnpc hum_o\n";
         }
+        // Never built: that one goes, the old one (if any) stays ours.
+        script += "awaitbuilt-else\n"
+                  "s unnpc hum_r\n";
+        if (swap) {
+            script += "s let hum_r hum_o\n";
+        }
+        script += "#endawait\n";
         gHumanUp = true;
         Core::LiveConsole::Submit(script);
         Core::Trace("human look: play as a human with%s", list.c_str());
