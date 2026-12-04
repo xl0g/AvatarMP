@@ -1602,6 +1602,11 @@ namespace AvatarMP::Game {
         Core::Trace("retarget: mode %u", mode);
     }
 
+    bool RetargetSkeletonReady(uintptr_t agent) {
+        std::vector<std::pair<int, int>> map;
+        return agent && ReadNameMap(agent, map) && map.size() >= 50;
+    }
+
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale) {
         std::lock_guard lock(gMutex);
         gTarget = target;

@@ -945,7 +945,11 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     return fail();
                 }
                 const ULONGLONG now = GetTickCount64();
-                const uintptr_t built = Game::BuiltAgentOfEntity(guid);
+                // Built, and its skeleton readable: a retarget set up on it before maps no bone.
+                uintptr_t built = Game::BuiltAgentOfEntity(guid);
+                if (built && !Game::RetargetSkeletonReady(built)) {
+                    built = 0;
+                }
                 uint64_t until = 0;
                 {
                     std::lock_guard lock(c.varsMutex);

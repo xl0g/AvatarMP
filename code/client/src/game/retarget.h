@@ -12,6 +12,9 @@ namespace AvatarMP::Game {
     // rotations of the target's pose.
     bool InitRetarget();
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale);
+    // The client agent's skeleton can be read (its bone name map): a replica just built may not have
+    // it for a while, and a retarget set up before it maps no bone (an idle human without hands).
+    bool RetargetSkeletonReady(uintptr_t agent);
     // 0 local copy, 1 rest-relative, 2 world space (the default).
     void SetRetargetMode(uint32_t mode);
     // Test: the Na'vi left shown and the human 1.5 m to its right, to compare the two poses.
