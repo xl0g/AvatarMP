@@ -24,6 +24,7 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kLoadFileRva = 0x32E7410;
         constexpr uintptr_t kStreamRva   = 0x027A800;
         constexpr unsigned kFromDisk     = 1u << 10;
+        constexpr uintptr_t kNoMeshStreamingRva = 0x96A5389;
 
         using LoadFile_t = bool(__fastcall *)(uintptr_t, const char *, unsigned);
         using Stream_t   = int64_t(__fastcall *)(uintptr_t, const char *, uint8_t);
@@ -38,6 +39,12 @@ namespace AvatarMP::Game {
         std::unordered_set<std::string> gLogged;
         FILE *gLog = nullptr;
         std::string gDumpMatch; // normalized substring: the next loads of such paths written out
+        // Streams being dumped: everything the game reads from them (0x1432EF730) goes to their file.
+        std::unordered_map<uintptr_t, FILE *> gDumping;
+        std::atomic<int> gDumpingCount {0}; // the read hook's only cost otherwise
+        constexpr uintptr_t kReadRva = 0x32EF730;
+        using Read_t = bool(__fastcall *)(uintptr_t, void *, uint32_t);
+        Read_t Read_original = nullptr;
 
         // What LoadFile left in its stream (0x1432E7410, read from a file on disk): size +0x08, data +0x48.
         struct Loaded {
@@ -116,7 +123,13 @@ namespace AvatarMP::Game {
                     std::fflush(gLog);
                 }
             }
-            const auto it = gOverrides.find(key);
+            auto it = gOverrides.find(key);
+            if (it == gOverrides.end()) {
+                // A file name alone (no '/') matches it in any folder: textures sit in folders one cannot
+                // guess (g_rst_upperbody_04c's under g_rst_upperbody_04a/).
+                const size_t slash = key.rfind('/');
+                it = gOverrides.find(slash == std::string::npos ? key : key.substr(slash + 1));
+            }
             return it == gOverrides.end() ? std::string() : it->second;
         }
 
@@ -134,8 +147,33 @@ namespace AvatarMP::Game {
             const bool loaded = LoadFile_original(stream, path, flags);
             if (loaded && WantsDump(path)) {
                 DumpLoaded(stream, path);
+                // What the game reads from it next is the file as it sees it.
+                std::string name = path;
+                for (char &c : name) {
+                    if (c == '/' || c == '\\' || c == ':') {
+                        c = '_';
+                    }
+                }
+                CreateDirectoryA((Core::gProjectPath + "\\asset_dump").c_str(), nullptr);
+                if (FILE *out = std::fopen((Core::gProjectPath + "\\asset_dump\\" + name + ".read").c_str(), "wb")) {
+                    std::lock_guard lock(gMutex);
+                    gDumping[stream] = out;
+                    gDumpingCount = static_cast<int>(gDumping.size());
+                }
             }
             return loaded;
+        }
+
+        bool __fastcall ReadHook(uintptr_t stream, void *to, uint32_t size) {
+            const bool ok = Read_original(stream, to, size);
+            if (ok && size && gDumpingCount.load(std::memory_order_relaxed) > 0) {
+                std::lock_guard lock(gMutex);
+                if (const auto it = gDumping.find(stream); it != gDumping.end()) {
+                    CopyOut(to, size, it->second);
+                    std::fflush(it->second);
+                }
+            }
+            return ok;
         }
 
         int64_t __fastcall StreamHook(uintptr_t a1, const char *path, uint8_t flag) {
@@ -156,11 +194,19 @@ namespace AvatarMP::Game {
         const uintptr_t load   = FindPattern("48 89 5C 24 ?? 55 56 57 41 54 41 55 41 56 41 57 48 81 EC ?? ?? ?? ?? 41 8B F8");
         const uintptr_t stream = FindPattern("44 88 44 24 18 48 89 54 24 10 48 89 4C 24 08 55 53 57");
         const uintptr_t flag   = FindPattern("C6 05 ?? ?? ?? ?? ?? 40 38 35");
-        if (flag) {
-            gNoMeshStreaming = reinterpret_cast<volatile uint8_t *>(flag + 7 + *reinterpret_cast<const int32_t *>(flag + 2));
-        }
+        // Its anchor ("mov byte [flag], 1; cmp [..], sil") sits in a section our pattern scan does not cover in
+        // this build: the byte's own address then, read off the dump (0x14B190518 -> 0x1496A5389).
+        gNoMeshStreaming = flag ? reinterpret_cast<volatile uint8_t *>(flag + 7 + *reinterpret_cast<const int32_t *>(flag + 2))
+                                : reinterpret_cast<volatile uint8_t *>(gBase + kNoMeshStreamingRva);
         const bool loadOk = load == gBase + kLoadFileRva
                             && MH_CreateHook(reinterpret_cast<void *>(load), reinterpret_cast<void *>(&LoadFileHook), reinterpret_cast<void **>(&LoadFile_original)) == MH_OK;
+        const uintptr_t read = FindPattern("48 89 5C 24 18 55 57 41 57 48 83 EC 20 48 8B D9 45 8B F8 8B 09 48 8B EA 85 C9");
+        if (read == gBase + kReadRva && MH_CreateHook(reinterpret_cast<void *>(read), reinterpret_cast<void *>(&ReadHook), reinterpret_cast<void **>(&Read_original)) == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(read));
+        }
+        else {
+            Core::Trace("assets: stream read %p NOT hooked (no dumps of what is read)", reinterpret_cast<void *>(read));
+        }
         const bool streamOk = stream == gBase + kStreamRva && gNoMeshStreaming
                               && MH_CreateHook(reinterpret_cast<void *>(stream), reinterpret_cast<void *>(&StreamHook), reinterpret_cast<void **>(&Stream_original)) == MH_OK;
         if (loadOk) {
