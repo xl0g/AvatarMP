@@ -23,12 +23,20 @@ function whenReady(fn) {
     }, 500);
 }
 
+// A top fits the skin layer of its own build only ("g_rst_upperbody_02a" on build 02): another build's
+// top left the human without hands or torso. A saved look from before that rule gets a top that fits.
+const topBuild = (name) => (/^g_rst_upperbody_(\d+)[a-z]/.exec(name || "") || [])[1] || "";
 function humanParts(h) {
+    const torso = h.torso || "01";
+    let top = h.top || "";
+    if (top && topBuild(top) !== torso) {
+        top = (Human.getParts().top || []).find((t) => topBuild(t) === torso) || "";
+    }
     const parts = [];
     if (h.mask) parts.push(h.mask);
     parts.push(h.bottom);
-    parts.push(`g_rst_upperbody_${h.torso || "01"}_${h.tone || "cau"}_m`);
-    if (h.top) parts.push(h.top);
+    parts.push(`g_rst_upperbody_${torso}_${h.tone || "cau"}_m`);
+    if (top) parts.push(top);
     if (h.hair) parts.push(h.hair);
     return parts;
 }

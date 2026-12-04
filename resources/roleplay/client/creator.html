@@ -293,6 +293,14 @@
     if (region) text += ' · ' + region;
     return text;
   }
+  // A top fits the skin layer of its own build only: "g_rst_upperbody_02a" goes on build 02. Another
+  // build's top left the human without hands (02 + 03a) or without a torso (02 + 01a).
+  const topBuild = name => (/^g_rst_upperbody_(\d+)[a-z]/.exec(name) || [])[1] || '';
+  function topsFor(torso) { return ((data && data.human.top) || []).filter(n => topBuild(n) === torso); }
+  function fitTop(h) {
+    if (h.top && topBuild(h.top) !== h.torso) { const fits = topsFor(h.torso); h.top = fits.length ? fits[0] : ''; }
+  }
+
   function pretty(part) {
     const t = part.replace(/^g_rst_|^g_hmn_|^hmn_/, '').replace(/_m$/, '').replace(/_/g, ' ').trim();
     return t.charAt(0).toUpperCase() + t.slice(1);
@@ -502,12 +510,15 @@
         page.append(sw);
         const torsos = (parts.skin || []).filter(n => n.endsWith('_' + h.tone + '_m')).map(n => n.replace('g_rst_upperbody_', '').replace('_' + h.tone + '_m', ''));
         if (torsos.length && !torsos.includes(h.torso)) h.torso = torsos[0];
+        fitTop(h);
         group(page, 'Build');
-        tiles(page, torsos.map(t => ({ id: t, text: 'Build ' + parseInt(t, 10) })), h.torso, id => { h.torso = id; render(); });
+        tiles(page, torsos.map(t => ({ id: t, text: 'Build ' + parseInt(t, 10) })), h.torso, id => { h.torso = id; fitTop(h); render(); });
       }
       if (s.id === 'clothes') {
-        group(page, 'Top', (parts.top || []).length + ' pieces');
-        tiles(page, (parts.top || []).map(n => ({ id: n, text: pretty(n) })), h.top, id => { h.top = id; render(); }, { none: true, wide: true });
+        fitTop(h);
+        const tops = topsFor(h.torso);
+        group(page, 'Top', tops.length + ' pieces for build ' + parseInt(h.torso, 10));
+        tiles(page, tops.map(n => ({ id: n, text: pretty(n) })), h.top, id => { h.top = id; render(); }, { none: true, wide: true });
         group(page, 'Trousers', (parts.bottom || []).length + ' pieces');
         tiles(page, (parts.bottom || []).map(n => ({ id: n, text: pretty(n) })), h.bottom, id => { h.bottom = id; render(); }, { wide: true });
       }
@@ -561,7 +572,8 @@
       h.tone = pick(TONES).id;
       const torsos = (p.skin || []).filter(n => n.endsWith('_' + h.tone + '_m'));
       if (torsos.length) h.torso = pick(torsos).replace('g_rst_upperbody_', '').replace('_' + h.tone + '_m', '');
-      if ((p.top || []).length) h.top = pick(p.top);
+      const tops = topsFor(h.torso);
+      h.top = tops.length ? pick(tops) : '';
       if ((p.bottom || []).length) h.bottom = pick(p.bottom);
       h.hair = (p.hair || []).length && Math.random() < 0.85 ? pick(p.hair) : '';
       h.mask = (p.mask || []).length && Math.random() < 0.3 ? pick(p.mask) : '';

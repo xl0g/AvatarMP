@@ -81,6 +81,10 @@ function check(state) {
         const h = state.human || {};
         if (!isPart(h.bottom) || !h.bottom) return { error: "Pick trousers first." };
         if (![h.top, h.mask, h.hair].every((p) => p === undefined || isPart(p))) return { error: "Unknown clothes." };
+        // A top fits the skin layer of its own build only (another build's: no hands, or no torso).
+        const torso = /^\d{2}$/.test(h.torso) ? h.torso : "01";
+        const topBuild = (/^g_rst_upperbody_(\d+)[a-z]/.exec(h.top || "") || [])[1];
+        if (h.top && topBuild !== torso) return { error: "That top does not fit this build." };
         human = {
             tone: TONES.includes(h.tone) ? h.tone : "cau",
             torso: /^\d{2}$/.test(h.torso) ? h.torso : "01",
