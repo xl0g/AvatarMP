@@ -5,6 +5,7 @@
 #include "project_path.h"
 #include "trace.h"
 
+#include "game/asset_override.h"
 #include "game/camera.h"
 #include "game/human_look.h"
 #include "game/hud.h"
@@ -1146,6 +1147,28 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 else {
                     Game::SetRetargetFollow(target, source);
                     Out("  follow on");
+                }
+            }
+            else if (cmd == "assets") {
+                // assets log on|off | assets map <game path> <file> | assets unmap <game path> | assets list
+                // (game/asset_override.h): the game's files served from ours; the paths it opens logged.
+                const std::string sub = words.size() > 1 ? words[1] : "list";
+                if (sub == "log" && words.size() > 2) {
+                    Game::SetAssetLogging(words[2] == "on");
+                    Out("  asset paths %s (AvatarMP/asset_paths.log)", words[2] == "on" ? "logged" : "no longer logged");
+                }
+                else if (sub == "map" && words.size() > 3) {
+                    Game::SetAssetOverride(words[2], words[3]);
+                    Out("  %s -> %s", words[2].c_str(), words[3].c_str());
+                }
+                else if (sub == "unmap" && words.size() > 2) {
+                    Game::SetAssetOverride(words[2], {});
+                    Out("  %s: the game's own again", words[2].c_str());
+                }
+                else {
+                    for (const auto &[from, to] : Game::AssetOverrides()) {
+                        Out("  %s -> %s", from.c_str(), to.c_str());
+                    }
                 }
             }
             else if (cmd == "visible") {

@@ -1,6 +1,7 @@
 #include <utils/safe_win32.h>
 
 #include "core_services.h"
+#include "../asset_override.h"
 
 #include "core/checks.h"
 #include "core/crash.h"
@@ -132,7 +133,19 @@ namespace AvatarMP::Game {
         return ToggleOf(id);
     }
 
+    // Hooks the module sets up itself, on its first frame after each load: unlike the core's Init list
+        // they need no core rebuild (no game restart). Each enables its own hooks.
+    void ModuleInits() {
+        static bool done = false;
+        if (done) {
+            return;
+        }
+        done = true;
+        InitAssetOverrides();
+    }
+
     void PollFrame() {
+        ModuleInits();
         Core::TestSwitches::Poll();
         Core::LiveConsole::Poll();
         HumanPlayerFrame();
