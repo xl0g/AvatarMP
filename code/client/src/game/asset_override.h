@@ -16,4 +16,6 @@ namespace AvatarMP::Game {
     std::vector<std::pair<std::string, std::string>> AssetOverrides();
     // Every distinct path the game opens from now on, to AvatarMP/asset_paths.log (finding what to replace).
     void SetAssetLogging(bool on);
+    // The files LoadFile reads whose path contains `match` written to AvatarMP/asset_dump (empty: off).
+    void SetAssetDump(const std::string &match);
 } // namespace AvatarMP::Game

@@ -37,6 +37,59 @@ namespace AvatarMP::Game {
         std::atomic_bool gLogging {false};
         std::unordered_set<std::string> gLogged;
         FILE *gLog = nullptr;
+        std::string gDumpMatch; // normalized substring: the next loads of such paths written out
+
+        // What LoadFile left in its stream (0x1432E7410, read from a file on disk): size +0x08, data +0x48.
+        struct Loaded {
+            uint32_t flags = 0;
+            uint64_t size  = 0;
+            uintptr_t data = 0;
+            uint64_t first = 0;
+        };
+        bool ReadStream(uintptr_t stream, Loaded &out) {
+            __try {
+                out.flags = *reinterpret_cast<const uint32_t *>(stream);
+                out.size  = *reinterpret_cast<const uint64_t *>(stream + 0x08);
+                out.data  = *reinterpret_cast<const uintptr_t *>(stream + 0x48);
+                out.first = out.data ? *reinterpret_cast<const uint64_t *>(out.data) : 0;
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        bool CopyOut(const void *data, size_t size, FILE *out) {
+            __try {
+                return std::fwrite(data, 1, size, out) == size;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        void DumpLoaded(uintptr_t stream, const char *path) {
+            Loaded loaded;
+            if (!ReadStream(stream, loaded)) {
+                Core::Trace("assets: dump %s: unreadable stream", path);
+                return;
+            }
+            Core::Trace("assets: dump %s: flags %08x, size %llu, data %p, first %016llx", path, loaded.flags, static_cast<unsigned long long>(loaded.size), reinterpret_cast<void *>(loaded.data),
+                static_cast<unsigned long long>(loaded.first));
+            if (!loaded.data || !loaded.size || loaded.size > (256ull << 20)) {
+                return;
+            }
+            std::string name = path;
+            for (char &c : name) {
+                if (c == '/' || c == '\\' || c == ':') {
+                    c = '_';
+                }
+            }
+            CreateDirectoryA((Core::gProjectPath + "\\asset_dump").c_str(), nullptr);
+            if (FILE *out = std::fopen((Core::gProjectPath + "\\asset_dump\\" + name).c_str(), "wb")) {
+                CopyOut(reinterpret_cast<const void *>(loaded.data), static_cast<size_t>(loaded.size), out);
+                std::fclose(out);
+            }
+        }
 
         std::string Normalize(const char *path) {
             std::string out;
@@ -67,13 +120,22 @@ namespace AvatarMP::Game {
             return it == gOverrides.end() ? std::string() : it->second;
         }
 
+        bool WantsDump(const char *path) {
+            std::lock_guard lock(gMutex);
+            return !gDumpMatch.empty() && path && Normalize(path).find(gDumpMatch) != std::string::npos;
+        }
+
         bool __fastcall LoadFileHook(uintptr_t stream, const char *path, unsigned flags) {
             const std::string ours = Lookup(path, "file");
             if (!ours.empty()) {
                 Core::Trace("assets: %s served from %s", path, ours.c_str());
                 return LoadFile_original(stream, ours.c_str(), flags | kFromDisk);
             }
-            return LoadFile_original(stream, path, flags);
+            const bool loaded = LoadFile_original(stream, path, flags);
+            if (loaded && WantsDump(path)) {
+                DumpLoaded(stream, path);
+            }
+            return loaded;
         }
 
         int64_t __fastcall StreamHook(uintptr_t a1, const char *path, uint8_t flag) {
@@ -126,6 +188,11 @@ namespace AvatarMP::Game {
     std::vector<std::pair<std::string, std::string>> AssetOverrides() {
         std::lock_guard lock(gMutex);
         return {gOverrides.begin(), gOverrides.end()};
+    }
+
+    void SetAssetDump(const std::string &match) {
+        std::lock_guard lock(gMutex);
+        gDumpMatch = Normalize(match.c_str());
     }
 
     void SetAssetLogging(bool on) {

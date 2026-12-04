@@ -1161,6 +1161,10 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Game::SetAssetOverride(words[2], words[3]);
                     Out("  %s -> %s", words[2].c_str(), words[3].c_str());
                 }
+                else if (sub == "dump") {
+                    Game::SetAssetDump(words.size() > 2 ? words[2] : std::string());
+                    Out("  dump %s", words.size() > 2 ? words[2].c_str() : "off");
+                }
                 else if (sub == "unmap" && words.size() > 2) {
                     Game::SetAssetOverride(words[2], {});
                     Out("  %s: the game's own again", words[2].c_str());
