@@ -7,8 +7,9 @@ const CREATOR_URL = "fw://resources/roleplay/client/creator.html";
 
 let view = -1;
 let opening = null;    // what the server sent with rp:openCreator
-let wornBefore = null; // the look to go back to when the creator closes unsaved
-let wasHuman = false;
+let wornBefore = null;   // the Na'vi look to go back to when the creator closes unsaved
+let humanBefore = "";    // the human's parts worn when it opened ("" for the Na'vi)
+let naviPreviewed = false; // a Na'vi preview changed the look since
 
 function whenReady(fn) {
     if (Character.isReady()) {
@@ -124,7 +125,8 @@ function openCreator(data) {
         return;
     }
     wornBefore = Character.getLook();
-    wasHuman = humanWorn !== "";
+    humanBefore = humanWorn;
+    naviPreviewed = false;
     view = Web.createView(CREATOR_URL, { focus: true, visible: true });
     console.log(`[ROLEPLAY] creator opened (view ${view})`);
 
@@ -175,6 +177,7 @@ function openCreator(data) {
     });
     Web.on(view, "navi", (payload) => safely("navi preview", payload, (look) => {
         stopHuman();
+        naviPreviewed = true;
         Character.setLook(look, false);
     }));
     Web.on(view, "human", (payload) => safely("human preview", payload, (look) => {
@@ -190,8 +193,11 @@ function openCreator(data) {
     });
 
     Web.on(view, "close", () => {
-        if (!wasHuman) stopHuman();
-        if (wornBefore && wornBefore.known) Character.setLook(wornBefore, false);
+        // Back to what was worn: the same body; the Na'vi look only if a preview changed it (wearing a
+        // look again re-dresses the character, about a second).
+        if (humanBefore) playHuman(humanBefore.split(","));
+        else stopHuman();
+        if (naviPreviewed && wornBefore && wornBefore.known) Character.setLook(wornBefore, false);
         closeCreator();
     });
 
