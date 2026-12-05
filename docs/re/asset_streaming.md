@@ -93,9 +93,10 @@ flag bit 10, so the archive reader looked for `AvatarMP\asset_dump\...` in the a
 - Hooked now: the reader pick adds bit 10 for a mapped path, the disk open substitutes our file. With that, a
   BC1 recolour (red: R kept, G and B x0.2, block modes kept) shows clean on the NPC's top and gloves (they
   share the atlas) [live, capture]: **the first runtime texture edit**.
-- Only the first entry (mips 64² and below) is read on spawn. The big entries (128²..1024²) were never asked for,
-  even with the camera 2 m away; the streamer's path read `0x143063290` (opens through `0x1432E0A60` with
-  flags 1) ran once in the session.
+- The big entries (128²..1024²) go through the same pick + disk open (the streamer's path read `0x143063290`,
+  opened through `0x1432E0A60`): served from our file too. Test with small mips red and big mips green: the
+  NPC's top is green from its spawn distance on [live 2026-12-05, after a restart]: **full-resolution texture
+  served at runtime**. (Earlier in the session they never came: DirectStorage was wedged, below.)
 - The game uses DirectStorage (its own `dstorage.dll`/`dstoragecore.dll`). `DStorageQueue` vtable at
   dstoragecore+`0x62D38` (RTTI, object offset 0), `EnqueueRequest` = entry 3 = +`0x3D460`; factory vtable
   +`0x62808` (`CreateQueue` +`0x3CC80`). The request here has 16 bytes of options: file `+0x10`, offset `+0x18`,
@@ -107,8 +108,7 @@ flag bit 10, so the archive reader looked for `AvatarMP\asset_dump\...` in the a
 
 ## 3. Next
 
-1. The big entries: trace DirectStorage requests (`assets ds <n>`) and the streamer when a served texture is
-   seen up close; find what makes the streamer ask for them and from where, and serve them from our file.
+1. Done: textures served whole (small and big mips).
 4. Serve files from a resource's asset pak (the Framework downloads them) instead of a local path, and
    map them from scripts (`Assets.override(gamePath, file)`): every player of the session sees them.
 5. Meshes: the same for `.MMB` through `Stream`.
