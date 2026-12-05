@@ -60,12 +60,34 @@ in a row on one stream (presumably `_d`, `_n`, `_m`). First one:
 
 No public STF converter was found (2026-12-05).
 
+## 2b. STF layout, read whole [live 2026-12-05]
+
+`assets save <game path> <name>` reads a file whole as the texture loader does (stream ctor
+`0x1432924F0`, `LoadFile`, size at `+0x08`, `Read`, dtor `0x1432979E0`) to `AvatarMP/asset_dump/<name>`.
+`g_rst_upperbody_05a_d.dds` (699167 bytes):
+
+- `+0x00` `STF` (24 bits, checked by `0x1415DD000`), version 2.
+- `+0x04` u64: bits 0..9 = 284 (unknown: format?), **width bits 10..24 = 1024, height bits 25..39 =
+  1024**, bits 56..59 = 4 and 60..61 = 1: entry count = 4 + 1 = 5 [code `0x1415DCDB0`, `0x1415DCC90`].
+- `+0x0C` u32 entries, size = `(x & 0x7FFFFF) << (x >> 27)`, bits 23..26 = mips in the entry:
+  `0x238000AC` 2752 bytes (7 mips: 64² .. 1²), then 8192, 32768, 131072, 524288 (128² .. 1024²).
+- `+0x4C` the entries' data, in that order (data offset of entry i: `0x1415DCD70`), then a 19-byte tail
+  (11 bytes, one per mip level, then 4 halfs), read separately by the loader.
+- The loader (`0x14307C640`) reads the header (76 bytes) and the tail (11 + 8) through `Read`, the
+  first entry through `0x1432E0BE0` (by path: our hook serves it), and leaves the bigger entries to the
+  texture streamer (`0x14306B3B0`), which never goes through a path API we hook: they come from the
+  archive. So a served file changes only the far (small) mips today.
+- Served copies: the game's own file unchanged shows normally; a copy reduced to 64² (header width,
+  height, one entry; the entry's mips in either order) shows garbled colours even without a recolour,
+  and so did recoloured BC1 blocks: a detail of the layout or the format is still unknown (the 284 in
+  bits 0..9, the tail, BC1 or not).
+
 ## 3. Next
 
-1. Capture a whole STF file as the game reads it (header + all mips: trace the reads that follow the
-   header, `Stream` and the texture streamer), then write it back through `assets map` unchanged:
-   the top must show normally. That proves the layout.
-2. Edit the BC1 blocks of that copy (recolour) and serve it: the first custom texture.
-3. Serve files from a resource's asset pak (the Framework downloads them) instead of a local path, and
+1. Read how the loader turns an entry into GPU mips (format from bits 0..9, mip order inside the first
+   entry, the tail) in `0x14307C640` and what it calls, until a 64² copy shows clean.
+2. The texture streamer `0x14306B3B0`: where it reads the big entries, to serve them from our file too.
+3. Then recolour (re-encoded BC blocks, mode kept) and serve: the first custom texture at full size.
+4. Serve files from a resource's asset pak (the Framework downloads them) instead of a local path, and
    map them from scripts (`Assets.override(gamePath, file)`): every player of the session sees them.
-4. Meshes: the same for `.MMB` through `Stream`.
+5. Meshes: the same for `.MMB` through `Stream`.

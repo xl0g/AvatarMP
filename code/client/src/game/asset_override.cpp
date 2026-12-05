@@ -11,11 +11,14 @@
 #include <MinHook.h>
 
 #include <atomic>
+#include <intrin.h>
+#include <cerrno>
 #include <cstdio>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace AvatarMP::Game {
     namespace {
@@ -43,6 +46,11 @@ namespace AvatarMP::Game {
         std::unordered_map<uintptr_t, FILE *> gDumping;
         std::atomic<int> gDumpingCount {0}; // the read hook's only cost otherwise
         constexpr uintptr_t kReadRva = 0x32EF730;
+        // Read(request, path, offset, size, to, ..., flags): the texture loader's mip reads, by path (0x14307C640).
+        constexpr uintptr_t kAsyncReadRva = 0x32E0BE0;
+        using AsyncRead_t = void *(__fastcall *)(void *, const char *, uint32_t, uint32_t, void *, uint32_t, uint32_t);
+        AsyncRead_t AsyncRead_original = nullptr;
+        constexpr uintptr_t kStreamCtorRva = 0x32924F0, kStreamDtorRva = 0x32979E0;
         using Read_t = bool(__fastcall *)(uintptr_t, void *, uint32_t);
         Read_t Read_original = nullptr;
 
@@ -164,6 +172,15 @@ namespace AvatarMP::Game {
             return loaded;
         }
 
+        void *__fastcall AsyncReadHook(void *request, const char *path, uint32_t offset, uint32_t size, void *to, uint32_t a6, uint32_t a7) {
+            const std::string ours = Lookup(path, "read");
+            if (!ours.empty()) {
+                Core::Trace("assets: %s read (+%u, %u bytes) from %s", path, offset, size, ours.c_str());
+                return AsyncRead_original(request, ours.c_str(), offset, size, to, a6, a7);
+            }
+            return AsyncRead_original(request, path, offset, size, to, a6, a7);
+        }
+
         bool __fastcall ReadHook(uintptr_t stream, void *to, uint32_t size) {
             const bool ok = Read_original(stream, to, size);
             if (ok && size && gDumpingCount.load(std::memory_order_relaxed) > 0) {
@@ -171,6 +188,9 @@ namespace AvatarMP::Game {
                 if (const auto it = gDumping.find(stream); it != gDumping.end()) {
                     CopyOut(to, size, it->second);
                     std::fflush(it->second);
+                    char where[96] {};
+                    Core::DescribeAddress(_ReturnAddress(), where, sizeof(where));
+                    Core::Trace("assets: read %u bytes of a dumped stream %p, from %s", size, reinterpret_cast<void *>(stream), where);
                 }
             }
             return ok;
@@ -207,6 +227,13 @@ namespace AvatarMP::Game {
         else {
             Core::Trace("assets: stream read %p NOT hooked (no dumps of what is read)", reinterpret_cast<void *>(read));
         }
+        const uintptr_t async = FindPattern("48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 4C 89 74 24 20 41 57 48 83 EC 30 4C 8B F9 41 8B F8");
+        if (async == gBase + kAsyncReadRva && MH_CreateHook(reinterpret_cast<void *>(async), reinterpret_cast<void *>(&AsyncReadHook), reinterpret_cast<void **>(&AsyncRead_original)) == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(async));
+        }
+        else {
+            Core::Trace("assets: path read %p NOT hooked (textures' mips stay the game's)", reinterpret_cast<void *>(async));
+        }
         const bool streamOk = stream == gBase + kStreamRva && gNoMeshStreaming
                               && MH_CreateHook(reinterpret_cast<void *>(stream), reinterpret_cast<void *>(&StreamHook), reinterpret_cast<void **>(&Stream_original)) == MH_OK;
         if (loadOk) {
@@ -234,6 +261,55 @@ namespace AvatarMP::Game {
     std::vector<std::pair<std::string, std::string>> AssetOverrides() {
         std::lock_guard lock(gMutex);
         return {gOverrides.begin(), gOverrides.end()};
+    }
+
+    namespace {
+        // A whole file of the game's, read as its texture loader does (0x14307C640): a stream made by its
+        // constructor, LoadFile, its size (+0x08), Read of all of it, its destructor.
+        bool ReadWhole(const char *path, std::vector<uint8_t> &out) {
+            alignas(16) uint8_t stream[0x100] {};
+            __try {
+                reinterpret_cast<void(__fastcall *)(void *)>(gBase + kStreamCtorRva)(stream);
+                bool ok = LoadFile_original(reinterpret_cast<uintptr_t>(stream), path, 0x11);
+                const uint64_t size = ok ? *reinterpret_cast<const uint64_t *>(stream + 0x08) : 0;
+                bool read = false;
+                if (ok && size && size < (256ull << 20)) {
+                    out.resize(static_cast<size_t>(size));
+                    read = Read_original(reinterpret_cast<uintptr_t>(stream), out.data(), static_cast<uint32_t>(size));
+                }
+                Core::Trace("assets: save %s: opened %d, size %llu, read %d", path, ok, static_cast<unsigned long long>(size), read);
+                ok = ok && read;
+                reinterpret_cast<void(__fastcall *)(void *)>(gBase + kStreamDtorRva)(stream);
+                return ok;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+    } // namespace
+
+    bool SaveGameFile(const std::string &gamePath, const std::string &file, size_t *size) {
+        if (!LoadFile_original || !Read_original) {
+            return false;
+        }
+        std::vector<uint8_t> data;
+        if (!ReadWhole(gamePath.c_str(), data)) {
+            return false;
+        }
+        // A bare name goes to AvatarMP/asset_dump.
+        const std::string where = file.find_first_of("/\\:") == std::string::npos ? Core::gProjectPath + "\\asset_dump\\" + file : file;
+        CreateDirectoryA((Core::gProjectPath + "\\asset_dump").c_str(), nullptr);
+        FILE *out = std::fopen(where.c_str(), "wb");
+        if (!out) {
+            Core::Trace("assets: save: %s not written (errno %d, last error %lu)", where.c_str(), errno, GetLastError());
+            return false;
+        }
+        std::fwrite(data.data(), 1, data.size(), out);
+        std::fclose(out);
+        if (size) {
+            *size = data.size();
+        }
+        return true;
     }
 
     void SetAssetDump(const std::string &match) {

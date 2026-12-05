@@ -1161,6 +1161,16 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Game::SetAssetOverride(words[2], words[3]);
                     Out("  %s -> %s", words[2].c_str(), words[3].c_str());
                 }
+                else if (sub == "save" && words.size() > 3) {
+                    size_t size = 0;
+                    if (Game::SaveGameFile(words[2], words[3], &size)) {
+                        Out("  %s: %zu bytes to %s", words[2].c_str(), size, words[3].c_str());
+                    }
+                    else {
+                        error = "not read (path? the game's own file)";
+                        return fail();
+                    }
+                }
                 else if (sub == "dump") {
                     Game::SetAssetDump(words.size() > 2 ? words[2] : std::string());
                     Out("  dump %s", words.size() > 2 ? words[2].c_str() : "off");

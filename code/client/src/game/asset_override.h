@@ -18,4 +18,6 @@ namespace AvatarMP::Game {
     void SetAssetLogging(bool on);
     // The files LoadFile reads whose path contains `match` written to AvatarMP/asset_dump (empty: off).
     void SetAssetDump(const std::string &match);
+    // A whole file of the game's (its archives) written to `file`, read as its texture loader does.
+    bool SaveGameFile(const std::string &gamePath, const std::string &file, size_t *size);
 } // namespace AvatarMP::Game
