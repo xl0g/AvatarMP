@@ -1157,6 +1157,19 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Game::SetAssetLogging(words[2] == "on");
                     Out("  asset paths %s (AvatarMP/asset_paths.log)", words[2] == "on" ? "logged" : "no longer logged");
                 }
+                else if (sub == "tint" && words.size() > 5) {
+                    // assets tint <texture path or name> <r> <g> <b> (0..255)
+                    std::string why;
+                    if (!Game::TintTexture(words[2], std::stof(words[3]) / 255.0f, std::stof(words[4]) / 255.0f, std::stof(words[5]) / 255.0f, &why)) {
+                        error = why;
+                        return fail();
+                    }
+                    Out("  %s tinted", words[2].c_str());
+                }
+                else if (sub == "reload" && words.size() > 2) {
+                    Game::ReloadAssetOverride(words[2]);
+                    Out("  %s loaded anew on its next request", words[2].c_str());
+                }
                 else if (sub == "ds" && words.size() > 2) {
                     Game::SetDirectStorageLog(std::atoi(words[2].c_str()));
                     Out("  the next %s DirectStorage reads traced", words[2].c_str());

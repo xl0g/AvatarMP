@@ -16,6 +16,11 @@ namespace AvatarMP::Game {
     std::vector<std::pair<std::string, std::string>> AssetOverrides();
     // Every distinct path the game opens from now on, to AvatarMP/asset_paths.log (finding what to replace).
     void SetAssetLogging(bool on);
+    // The next request of a served texture loads it anew, past the texture cache (after its file changed).
+    void ReloadAssetOverride(const std::string &gamePath);
+    // A game texture recoloured (its luminance times r g b, 0..1) into a file of ours and served, loaded anew on
+    // its next request. The game's original is kept as asset_dump/orig_<name> (the first call needs the full path).
+    bool TintTexture(const std::string &gamePath, float r, float g, float b, std::string *error);
     // The next `requests` DirectStorage reads traced (caller, file, offset, size, name).
     void SetDirectStorageLog(int requests);
     // The files LoadFile reads whose path contains `match` written to AvatarMP/asset_dump (empty: off).

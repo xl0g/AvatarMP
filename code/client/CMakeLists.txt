@@ -10,6 +10,7 @@ set(AVATARMP_GAME_FILES
     src/core/live_console.cpp
     src/core/test_switches.cpp
     src/game/camera.cpp
+    src/game/texture_gpu.cpp
     src/game/local_player.cpp
     src/game/patterns.cpp
     src/game/appearance.cpp
