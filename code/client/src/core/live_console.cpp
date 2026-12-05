@@ -1157,6 +1157,10 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Game::SetAssetLogging(words[2] == "on");
                     Out("  asset paths %s (AvatarMP/asset_paths.log)", words[2] == "on" ? "logged" : "no longer logged");
                 }
+                else if (sub == "ds" && words.size() > 2) {
+                    Game::SetDirectStorageLog(std::atoi(words[2].c_str()));
+                    Out("  the next %s DirectStorage reads traced", words[2].c_str());
+                }
                 else if (sub == "map" && words.size() > 3) {
                     Game::SetAssetOverride(words[2], words[3]);
                     Out("  %s -> %s", words[2].c_str(), words[3].c_str());

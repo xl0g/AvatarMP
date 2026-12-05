@@ -77,17 +77,38 @@ No public STF converter was found (2026-12-05).
   first entry through `0x1432E0BE0` (by path: our hook serves it), and leaves the bigger entries to the
   texture streamer (`0x14306B3B0`), which never goes through a path API we hook: they come from the
   archive. So a served file changes only the far (small) mips today.
-- Served copies: the game's own file unchanged shows normally; a copy reduced to 64² (header width,
-  height, one entry; the entry's mips in either order) shows garbled colours even without a recolour,
-  and so did recoloured BC1 blocks: a detail of the layout or the format is still unknown (the 284 in
-  bits 0..9, the tail, BC1 or not).
+- The 8 bytes after the small mips in the first entry are always `fa 7f fa 7f fa 7f fa 7f` (a marker: keep it).
+  The tail's 4 halfs are the texture's mean colour (05c, a blue shirt: 0.229 0.297 0.363 1.0).
+- The pixel data is plain BC1: the 1024² mip decodes to the clean UV atlas (a blue shirt with yellow seams).
+
+## 2c. The multicolour checker is a failed read, not a check of the content [live 2026-12-05]
+
+The red/green/yellow checker shown on every served texture is the engine's texture for a read that failed: a
+copy whose first entry is byte-identical to the game's showed it too. Our path went to the IO manager without
+flag bit 10, so the archive reader looked for `AvatarMP\asset_dump\...` in the archives and failed.
+
+- Every read by path picks its reader in the IO manager (`*0x149A89B70` vf+0x20 = `0x1432C44A0`): archive
+  reader (vtables `0x1460C4F58`/`0x1460C4F98`) unless flags bit 10, else disk reader (`0x1460C4F18`), whose
+  vf+0x18 (`0x1432B5B50`) opens the path. Wrapper `0x1432E0A60(path, flags)` = manager vf+0x20.
+- Hooked now: the reader pick adds bit 10 for a mapped path, the disk open substitutes our file. With that, a
+  BC1 recolour (red: R kept, G and B x0.2, block modes kept) shows clean on the NPC's top and gloves (they
+  share the atlas) [live, capture]: **the first runtime texture edit**.
+- Only the first entry (mips 64² and below) is read on spawn. The big entries (128²..1024²) were never asked for,
+  even with the camera 2 m away; the streamer's path read `0x143063290` (opens through `0x1432E0A60` with
+  flags 1) ran once in the session.
+- The game uses DirectStorage (its own `dstorage.dll`/`dstoragecore.dll`). `DStorageQueue` vtable at
+  dstoragecore+`0x62D38` (RTTI, object offset 0), `EnqueueRequest` = entry 3 = +`0x3D460`; factory vtable
+  +`0x62808` (`CreateQueue` +`0x3CC80`). The request here has 16 bytes of options: file `+0x10`, offset `+0x18`,
+  size `+0x20`, destination `+0x28`, uncompressed size `+0x50`. The game's memory reads come from
+  `0x1432F1C40` (chunks of at most 32 MiB). **Never create a queue to read the vtable**: `CreateQueue` without
+  a device crashed inside DirectStorage and left it wedged; the game server thread then waited on a read forever.
+- The texture cache keeps a texture while any NPC wears it (and some minutes after): a test needs a texture
+  not loaded yet.
 
 ## 3. Next
 
-1. Read how the loader turns an entry into GPU mips (format from bits 0..9, mip order inside the first
-   entry, the tail) in `0x14307C640` and what it calls, until a 64² copy shows clean.
-2. The texture streamer `0x14306B3B0`: where it reads the big entries, to serve them from our file too.
-3. Then recolour (re-encoded BC blocks, mode kept) and serve: the first custom texture at full size.
+1. The big entries: trace DirectStorage requests (`assets ds <n>`) and the streamer when a served texture is
+   seen up close; find what makes the streamer ask for them and from where, and serve them from our file.
 4. Serve files from a resource's asset pak (the Framework downloads them) instead of a local path, and
    map them from scripts (`Assets.override(gamePath, file)`): every player of the session sees them.
 5. Meshes: the same for `.MMB` through `Stream`.

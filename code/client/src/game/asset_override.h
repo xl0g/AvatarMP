@@ -16,6 +16,8 @@ namespace AvatarMP::Game {
     std::vector<std::pair<std::string, std::string>> AssetOverrides();
     // Every distinct path the game opens from now on, to AvatarMP/asset_paths.log (finding what to replace).
     void SetAssetLogging(bool on);
+    // The next `requests` DirectStorage reads traced (caller, file, offset, size, name).
+    void SetDirectStorageLog(int requests);
     // The files LoadFile reads whose path contains `match` written to AvatarMP/asset_dump (empty: off).
     void SetAssetDump(const std::string &match);
     // A whole file of the game's (its archives) written to `file`, read as its texture loader does.

@@ -1,5 +1,7 @@
 #include <utils/safe_win32.h>
 
+#include <unknwn.h>
+
 #include "asset_override.h"
 
 #include "patterns.h"
@@ -35,6 +37,57 @@ namespace AvatarMP::Game {
         Stream_t Stream_original     = nullptr;
         volatile uint8_t *gNoMeshStreaming = nullptr;
 
+        // DirectStorage (the game's dstorage.dll): the texture streamer's big mips come from the archives through
+        // IDStorageQueue::EnqueueRequest (vtable 3), by file and offset.
+        struct DsRequest {
+            uint64_t options;      // 0x00 CompressionFormat:8, then (+0x08) SourceType:1, DestinationType:7
+            uint64_t options2;     // 0x08
+            void *file;            // 0x10 IDStorageFile* (source FILE)
+            uint64_t offset;       // 0x18
+            uint32_t size;         // 0x20
+            uint32_t _pad0;        // 0x24
+            uint8_t destination[0x28]; // 0x28 - 0x50 (memory: buffer, size)
+            uint32_t uncompressed; // 0x50
+            uint32_t _pad1;        // 0x54
+            uint64_t tag;          // 0x58
+            const char *name;      // 0x60
+        };
+        using Enqueue_t = void(__stdcall *)(void *, const DsRequest *);
+        Enqueue_t Enqueue_original = nullptr;
+        std::atomic<int> gDsLog {0};
+
+        void __stdcall EnqueueHook(void *queue, const DsRequest *request) {
+            if (gDsLog.load(std::memory_order_relaxed) > 0 && gDsLog.fetch_sub(1) > 0) {
+                char where[96] {};
+                Core::DescribeAddress(_ReturnAddress(), where, sizeof(where));
+                const uint64_t o = request->options2;
+                Core::Trace("assets: ds request from %s: file %p +%llu, %u bytes (%u), compression %u, source %u, destination %u, to %p, tag %llx",
+                    where, request->file, static_cast<unsigned long long>(request->offset), request->size, request->uncompressed, static_cast<unsigned>(request->options & 0xFF),
+                    static_cast<unsigned>(o & 1), static_cast<unsigned>((o >> 1) & 0x7F), *reinterpret_cast<void *const *>(request->destination), static_cast<unsigned long long>(request->tag));
+            }
+            Enqueue_original(queue, request);
+        }
+
+        // DStorageQueue's vtable in the game's dstoragecore.dll, read off its RTTI (.?AVDStorageQueue@DirectStorage@@,
+        // object offset 0): EnqueueRequest is entry 3. Creating a queue of our own to read it crashes (no device).
+        constexpr uintptr_t kDsQueueVtableRva = 0x62D38, kDsEnqueueRva = 0x3D460;
+
+        bool HookDirectStorage() {
+            const auto core = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"dstoragecore.dll"));
+            if (!core) {
+                Core::Trace("assets: no dstoragecore.dll");
+                return false;
+            }
+            void *enqueue = reinterpret_cast<void **>(core + kDsQueueVtableRva)[3];
+            if (reinterpret_cast<uintptr_t>(enqueue) != core + kDsEnqueueRva) {
+                Core::Trace("assets: DirectStorage queue vtable not as expected (%p), not hooked", enqueue);
+                return false;
+            }
+            const bool ok = MH_CreateHook(enqueue, reinterpret_cast<void *>(&EnqueueHook), reinterpret_cast<void **>(&Enqueue_original)) == MH_OK && MH_EnableHook(enqueue) == MH_OK;
+            Core::Trace("assets: IDStorageQueue::EnqueueRequest %p %s", enqueue, ok ? "hooked" : "NOT hooked");
+            return ok;
+        }
+
         std::mutex gMutex;
         std::unordered_map<std::string, std::string> gOverrides; // normalized game path -> our file
         std::atomic_bool gHasOverrides {false};
@@ -50,6 +103,14 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kAsyncReadRva = 0x32E0BE0;
         using AsyncRead_t = void *(__fastcall *)(void *, const char *, uint32_t, uint32_t, void *, uint32_t, uint32_t);
         AsyncRead_t AsyncRead_original = nullptr;
+        // Every read by path picks its reader in the IO manager (vf+0x20, 0x1432C44A0: archive unless flags bit 10), then
+        // the reader opens the path (disk reader vf+0x18, 0x1432B5B50). The texture streamer's big mips come this way
+        // (0x143063290, 0x14307BC6A...), past LoadFile: our paths get the disk reader, and it opens our file.
+        constexpr uintptr_t kPickReaderRva = 0x32C44A0, kDiskOpenRva = 0x32B5B50;
+        using PickReader_t = void *(__fastcall *)(void *, const char *, uint32_t);
+        PickReader_t PickReader_original = nullptr;
+        using DiskOpen_t = uint64_t(__fastcall *)(void *, const char *, uint32_t, uint32_t, void *, uint32_t, uint64_t, uint64_t);
+        DiskOpen_t DiskOpen_original = nullptr;
         constexpr uintptr_t kStreamCtorRva = 0x32924F0, kStreamDtorRva = 0x32979E0;
         using Read_t = bool(__fastcall *)(uintptr_t, void *, uint32_t);
         Read_t Read_original = nullptr;
@@ -122,7 +183,7 @@ namespace AvatarMP::Game {
             }
             const std::string key = Normalize(path);
             std::lock_guard lock(gMutex);
-            if (gLogging.load() && gLogged.size() < 200000 && gLogged.insert(key).second) {
+            if (kind && gLogging.load() && gLogged.size() < 200000 && gLogged.insert(key).second) {
                 if (!gLog) {
                     gLog = std::fopen((Core::gProjectPath + "\\asset_paths.log").c_str(), "a");
                 }
@@ -176,9 +237,25 @@ namespace AvatarMP::Game {
             const std::string ours = Lookup(path, "read");
             if (!ours.empty()) {
                 Core::Trace("assets: %s read (+%u, %u bytes) from %s", path, offset, size, ours.c_str());
-                return AsyncRead_original(request, ours.c_str(), offset, size, to, a6, a7);
+                return AsyncRead_original(request, ours.c_str(), offset, size, to, a6, a7 | kFromDisk);
             }
             return AsyncRead_original(request, path, offset, size, to, a6, a7);
+        }
+
+        void *__fastcall PickReaderHook(void *manager, const char *path, uint32_t flags) {
+            if (gHasOverrides && !(flags & kFromDisk) && !Lookup(path, nullptr).empty()) {
+                flags |= kFromDisk;
+            }
+            return PickReader_original(manager, path, flags);
+        }
+
+        uint64_t __fastcall DiskOpenHook(void *reader, const char *path, uint32_t offset, uint32_t size, void *to, uint32_t a6, uint64_t a7, uint64_t a8) {
+            const std::string ours = Lookup(path, "big");
+            if (!ours.empty()) {
+                Core::Trace("assets: %s opened (+%u, %u bytes) from %s", path, offset, size, ours.c_str());
+                return DiskOpen_original(reader, ours.c_str(), offset, size, to, a6, a7, a8);
+            }
+            return DiskOpen_original(reader, path, offset, size, to, a6, a7, a8);
         }
 
         bool __fastcall ReadHook(uintptr_t stream, void *to, uint32_t size) {
@@ -234,6 +311,18 @@ namespace AvatarMP::Game {
         else {
             Core::Trace("assets: path read %p NOT hooked (textures' mips stay the game's)", reinterpret_cast<void *>(async));
         }
+        const uintptr_t pick = FindPattern("48 83 EC 28 41 0F BA E0 0A 72 5D E8 ?? ?? ?? ?? 84 C0 74 54");
+        const uintptr_t open = FindPattern("40 55 56 57 41 54 41 56 48 83 EC 40 45 8B F0 48 8B F1 48 8B 0D ?? ?? ?? ?? 4C 8D 44 24 38");
+        if (pick == gBase + kPickReaderRva && open == gBase + kDiskOpenRva
+            && MH_CreateHook(reinterpret_cast<void *>(pick), reinterpret_cast<void *>(&PickReaderHook), reinterpret_cast<void **>(&PickReader_original)) == MH_OK
+            && MH_CreateHook(reinterpret_cast<void *>(open), reinterpret_cast<void *>(&DiskOpenHook), reinterpret_cast<void **>(&DiskOpen_original)) == MH_OK) {
+            MH_EnableHook(reinterpret_cast<void *>(pick));
+            MH_EnableHook(reinterpret_cast<void *>(open));
+        }
+        else {
+            Core::Trace("assets: reader pick %p / disk open %p NOT hooked (textures' big mips stay the game's)", reinterpret_cast<void *>(pick), reinterpret_cast<void *>(open));
+        }
+        HookDirectStorage();
         const bool streamOk = stream == gBase + kStreamRva && gNoMeshStreaming
                               && MH_CreateHook(reinterpret_cast<void *>(stream), reinterpret_cast<void *>(&StreamHook), reinterpret_cast<void **>(&Stream_original)) == MH_OK;
         if (loadOk) {
@@ -315,6 +404,10 @@ namespace AvatarMP::Game {
     void SetAssetDump(const std::string &match) {
         std::lock_guard lock(gMutex);
         gDumpMatch = Normalize(match.c_str());
+    }
+
+    void SetDirectStorageLog(int requests) {
+        gDsLog = requests;
     }
 
     void SetAssetLogging(bool on) {
