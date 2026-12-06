@@ -1179,9 +1179,15 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  %s -> %s", words[2].c_str(), words[3].c_str());
                 }
                 else if (sub == "save" && words.size() > 3) {
+                    // assets save <game path, spaces allowed> <file>
+                    std::string path = words[2];
+                    for (size_t i = 3; i + 1 < words.size(); ++i) {
+                        path += " " + words[i];
+                    }
+                    const std::string &to = words.back();
                     size_t size = 0;
-                    if (Game::SaveGameFile(words[2], words[3], &size)) {
-                        Out("  %s: %zu bytes to %s", words[2].c_str(), size, words[3].c_str());
+                    if (Game::SaveGameFile(path, to, &size)) {
+                        Out("  %s: %zu bytes to %s", path.c_str(), size, to.c_str());
                     }
                     else {
                         error = "not read (path? the game's own file)";
@@ -1350,6 +1356,12 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             else if (cmd == "prop" || cmd == "unprop") {
                 // s prop <name>: a prop 3 m in front of us (game/server_world.h SpawnProp); s unprop: the last one away.
                 static uint64_t last[2] {};
+                if (cmd == "unprop" && words.size() > 1 && words[1].size() == 32) {
+                    // s unprop <uid, 32 hex digits as s prop printed it>
+                    uint64_t uid[2] {std::stoull(words[1].substr(0, 16), nullptr, 16), std::stoull(words[1].substr(16), nullptr, 16)};
+                    Out("  despawn %s: %s", words[1].c_str(), Game::DespawnProp(uid) ? "called" : "FAILED");
+                    return;
+                }
                 if (cmd == "unprop") {
                     Out("  despawn %016llX%016llX: %s", static_cast<unsigned long long>(last[0]), static_cast<unsigned long long>(last[1]), Game::DespawnProp(last) ? "called" : "FAILED");
                     return;
