@@ -70,6 +70,8 @@ namespace AvatarMP::Game {
             float distance = 4.0f, height = 1.6f, side = 0.0f, look = -1.0f, orbit = 0.0f;
             float from[2] {};   // horizontal direction from the character towards the camera
             float center[2] {}; // where the model shows, from the entity's position (x, z)
+            bool fixed = false; // a world point looked at from a world position (SetLookAtCamera)
+            float fixedEye[3] {}, fixedTarget[3] {};
         };
         std::mutex gPortraitMutex;
         Portrait gPortrait;
@@ -174,10 +176,15 @@ namespace AvatarMP::Game {
             const float worldUp[3] {0.0f, 1.0f, 0.0f};
             const float cx = local.position[0] + p.center[0], cz = local.position[2] + p.center[1];
             const float targetHeight = p.look >= 0.0f ? p.look : p.height * 0.85f;
-            const float target[3] {cx, local.position[1] + targetHeight, cz};
+            float target[3] {cx, local.position[1] + targetHeight, cz};
             const float co = std::cos(p.orbit), so = std::sin(p.orbit);
             const float from[2] {p.from[0] * co - p.from[1] * so, p.from[0] * so + p.from[1] * co};
             float eye[3] {cx + from[0] * p.distance, local.position[1] + p.height, cz + from[1] * p.distance};
+            if (p.fixed) {
+                std::memcpy(target, p.fixedTarget, sizeof(target));
+                std::memcpy(eye, p.fixedEye, sizeof(eye));
+                p.side = 0.0f;
+            }
             float forward[3] {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
             Normalize(forward);
             float right[3];
@@ -271,6 +278,19 @@ namespace AvatarMP::Game {
         if (on != wasOn) {
             wasOn = on;
             Core::Trace("portrait camera: %s (distance %.1f, height %.1f, side %.1f)", on ? "on" : "off", distance, height, side);
+        }
+    }
+
+    void SetLookAtCamera(bool on, const float target[3], float distance, float height, float yaw) {
+        std::lock_guard lock(gPortraitMutex);
+        gPortrait.fixed = on;
+        gPortrait.on    = on;
+        if (on) {
+            std::memcpy(gPortrait.fixedTarget, target, sizeof(gPortrait.fixedTarget));
+            gPortrait.fixedEye[0] = target[0] + std::sin(yaw) * distance;
+            gPortrait.fixedEye[1] = target[1] + height;
+            gPortrait.fixedEye[2] = target[2] + std::cos(yaw) * distance;
+            gPortrait.hasSide = false;
         }
     }
 

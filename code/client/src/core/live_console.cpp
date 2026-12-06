@@ -856,6 +856,22 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 Game::SetPortraitCamera(on, d, h, x, l, o);
                 Out("  portrait camera %s", on ? "on" : "off");
             }
+            else if (cmd == "lookat") {
+                // lookat <x y z> [distance height yaw] | lookat off: the camera on a world point (game/camera.h).
+                if (words.size() >= 4) {
+                    const float t[3] {std::strtof(words[1].c_str(), nullptr), std::strtof(words[2].c_str(), nullptr), std::strtof(words[3].c_str(), nullptr)};
+                    const float d = words.size() > 4 ? std::strtof(words[4].c_str(), nullptr) : 3.0f;
+                    const float hh = words.size() > 5 ? std::strtof(words[5].c_str(), nullptr) : 1.5f;
+                    const float yaw = words.size() > 6 ? std::strtof(words[6].c_str(), nullptr) : 0.0f;
+                    Game::SetLookAtCamera(true, t, d, hh, yaw);
+                    Out("  looking at %.2f %.2f %.2f", t[0], t[1], t[2]);
+                }
+                else {
+                    const float t[3] {};
+                    Game::SetLookAtCamera(false, t, 0, 0, 0);
+                    Out("  look-at camera off");
+                }
+            }
             else if (cmd == "hud") {
                 // hud on|off: the game's whole HUD (game/hud.h); hud <piece> on|off: one piece of it.
                 if (words.size() == 2) {
@@ -1376,7 +1392,7 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 const float ahead = words.size() > 2 ? std::strtof(words[2].c_str(), nullptr) : 3.0f;
                 at[0] += ahead * std::sin(heading);
                 at[2] += ahead * std::cos(heading);
-                Out("  %s", Game::SpawnProp(words[1], at, heading, last).c_str());
+                Out("  %s at %.2f %.2f %.2f", Game::SpawnProp(words[1], at, heading, last).c_str(), at[0], at[1], at[2]);
             }
             else if (cmd == "summon" || cmd == "dismount") {
                 // summon <0 ikran|1 direhorse>: our own character mounted on a mount of ours (the F-key

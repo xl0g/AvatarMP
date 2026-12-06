@@ -22,5 +22,8 @@ namespace AvatarMP::Game {
     bool InitPortraitCamera();
     // `look`: the height above the feet it aims at (head or chest); `orbit`: radians around the
     // character from its front (turning the view, not the character). Calls while on move it.
+    // A world point looked at from `distance` away (yaw radians around it, `height` above): props checked at a
+    // known place. Off: back to the game's camera.
+    void SetLookAtCamera(bool on, const float target[3], float distance, float height, float yaw);
     void SetPortraitCamera(bool on, float distance, float height, float side, float look = -1.0f, float orbit = 0.0f);
 } // namespace AvatarMP::Game

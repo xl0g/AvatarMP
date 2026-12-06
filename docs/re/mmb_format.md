@@ -61,7 +61,11 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
 ## What shows [live]
 
 - **The Utah teapot, written by tools/mmb, drawn in game** in the place of the Na'vi cup's bowl
-  (`NAVI_GEN_Drinking_Cup_B`), right up close and far; between about 1 and 3 m it flickers (open).
+  (`NAVI_GEN_Drinking_Cup_B`): whole, textured, steady at 1.5, 2.5 and 6 m (captures with `lookat`, after a
+  restart: dozens of broken loads before had left the game's mesh state broken, flickering even the
+  game's own cup; test in a fresh session).
+- LOD field [2] is used: the cup rewritten with ours (22 x vertices) showed broken faces, with the game's
+  values it is right. Its meaning is open; the teapot shows with ours.
 - A mesh served from our file shows if it is the game's own; another mesh in a part's place shows once its
   name inside is the part's (`docs/re/asset_streaming.md` 2d).
 - Opaque props are drawn from their meshlets (`packed`): a classic-only version is not drawn.
@@ -69,6 +73,5 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
 
 ## Next
 
-1. The flicker between 1 and 3 m: words 1-2 of the meshlet's second half (kinds 0x15/0x7: per-meshlet LOD
-   error?) or z-fighting in the teapot itself (its lid and rim overlap).
+1. LOD field [2]; the meshlet kinds 0x15/0x7 (words 1-2).
 2. A converter from a common format (OBJ/glTF) and a template per use (props, clothes).
