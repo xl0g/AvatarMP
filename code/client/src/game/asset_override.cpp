@@ -596,6 +596,36 @@ namespace AvatarMP::Game {
         return uploaded;
     }
 
+    bool ShowTexture(const std::string &gamePath, const std::string &file, std::string *error) {
+        std::vector<uint8_t> data;
+        if (!ReadWhole(file, data) || data.size() < 0x4C + 19 || std::memcmp(data.data(), "STF", 3) != 0) {
+            if (error) *error = "not an STF texture: " + file;
+            return false;
+        }
+        const std::string key = Normalize(gamePath.c_str());
+        const size_t slash = key.rfind('/');
+        SetAssetOverride(slash == std::string::npos ? key : key.substr(slash + 1), file);
+        if (!TextureGet_original || slash == std::string::npos) {
+            return true; // served from its next load
+        }
+        int64_t object = 0;
+        TextureGet_original(&object, gamePath.c_str(), 0, 0);
+        if (!object) {
+            return true;
+        }
+        uint64_t bits = 0;
+        std::memcpy(&bits, &data[4], 8);
+        ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF));
+        _InterlockedDecrement(reinterpret_cast<volatile long *>(object + 8));
+        if (!resource) {
+            if (error) *error = "served; the loaded texture's GPU resource not found";
+            return false;
+        }
+        const bool uploaded = UploadStf(resource, data, error);
+        reinterpret_cast<IUnknown *>(resource)->Release();
+        return uploaded;
+    }
+
     void SetDirectStorageLog(int requests) {
         gDsLog = requests;
     }

@@ -21,6 +21,9 @@ namespace AvatarMP::Game {
     // A game texture recoloured (its luminance times r g b, 0..1) into a file of ours and served, loaded anew on
     // its next request. The game's original is kept as asset_dump/orig_<name> (the first call needs the full path).
     bool TintTexture(const std::string &gamePath, float r, float g, float b, std::string *error);
+    // A texture file of ours (an absolute or game-relative path) served for a game texture (its full path) and
+    // written into the loaded one now, if it is loaded.
+    bool ShowTexture(const std::string &gamePath, const std::string &file, std::string *error);
     // The next `requests` DirectStorage reads traced (caller, file, offset, size, name).
     void SetDirectStorageLog(int requests);
     // The files LoadFile reads whose path contains `match` written to AvatarMP/asset_dump (empty: off).

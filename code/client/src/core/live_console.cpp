@@ -1182,6 +1182,16 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     }
                     Out("  %s tinted", words[2].c_str());
                 }
+                else if (sub == "upload" && words.size() > 3) {
+                    // assets upload <texture game path> <our STF file>: served, and shown now if loaded
+                    std::string why;
+                    const std::string file = words[3].find(':') == std::string::npos ? Core::gProjectPath + "\\..\\" + words[3] : words[3];
+                    if (!Game::ShowTexture(words[2], file, &why)) {
+                        error = why;
+                        return fail();
+                    }
+                    Out("  %s shown from %s", words[2].c_str(), file.c_str());
+                }
                 else if (sub == "reload" && words.size() > 2) {
                     Game::ReloadAssetOverride(words[2]);
                     Out("  %s loaded anew on its next request", words[2].c_str());
