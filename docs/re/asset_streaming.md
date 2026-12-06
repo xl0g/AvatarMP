@@ -124,6 +124,18 @@ flag bit 10, so the archive reader looked for `AvatarMP\asset_dump\...` in the a
   sleeves, the watch) with 05a's darker texture, next to a real 05b [live, capture]: **the first mesh swap**.
 - Next: a mesh of our own (an exported model converted to MMB); cloth garments (`.mcloth`).
 
+## 2e. Every texture kind [live 2026-12-06]
+
+`tools/stf/stf.py` writes all three a prop uses, shown on the teapot with `assets upload`:
+
+| Suffix | STF format (bits 0..9) | GPU | Layout | What |
+|---|---|---|---|---|
+| `_D` | 284 | BC1 (sRGB) | first entry mips 1..64 + 8-byte marker `fa7f x4`, then 128..1024 | colour |
+| `_N` | 331 | BC7 | first entry mips 1..32 (no marker), then 64..1024 (6 entries) | normal: R, G = x, y (~128 flat), B = 255, A varies (occlusion?) |
+| `_M` | 285 | BC1 | as `_D` | R 0, **G roughness** (0.2 glossy, 0.9 matte: captures), B 1 |
+
+A flat normal map: BC7 mode 6 constant blocks (129, 129, 255, 255).
+
 ## 3. Next
 
 1. Done: textures served whole (small and big mips).

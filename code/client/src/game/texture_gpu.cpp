@@ -65,7 +65,7 @@ namespace AvatarMP::Game {
             uint32_t width = 0, height = 0;
         };
 
-        bool StfMips(const std::vector<uint8_t> &data, std::vector<StfMip> &mips) {
+        bool StfMips(const std::vector<uint8_t> &data, std::vector<StfMip> &mips, size_t blockBytes) {
             if (data.size() < 0x4C || std::memcmp(data.data(), "STF", 3) != 0) {
                 return false;
             }
@@ -81,7 +81,7 @@ namespace AvatarMP::Game {
             for (uint32_t m = 0; m < count; ++m) {
                 mips[m].width  = width >> m ? width >> m : 1;
                 mips[m].height = height >> m ? height >> m : 1;
-                mips[m].size   = static_cast<size_t>((mips[m].width + 3) / 4) * ((mips[m].height + 3) / 4) * 8;
+                mips[m].size   = static_cast<size_t>((mips[m].width + 3) / 4) * ((mips[m].height + 3) / 4) * blockBytes;
             }
             size_t at  = 0x4C;
             int32_t m  = static_cast<int32_t>(count) - 1;
@@ -141,11 +141,14 @@ namespace AvatarMP::Game {
             }
             return false;
         };
+        const D3D12_RESOURCE_DESC desc = texture->GetDesc();
+        // Bytes per 4x4 block: BC1 and BC4 8, BC2, BC3, BC5, BC6H and BC7 16.
+        const bool eightBytes = (desc.Format >= DXGI_FORMAT_BC1_TYPELESS && desc.Format <= DXGI_FORMAT_BC1_UNORM_SRGB)
+                           || (desc.Format >= DXGI_FORMAT_BC4_TYPELESS && desc.Format <= DXGI_FORMAT_BC4_SNORM);
         std::vector<StfMip> mips;
-        if (!StfMips(data, mips)) {
+        if (!StfMips(data, mips, eightBytes ? 8 : 16)) {
             return fail("STF layout not understood");
         }
-        const D3D12_RESOURCE_DESC desc = texture->GetDesc();
         // A streamed texture's resource may hold only its smallest mips: they match the file's from its end.
         const uint32_t resident = desc.MipLevels;
         const uint32_t skip     = static_cast<uint32_t>(mips.size()) > resident ? static_cast<uint32_t>(mips.size()) - resident : 0;
@@ -189,7 +192,7 @@ namespace AvatarMP::Game {
             }
             for (uint32_t s = 0; s < resident; ++s) {
                 const StfMip &mip = mips[skip + s];
-                const size_t rowBytes = static_cast<size_t>((mip.width + 3) / 4) * 8;
+                const size_t rowBytes = static_cast<size_t>((mip.width + 3) / 4) * (eightBytes ? 8 : 16);
                 const size_t rowCount = (mip.height + 3) / 4;
                 for (size_t r = 0; r < rowCount && r < rows[s]; ++r) {
                     std::memcpy(mapped + layouts[s].Offset + r * layouts[s].Footprint.RowPitch, data.data() + mip.offset + r * rowBytes, rowBytes);

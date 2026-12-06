@@ -52,6 +52,37 @@ def mips(img):
     return out
 
 
+def bc7_constant(rgba):
+    """One BC7 block (mode 6) of a single colour: endpoints 7 bits + a shared p-bit each (so the 8-bit values come
+    out with the p-bit as their lowest bit: odd values when p = 1)."""
+    p = 1
+    e = [c >> 1 for c in rgba]
+    v = 1 << 6  # mode 6
+    pos = 7
+    for c in range(4):
+        for _ in range(2):
+            v |= e[c] << pos
+            pos += 7
+    v |= p << pos
+    v |= p << (pos + 1)
+    return v.to_bytes(16, 'little')  # indices all 0: endpoint 0
+
+
+def write_flat_normal(template, rgba=(129, 129, 255, 255)):
+    """A flat normal map (format 331: BC7, 1024 x 1024, the small mips 1 .. 32 in the first entry, smallest
+    first, no marker) on a template's header and tail."""
+    t = open(template, 'rb').read()
+    bits = struct.unpack_from('<Q', t, 4)[0]
+    assert bits & 0x3FF == 331 and (bits >> 10) & 0x7FFF == 1024
+    block = bc7_constant(rgba)
+    data = bytearray(t[:0x4C])
+    for size in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]:
+        data += block * max(1, (size // 4) ** 2)
+    out = bytes(data) + t[-19:]
+    assert len(out) == len(t), (len(out), len(t))
+    return out
+
+
 def write(template, img):
     t = open(template, 'rb').read()
     bits = struct.unpack_from('<Q', t, 4)[0]
@@ -84,7 +115,13 @@ def porcelain(n=1024):
 
 if __name__ == '__main__':
     template, source, target = sys.argv[1:4]
-    if source == 'porcelain':
+    if source == 'flat-normal':
+        open(target, 'wb').write(write_flat_normal(template))
+        print(target)
+        sys.exit(0)
+    if source.startswith('mask:'):  # mask:r,g,b (0..1 each)
+        img = np.ones((1024, 1024, 3)) * np.array([float(x) for x in source[5:].split(',')])
+    elif source == 'porcelain':
         img = porcelain()
     else:
         from PIL import Image
