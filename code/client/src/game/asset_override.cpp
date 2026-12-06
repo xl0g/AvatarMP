@@ -99,6 +99,7 @@ namespace AvatarMP::Game {
         using TextureGet_t = int64_t *(__fastcall *)(int64_t *, const char *, uint64_t, uint8_t);
         TextureGet_t TextureGet_original = nullptr;
         std::unordered_set<std::string> gReload; // override keys
+        std::unordered_set<std::string> gServed; // our files (normalized): read from disk however they are asked for
         std::unordered_map<std::string, std::string> gOverrides; // normalized game path -> our file
         std::atomic_bool gHasOverrides {false};
         std::atomic_bool gLogging {false};
@@ -274,8 +275,16 @@ namespace AvatarMP::Game {
         }
 
         void *__fastcall PickReaderHook(void *manager, const char *path, uint32_t flags) {
-            if (gHasOverrides && !(flags & kFromDisk) && !Lookup(path, nullptr).empty()) {
-                flags |= kFromDisk;
+            if (gHasOverrides && !(flags & kFromDisk) && path) {
+                bool ours = !Lookup(path, nullptr).empty();
+                if (!ours) {
+                    const std::string key = Normalize(path);
+                    std::lock_guard lock(gMutex);
+                    ours = gServed.count(key) != 0;
+                }
+                if (ours) {
+                    flags |= kFromDisk;
+                }
             }
             return PickReader_original(manager, path, flags);
         }
@@ -307,9 +316,11 @@ namespace AvatarMP::Game {
         int64_t __fastcall StreamHook(uintptr_t a1, const char *path, uint8_t flag) {
             const std::string ours = Lookup(path, "stream");
             if (!ours.empty() && gNoMeshStreaming) {
-                Core::Trace("assets: %s streamed from %s", path, ours.c_str());
+                // The game's path kept: the reads it makes (LoadFile, the IO manager's readers) are served by the hooks
+                // below; our path itself went to the archives and failed.
+                Core::Trace("assets: %s streamed (from %s)", path, ours.c_str());
                 *gNoMeshStreaming = 1;
-                const int64_t result = Stream_original(a1, ours.c_str(), flag);
+                const int64_t result = Stream_original(a1, path, flag);
                 *gNoMeshStreaming = 0;
                 return result;
             }
@@ -382,6 +393,7 @@ namespace AvatarMP::Game {
         }
         else {
             gOverrides[Normalize(gamePath.c_str())] = file;
+            gServed.insert(Normalize(file.c_str()));
         }
         gHasOverrides = !gOverrides.empty();
     }

@@ -106,6 +106,21 @@ flag bit 10, so the archive reader looked for `AvatarMP\asset_dump\...` in the a
 - The texture cache keeps a texture while any NPC wears it (and some minutes after): a test needs a texture
   not loaded yet.
 
+## 2d. Meshes [live 2026-12-06]
+
+- `Stream(a1, path, flag)` must keep the **game's** path, with the "no mesh streaming" byte set: it reads
+  the mesh through `LoadFile`, whose hook serves our file from disk. Given our path itself it went to the
+  archives and the NPC was never built (invisible, not animated).
+- With that, the game's own mesh served from our file shows normally (`g_rst_upperbody_05b` on an NPC).
+- A **different** mesh in a part's place (04a's in 01b's or 05c's) leaves the NPC unbuilt; one such NPC later
+  crashed the game server's tick (`afop.exe+1340896`, a null component, from `0x140D7B440` under
+  `WorldOwner::Tick`). Never leave such an NPC in the world.
+- `.MMB`: `MMB`, version `0x11`, u32 (size?), **u32 id at +0x08** (differs per mesh: 04a `1c7d1834`, 05b
+  `3ce6a3ec`, 01b `f8912fc5`), u32 bone count (286, 252, 230), then the skeleton (`C_pelvis`...). 04a is a
+  cloth garment (`g_rst_upperbody_04a_CLOTH_RENDER`, with its `.mcloth`).
+- Next: is the id checked against the part (serve 05b with 03b's id in 03b's place), or the skeleton / cloth
+  (map the `.mcloth` too)?
+
 ## 3. Next
 
 1. Done: textures served whole (small and big mips).
