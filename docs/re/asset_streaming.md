@@ -118,8 +118,11 @@ flag bit 10, so the archive reader looked for `AvatarMP\asset_dump\...` in the a
 - `.MMB`: `MMB`, version `0x11`, u32 (size?), **u32 id at +0x08** (differs per mesh: 04a `1c7d1834`, 05b
   `3ce6a3ec`, 01b `f8912fc5`), u32 bone count (286, 252, 230), then the skeleton (`C_pelvis`...). 04a is a
   cloth garment (`g_rst_upperbody_04a_CLOTH_RENDER`, with its `.mcloth`).
-- Next: is the id checked against the part (serve 05b with 03b's id in 03b's place), or the skeleton / cloth
-  (map the `.mcloth` too)?
+- The id alone is not enough (05b with 03b's id in 03b's place: not built). **The mesh's name inside the file
+  must be the part's**: `g_rst_upperbody_05b` (u16 length 0x13, then the name, at 22014) renamed
+  `g_rst_upperbody_05a`, with 05a's id, served in 05a's place: the NPC is built and wears 05b's shape (rolled
+  sleeves, the watch) with 05a's darker texture, next to a real 05b [live, capture]: **the first mesh swap**.
+- Next: a mesh of our own (an exported model converted to MMB); cloth garments (`.mcloth`).
 
 ## 3. Next
 
