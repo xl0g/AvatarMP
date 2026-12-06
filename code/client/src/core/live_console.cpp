@@ -1372,8 +1372,10 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     error = "s prop <name> (in the world)";
                     return fail();
                 }
-                at[0] += 3.0f * std::sin(heading);
-                at[2] += 3.0f * std::cos(heading);
+                // s prop <name> [metres ahead, 3 by default; 0: where we stand]
+                const float ahead = words.size() > 2 ? std::strtof(words[2].c_str(), nullptr) : 3.0f;
+                at[0] += ahead * std::sin(heading);
+                at[2] += ahead * std::cos(heading);
                 Out("  %s", Game::SpawnProp(words[1], at, heading, last).c_str());
             }
             else if (cmd == "summon" || cmd == "dismount") {

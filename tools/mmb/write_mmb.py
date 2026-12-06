@@ -156,3 +156,256 @@ def replace_mesh_in_place(template, index, geometry):
     header = mesh_header(m, ver)
     assert len(header) == m['end'] - m['at'], (len(header), m['end'] - m['at'])
     return d[:m['at']] + header + d[m['end']:] + data
+
+
+def half_bits(x): return struct.unpack('<H', struct.pack('<e', x))[0]
+
+
+# The game's meshlet vertices use exponents 2..8 (mostly 6..8); smaller ones drew giant geometry up close.
+MIN_EXPONENT = 6
+
+
+def build_meshlets(positions, indices, max_vertices=64, max_triangles=64):
+    """Greedy meshlets in index order: ([vertex ids], [(a, b, c) local]) each."""
+    out, verts, local, tris = [], [], {}, []
+    for t in range(0, len(indices), 3):
+        tri = indices[t:t + 3]
+        new = [v for v in dict.fromkeys(tri) if v not in local]
+        if tris and (len(verts) + len(new) > max_vertices or len(tris) >= max_triangles):
+            out.append((verts, tris))
+            verts, local, tris = [], {}, []
+            new = list(dict.fromkeys(tri))
+        for v in new:
+            local[v] = len(verts)
+            verts.append(v)
+        tris.append(tuple(local[v] for v in tri))
+    if tris:
+        out.append((verts, tris))
+    return out
+
+
+def packed_lod(m, template_extras, positions, normals, tangents, uvs, indices):
+    """One LOD's meshlet bytes (docs/re/mmb_format.md): table (16 + 16 bytes each), vertices, attributes, triangles.
+    Returns (bytes, meshlets, vertices offset, attributes offset, triangles offset)."""
+    meshlets = build_meshlets(positions, indices)
+    extent = max(abs(c) for p in positions for c in p)
+    scale = float(struct.unpack('<e', struct.pack('<e', extent * 1.01))[0])
+    sbits = half_bits(scale)
+    entries, extras, vbytes, abytes, tbytes = bytearray(), bytearray(), bytearray(), bytearray(), bytearray()
+    _, a1, _ = vertex_buffer(m, positions, normals, tangents, uvs, [])
+    attr_data, s1 = None, m['stride1']
+    whole, off1, _ = vertex_buffer(m, positions, normals, tangents, uvs, [])
+    vstart, tstart = 0, 0
+    for k, (verts, tris) in enumerate(meshlets):
+        pts = [positions[v] for v in verts]
+        lo = [min(p[i] for p in pts) for i in range(3)]
+        hi = [max(p[i] for p in pts) for i in range(3)]
+        origin_q = [max(-32767, min(32767, int(round((lo[i] + hi[i]) / 2 / scale * 32768)))) for i in range(3)]
+        origin = [c / 32768 * scale for c in origin_q]
+        entries += struct.pack('<IIhhhH', vstart | (len(verts) << 23), tstart | (len(tris) << 23), origin_q[0], origin_q[1], origin_q[2], sbits)
+        # Second 16 bytes: word 0 the bounding sphere's centre (3 x signed 10 bits), word 3's low 10 bits its
+        # radius, in units of scale / 512 (checked on every meshlet of the game's props); word 3's bits 10..19 the
+        # normal cone, its top a kind (0x15, 0x7: words 1 and 2 used; 0x5: not).
+        unit = scale / 512
+        c = [(lo[i] + hi[i]) / 2 for i in range(3)]
+        cq = [max(-511, min(511, int(round(c[i] / unit)))) for i in range(3)]
+        cr = [q * unit for q in cq]
+        rad = max(math.dist(cr, p) for p in pts)
+        rq = min(1023, int(math.ceil(rad / unit)) + 1)
+        # The plain kind the game uses too (pr_msv_0369): no normal cone (bits 10..19 all set), no LOD data.
+        w0 = (cq[0] & 1023) | ((cq[1] & 1023) << 10) | ((cq[2] & 1023) << 20)
+        extras += struct.pack('<4I', w0, 0, 0, 0x5FFC00 | rq)
+        for v in verts:
+            off = [positions[v][i] - origin[i] for i in range(3)]
+            e = MIN_EXPONENT
+            while max(abs(o) / scale * 2 ** (23 - e) for o in off) > 32767:
+                e += 1
+            vbytes += struct.pack('<4h', *(int(round(o / scale * 2 ** (23 - e))) for o in off), e)
+            abytes += whole[off1 + s1 * v: off1 + s1 * (v + 1)]
+        for a, b, c in tris:
+            tbytes += struct.pack('<I', a | (b << 10) | (c << 20))
+        vstart += len(verts)
+        tstart += len(tris)
+    table = entries + extras
+    data = table + vbytes + abytes + tbytes
+    return bytes(data), len(meshlets), len(table), len(table) + len(vbytes), len(table) + len(vbytes) + len(abytes)
+
+
+def replace_first_mesh_packed(template, geometry):
+    """The first (packed) mesh of a one-mesh template replaced by our geometry: one LOD, classic and meshlets."""
+    d = open(template, 'rb').read()
+    f = mmb.read(d)
+    ver = f['version']
+    assert len(f['meshes']) == 1
+    m = dict(f['meshes'][0])
+    assert m['packed']
+    T = m['lods'][0]
+    base = T[14] - T[9]
+    extras = [d[base + T[9] + 16 * T[10] + 16 * k: base + T[9] + 16 * T[10] + 16 * (k + 1)] for k in range(T[10])]
+    positions, normals, tangents, uvs, indices = geometry
+    lo = [min(p[k] for p in positions) for k in range(3)]
+    hi = [max(p[k] for p in positions) for k in range(3)]
+    center = [(lo[k] + hi[k]) / 2 for k in range(3)]
+    radius = max(math.dist(center, p) for p in positions)
+    m.update(bbox_min=tuple(lo), bbox_max=tuple(hi), center=tuple(center), radius=radius, b0=radius, b4=radius)
+    classic, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices)
+    packed, count, ov, oa, ot = packed_lod(m, extras, positions, normals, tangents, uvs, indices)
+    m['v108'], m['v10c'], m['v128'] = len(positions), len(indices), len(classic)
+    lod = [len(positions), len(indices), 22 * len(positions), 0, off1, offi, 0, len(classic), 0,
+           0, count, ov, oa, ot, 0, len(packed)]
+    m['lods'] = [lod]
+    head = bytearray(d[:m['at']])
+    header = mesh_header(m, ver)
+    lod[6] = len(head) + len(header)
+    lod[14] = lod[6] + len(classic)
+    header = mesh_header(m, ver)
+    out = head + header + classic + packed
+    struct.pack_into('<I', out, 4, lod[14])  # read at first: up to the meshlets, as the cup's file
+    return bytes(out)
+
+
+def rebuild(template, index, geometry):
+    """A template's mesh `index` (a packed one) replaced by our geometry (one LOD, classic and meshlets); the
+    other meshes kept with their data, all of it laid out again: headers, then each mesh's LODs."""
+    d = open(template, 'rb').read()
+    f = mmb.read(d)
+    ver = f['version']
+    meshes = [dict(m) for m in f['meshes']]
+    m = meshes[index]
+    assert m['packed']
+    T = m['lods'][0]
+    base = T[14] - T[9]
+    extras = [d[base + T[9] + 16 * T[10] + 16 * k: base + T[9] + 16 * T[10] + 16 * (k + 1)] for k in range(T[10])]
+    positions, normals, tangents, uvs, indices = geometry
+    lo = [min(p[k] for p in positions) for k in range(3)]
+    hi = [max(p[k] for p in positions) for k in range(3)]
+    center = [(lo[k] + hi[k]) / 2 for k in range(3)]
+    radius = max(math.dist(center, p) for p in positions)
+    m.update(bbox_min=tuple(lo), bbox_max=tuple(hi), center=tuple(center), radius=radius, b0=radius, b4=radius)
+    classic, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices)
+    packed, count, ov, oa, ot = packed_lod(m, extras, positions, normals, tangents, uvs, indices)
+    m['v108'], m['v10c'], m['v128'] = len(positions), len(indices), len(classic)
+    m['lods'] = [[len(positions), len(indices), 22 * len(positions), 0, off1, offi, 0, len(classic), 0,
+                  0, count, ov, oa, ot, 0, len(packed)]]
+    # Data blocks: (mesh, lod, field, bytes). Classic data first for every mesh, the meshlets after (as the cup).
+    blocks = []
+    for i, mm in enumerate(meshes):
+        if i == index:
+            blocks.append((i, 0, 6, classic))
+        else:
+            for li, l in enumerate(mm['lods']):
+                blocks.append((i, li, 6, d[l[6]:l[6] + l[7]]))
+    first_packed = len(blocks)
+    for i, mm in enumerate(meshes):
+        if i == index:
+            blocks.append((i, 0, 14, packed))
+        elif mm['packed']:
+            for li, l in enumerate(mm['lods']):
+                blocks.append((i, li, 14, d[l[14]:l[14] + l[15]]))
+    head = bytearray(d[:meshes[0]['at']])
+    size = len(head) + sum(len(mesh_header(mm, ver)) for mm in meshes)
+    at = size
+    for n, (i, li, field, data) in enumerate(blocks):
+        if n == first_packed:
+            read_first = at
+        meshes[i]['lods'][li][field] = at
+        at += len(data)
+    out = head + b''.join(mesh_header(mm, ver) for mm in meshes) + b''.join(b[3] for b in blocks)
+    struct.pack_into('<I', out, 4, read_first)
+    return bytes(out)
+
+
+def classic_layout(m, parts, start):
+    """One classic LOD at buffer offset `start`, laid out as the game computes it (0x14020ED30): stream 0, stream 1
+    aligned (absolute) to its stride, indices, then aligned to stride 0. parts = (stream0, stream1, indices) bytes.
+    Returns (bytes from start, offset of stream 1, offset of indices, end) in absolute buffer terms."""
+    s0, s1 = m['stride0'], m['stride1']
+    v0, v1, ix = parts
+    at = start + len(v0)
+    p1 = ((at + s1 - 1) // s1) * s1 if s1 else at
+    pi = p1 + len(v1)
+    end = pi + len(ix)
+    end = ((end + s0 - 1) // s0) * s0
+    data = v0 + b'\0' * (p1 - at) + v1 + ix
+    data += b'\0' * (end - start - len(data))
+    return data, p1, pi, end
+
+
+def split_classic(m, nv, buf, off1, offi, ni):
+    """A classic LOD's bytes (laid out from 0) split into its three parts."""
+    s0, s1 = m['stride0'], m['stride1']
+    return buf[:s0 * nv], buf[off1:off1 + s1 * nv], buf[offi:offi + 2 * ni]
+
+
+def write_lods(template, index, lods_geometry=None, raw_lods=None):
+    """Mesh `index` of a template (packed) given new LODs, as many as the template has: each either our geometry
+    (classic + our meshlets) or raw parts ((stream0, stream1, indices), meshlet bytes, meshlet count, section
+    offsets). Engine-exact classic layout; meshlets contiguous; other meshes kept."""
+    d = open(template, 'rb').read()
+    f = mmb.read(d)
+    ver = f['version']
+    meshes = [dict(m) for m in f['meshes']]
+    m = meshes[index]
+    assert m['packed']
+    # Each meshlet's second 16 bytes carry what picks the LOD (errors close to the LODs' switch values): each of
+    # our LODs takes the template's same LOD's.
+    extras_of = []
+    for T in m['lods']:
+        base = T[14] - T[9]
+        extras_of.append([d[base + T[9] + 16 * T[10] + 16 * k: base + T[9] + 16 * T[10] + 16 * (k + 1)] for k in range(T[10])])
+    n = len(m['lods'])
+    items = []
+    if lods_geometry is not None:
+        all_pos = [p for g in lods_geometry for p in g[0]]
+        lo = [min(p[k] for p in all_pos) for k in range(3)]
+        hi = [max(p[k] for p in all_pos) for k in range(3)]
+        center = [(lo[k] + hi[k]) / 2 for k in range(3)]
+        radius = max(math.dist(center, p) for p in all_pos)
+        m.update(bbox_min=tuple(lo), bbox_max=tuple(hi), center=tuple(center), radius=radius, b0=radius, b4=radius)
+        for li, g in enumerate(lods_geometry):
+            positions, normals, tangents, uvs, indices = g
+            buf, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices)
+            parts = split_classic(m, len(positions), buf, off1, offi, len(indices))
+            packed, count, ov, oa, ot = packed_lod(m, extras_of[min(li, n - 1)], positions, normals, tangents, uvs, indices)
+            items.append((len(positions), len(indices), parts, packed, count, (ov, oa, ot)))
+    else:
+        items = raw_lods
+    assert len(items) == n
+    lods, classic_blocks, packed_blocks = [None] * n, [None] * n, [None] * n
+    cpos = ppos = 0
+    for i in range(n - 1, -1, -1):  # smallest LOD first in both buffers
+        nv, ni, parts, packed, count, (ov, oa, ot) = items[i]
+        data, p1, pi, end = classic_layout(m, parts, cpos)
+        old = m['lods'][i]
+        lods[i] = [nv, ni, 22 * nv, cpos, p1, pi, 0, end - cpos, old[8], ppos, count, ppos + ov, ppos + oa, ppos + ot, 0, len(packed)]
+        classic_blocks[i], packed_blocks[i] = data, packed
+        cpos, ppos = end, ppos + len(packed)
+    m['lods'] = lods
+    m['v108'] = sum(it[0] for it in items)
+    m['v10c'] = sum(it[1] for it in items)
+    m['v128'] = cpos
+    blocks = []
+    for i in range(n - 1, -1, -1):
+        blocks.append((index, i, 6, classic_blocks[i]))
+    for j, mm in enumerate(meshes):
+        if j != index:
+            for li, l in enumerate(mm['lods']):
+                blocks.append((j, li, 6, d[l[6]:l[6] + l[7]]))
+    first = len(blocks)
+    for i in range(n - 1, -1, -1):
+        blocks.append((index, i, 14, packed_blocks[i]))
+    for j, mm in enumerate(meshes):
+        if j != index and mm['packed']:
+            for li, l in enumerate(mm['lods']):
+                blocks.append((j, li, 14, d[l[14]:l[14] + l[15]]))
+    head = bytearray(d[:meshes[0]['at']])
+    at = len(head) + sum(len(mesh_header(mm, ver)) for mm in meshes)
+    read_first = None
+    for k, (j, li, field, data) in enumerate(blocks):
+        if k == first:
+            read_first = at
+        meshes[j]['lods'][li][field] = at
+        at += len(data)
+    out = head + b''.join(mesh_header(mm, ver) for mm in meshes) + b''.join(b[3] for b in blocks)
+    struct.pack_into('<I', out, 4, read_first)
+    return bytes(out)

@@ -224,6 +224,15 @@ namespace AvatarMP::Game {
                 Core::Trace("assets: %s served from %s", path, ours.c_str());
                 return LoadFile_original(stream, ours.c_str(), flags | kFromDisk);
             }
+            if (path && !(flags & kFromDisk) && gHasOverrides.load(std::memory_order_relaxed)) {
+                // Our own file opened again by its path (a mesh's streamed LODs: flags 0x801): from disk too.
+                const std::string key = Normalize(path);
+                std::unique_lock lock(gMutex);
+                if (gServed.count(key)) {
+                    lock.unlock();
+                    return LoadFile_original(stream, path, flags | kFromDisk);
+                }
+            }
             const bool loaded = LoadFile_original(stream, path, flags);
             if (loaded && WantsDump(path)) {
                 DumpLoaded(stream, path);

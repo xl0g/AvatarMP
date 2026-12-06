@@ -66,6 +66,7 @@ def build(js_path, segments=8, scale=0.25):
                 i0 = start + a * (n + 1) + b
                 i1, i2, i3 = i0 + 1, i0 + n + 1, i0 + n + 2
                 indices += [i0, i1, i2, i1, i3, i2]
+    indices = orient(positions, indices)
     # Smooth normals: face normals summed over vertices at the same place (patch seams, the poles).
     key = lambda p: (round(p[0], 5), round(p[1], 5), round(p[2], 5))
     acc = {}
@@ -85,3 +86,51 @@ def build(js_path, segments=8, scale=0.25):
         if math.sqrt(sum(x * x for x in cross(sub(pb, pa), sub(pc, pa)))) > 1e-10:
             clean += [a, b, c]
     return positions, normals, tangents, uvs, clean
+
+
+def orient(positions, indices):
+    """Newell's patches are not all wound alike: triangles turned consistently across shared edges (welded by
+    position), then each connected part turned outwards (positive signed volume about its centroid)."""
+    key = lambda i: tuple(round(c, 5) for c in positions[i])
+    tris = [list(indices[t:t + 3]) for t in range(0, len(indices), 3)]
+    edges = {}
+    for f, tri in enumerate(tris):
+        k = [key(i) for i in tri]
+        for e in range(3):
+            a, b = k[e], k[(e + 1) % 3]
+            if a != b:
+                edges.setdefault(frozenset((a, b)), []).append(f)
+    def directed(f, a, b):
+        k = [key(i) for i in tris[f]]
+        return any(k[e] == a and k[(e + 1) % 3] == b for e in range(3))
+    seen = [False] * len(tris)
+    for start in range(len(tris)):
+        if seen[start]:
+            continue
+        seen[start] = True
+        part, queue = [start], [start]
+        while queue:
+            f = queue.pop()
+            k = [key(i) for i in tris[f]]
+            for e in range(3):
+                a, b = k[e], k[(e + 1) % 3]
+                for g in edges.get(frozenset((a, b)), []):
+                    if g == f or seen[g]:
+                        continue
+                    # consistent neighbours run the shared edge the other way
+                    if directed(g, a, b):
+                        tris[g][1], tris[g][2] = tris[g][2], tris[g][1]
+                    seen[g] = True
+                    part.append(g)
+                    queue.append(g)
+        pts = [positions[i] for f in part for i in tris[f]]
+        c = [sum(p[k] for p in pts) / len(pts) for k in range(3)]
+        vol = 0.0
+        for f in part:
+            a, b, d = (sub(positions[i], c) for i in tris[f])
+            x = cross(a, b)
+            vol += x[0] * d[0] + x[1] * d[1] + x[2] * d[2]
+        if vol < 0:
+            for f in part:
+                tris[f][1], tris[f][2] = tris[f][2], tris[f][1]
+    return [i for t in tris for i in t]

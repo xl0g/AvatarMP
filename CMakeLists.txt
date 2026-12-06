@@ -18,6 +18,11 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/")
 
 add_subdirectory(code)
 
+# Developer tool: the game's shaders disassembled (tools/shader_disasm, docs/re/mmb_format.md).
+if(WIN32)
+    add_executable(ShaderDisasm tools/shader_disasm/main.cpp)
+endif()
+
 # Deployment key for every RPC identifier, handed to the Framework at runtime through
 # InstanceOptions::rpcIdentifierSalt. Client and server must carry the same value.
 set(FW_RPC_IDENTIFIER_SALT "" CACHE STRING "64-bit salt keying every RPC identifier; must match on client and server")

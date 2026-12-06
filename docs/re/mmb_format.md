@@ -37,20 +37,38 @@ the 4th (a power of two, 2 x the largest coordinate, 1 at least; the game keeps 
 `0x06` 3 x f32 (no scale); `0x3D` 4 x int8 (semantic 4 normal, 5 tangent, w = sign); `0x13` 2 x int16
 uv / 32767; `0x0E`/`0x0F` skinning (semantics 2, 3).
 
+## Meshlets (packed LODs) [code + live 2026-12-06]
+
+Checked against each LOD's classic copy (same vertices by their attributes): exact to 6 um, every triangle.
+
+- A LOD's meshlet bytes: table (`[11]-[9]` = 32 bytes per meshlet: 16 bytes each, then 16 more each),
+  vertices (8 bytes), attributes (as stream 1), triangles (4 bytes); LODs contiguous, smallest first.
+- Entry: u32 first vertex (23 bits) | count << 23; u32 first triangle | count << 23; int16 origin x, y, z
+  and a half `scale` (top of the 4th word).
+- Vertex: int16 q[3], int16 e: position = origin / 32768 * scale + q * 2^(e - 23) * scale. The game's e are
+  2..8 (mostly 6..8); smaller ones drew giant geometry up close.
+- Triangle: 3 x 10-bit indices into the meshlet's vertices, same winding as the classic list.
+- Second 16 bytes: word 0 = bounding sphere centre (3 x signed 10 bits, units scale / 512), word 3 bits 0..9
+  its radius (same units; every vertex of 228 meshlets inside, tight); word 3 bits 10..19 the normal cone,
+  top bits a kind: 0x15 and 0x7 use words 1 (an error, f32, or a small int) and 2; 0x5 = no cone, words 1
+  and 2 zero (used by pr_msv_0369).
+- The header's `lod_x` (0x33333210) maps 8 levels to LODs: with one LOD, 0. One LOD is not drawn by the
+  main pass (a shadow only); keep the template's LOD count.
+- A mesh over 64 KiB of classic data (`v128` >= 0x10000) went wrong (giant geometry): keep under it.
+- The game reads a mesh's first `size` bytes, then reopens the file by its path (flags 0x801) for the
+  rest: our own file's path must take the disk reader too (asset_override's LoadFile hook).
+
 ## What shows [live]
 
+- **The Utah teapot, written by tools/mmb, drawn in game** in the place of the Na'vi cup's bowl
+  (`NAVI_GEN_Drinking_Cup_B`), right up close and far; between about 1 and 3 m it flickers (open).
 - A mesh served from our file shows if it is the game's own; another mesh in a part's place shows once its
   name inside is the part's (`docs/re/asset_streaming.md` 2d).
-- Opaque props are drawn from their meshlets (`packed`): a classic-only version of a bowl (its own geometry,
-  byte for byte, unpacked, one LOD) is not drawn (float positions neither). Meshlets: a 32-byte table entry
-  each, vertices (8 bytes, a per-vertex exponent 6..8, positions relative to something in the entry: not
-  the classic ones scaled), attributes (12 bytes), triangles (4 bytes: 3 x 10-bit indices). The decode is in
-  the GPU shaders (the CPU uploads the buffer as read).
+- Opaque props are drawn from their meshlets (`packed`): a classic-only version is not drawn.
 - Unpacked meshes are drawn for some materials (the cup's liquid, decals).
 
 ## Next
 
-1. Meshlets: disassemble the mesh/vertex shader that reads them (the shader cache `rogue/ShaderCache/dx12`)
-   for the entry and vertex encoding; then write them (positions, attributes, 10-bit triangles).
-2. Or a template whose material draws classic geometry (the cup's liquid: the teapot in its place,
-   `write_mmb.replace_mesh_in_place`, still to check in game).
+1. The flicker between 1 and 3 m: words 1-2 of the meshlet's second half (kinds 0x15/0x7: per-meshlet LOD
+   error?) or z-fighting in the teapot itself (its lid and rim overlap).
+2. A converter from a common format (OBJ/glTF) and a template per use (props, clothes).
