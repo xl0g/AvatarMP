@@ -2044,7 +2044,7 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
-    std::string RegisterCustomProp(const std::string &name, const std::string &graphObject, const std::string &templateName) {
+    std::string RegisterCustomProp(const std::string &name, const std::string &graphObject, const std::string &templateName, int fields) {
         const uintptr_t source = FindPropInfoInGame(templateName);
         if (!source) {
             return "no prop named " + templateName;
@@ -2059,7 +2059,13 @@ namespace AvatarMP::Game {
         for (const char ch : name) {
             hash = (hash ^ static_cast<uint8_t>(ch)) * 1099511628211ull;
         }
-        std::memcpy(info + 0x10, &hash, 8);
+        // fields: 1 +0x00 (a u32 of the game's; changed, nothing loads), 2 and 4 the id's halves (changed or not,
+        // the same: what a prop draws comes from its graph object's references, docs/re/custom_props.md).
+        const uint64_t hash2 = hash * 0x9E3779B97F4A7C15ull ^ 0xA5A5A5A5A5A5A5A5ull;
+        const uint32_t key   = static_cast<uint32_t>(hash >> 32) ^ static_cast<uint32_t>(hash);
+        if (fields & 1) std::memcpy(info + 0x00, &key, 4);
+        if (fields & 2) std::memcpy(info + 0x08, &hash2, 8);
+        if (fields & 4) std::memcpy(info + 0x10, &hash, 8);
         if (!WriteEngineString(info + 0x18, name) || !WriteEngineString(info + 0x28, graphObject)) {
             return "no memory";
         }

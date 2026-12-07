@@ -35,8 +35,20 @@ without replacing any of them.
   our textures under the new texture paths;
 - `AvatarMP/console/prop_<id>.txt`: the `assets map` lines and `s propnew AMP_<ID> NAVI_GEN_Drinking_Cup_B ...`.
 
-`run prop_whale`, `run prop_cat`, then `s prop AMP_WHALE`, `s prop AMP_CAT`: both spawned (the game read our
-graph objects, extra data and collisions: trace). Whether they draw: to capture.
+`run prop_whale`, `run prop_cat`, then `s prop AMP_WHALE`, `s prop AMP_CAT`: both spawned and drawn, but **both
+as the whale** [captures 2026-12-07]:
+
+- The spawn (0x1415550E0) news the prop and loads it by the info's path (vf+0x120(prop, path, transform, 1)):
+  our graph object, extra data and collision (`.mphys`, by its renamed path) are read, but **our mesh and
+  textures are never asked for**: the graph object names them by something else than the path strings we
+  renamed (a key of the cup's mesh). The cup's mesh was mapped to the whale when the first one loaded: the
+  cup's mesh resource holds the whale since, and a real cup spawned now shows the whale too.
+- Neither the mesh file's id (+0x08) nor the info's id halves change that. The info's +0x00 (u32) changed:
+  nothing draws (no 32/64-bit hash of the name or path we tried gives it; not read by the spawn itself).
+- No common 32/64-bit hash of the mesh's path is in the graph object's bytes (`BV2`: varint encoded?).
+
+Next: decode the graph object (`BV2`) to find how it names its mesh and textures, then write keys of ours.
+Until then a custom prop draws its template's mesh and textures.
 
 Open: the collision is still the cup's (`.mphys`, Havok 2020.1 tag file); a registry the server sends to every
 client (multiplayer); the infos are lost on a game module reload (register again).

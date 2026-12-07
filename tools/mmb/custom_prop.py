@@ -16,6 +16,15 @@ TEMPLATE = 'NAVI_GEN_Drinking_Cup_B'
 GRAPH_DIR = 'blue/graph objects/prop/'
 
 
+def unique_id(mmb, slot):
+    """The mesh file's id (+0x08) made ours: the game keeps loaded meshes by it, and every prop made from one
+    template showed the first one loaded (two cats drawn as the whale)."""
+    import struct, zlib
+    out = bytearray(mmb)
+    struct.pack_into('<I', out, 8, zlib.crc32(slot.encode()) | 0x80000000)
+    return bytes(out)
+
+
 def make(game, ident, mesh, textures=None):
     ident = ident.lower()
     assert ident.isalnum() and 1 <= len(ident) <= 7, 'id: 1 to 7 letters or digits'
@@ -34,7 +43,7 @@ def make(game, ident, mesh, textures=None):
         name.lower() + '.mgraphobject': graph,
         name.lower() + '.juice': juice,
         # Mesh names inside follow the graph object's (pr_bbt_0111_b_bowl -> <slot>_b_bowl).
-        slot + '_b.mmb': ours(open(mesh, 'rb').read()),
+        slot + '_b.mmb': unique_id(ours(open(mesh, 'rb').read()), slot),
         slot + '_b.mphys': ours(open(os.path.join(dump, 'cup.mphys'), 'rb').read()),
     }
     if textures:

@@ -1403,12 +1403,18 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 Out("  %s: %s", state.empty() ? "stop" : state.c_str(), Game::SetNpcActivity(record, state) ? "ok" : "FAILED");
             }
             else if (cmd == "propnew" && words.size() > 3) {
-                // propnew <name> <template prop> <graph object game path, spaces allowed>
+                // propnew <name> <template prop> <graph object game path, spaces allowed> [#fields: 1 +0x00, 2 +0x08, 4 +0x10 made ours]
                 std::string path = words[3];
-                for (size_t i = 4; i < words.size(); ++i) {
+                size_t last      = words.size();
+                int fields       = 6;
+                if (last > 4 && words[last - 1].size() == 2 && words[last - 1][0] == '#') {
+                    fields = words[last - 1][1] - '0';
+                    --last;
+                }
+                for (size_t i = 4; i < last; ++i) {
                     path += " " + words[i];
                 }
-                Out("  %s: %s", words[1].c_str(), Game::RegisterCustomProp(words[1], path, words[2]).c_str());
+                Out("  %s (fields %d): %s", words[1].c_str(), fields, Game::RegisterCustomProp(words[1], path, words[2], fields).c_str());
             }
             else if (cmd == "propinfo" && words.size() > 1) {
                 // propinfo <name>: the prop database's entry (docs/re/custom_props.md)

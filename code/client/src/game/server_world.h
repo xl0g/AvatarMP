@@ -109,7 +109,7 @@ namespace AvatarMP::Game {
     uintptr_t PropInfoOf(const std::string &name);
     // A prop of our own: a copy of a game prop's spawn info named `name`, loading `graphObject` (a game path, served
     // from our files): s prop and the world's props spawn it by that name.
-    std::string RegisterCustomProp(const std::string &name, const std::string &graphObject, const std::string &templateName);
+    std::string RegisterCustomProp(const std::string &name, const std::string &graphObject, const std::string &templateName, int fields = 6);
     std::string SpawnProp(const std::string &name, const float position[3], float heading, uint64_t uid[2], float scale = 1.0f);
     // The same with the prop's full matrix: `rows` its right, up and forward rows (rotation times
     // scale), row vectors as the game lays them.
