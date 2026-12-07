@@ -3,7 +3,7 @@ inner faces; `detail` subdivides every quad (LODs of different vertex counts).""
 import math
 
 
-def _quad(out, a, b, c, d, n, detail, uv_scale=0.5):
+def _quad(out, a, b, c, d, n, detail, uv_scale=0.12):
     """a b c d counter-clockwise seen from where n points; subdivided detail x detail."""
     pos, nrm, tan, uv, idx = out
     base = len(pos)

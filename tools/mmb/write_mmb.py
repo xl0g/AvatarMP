@@ -121,7 +121,7 @@ def replace_first_mesh(template, geometry, float_positions=False):
     data, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices)
     m['v108'], m['v10c'], m['v128'] = len(positions), len(indices), len(data)
     # The file: everything before the first mesh's header (magic, size, id, bones, mesh count) kept.
-    lod = [len(positions), len(indices), 22 * len(positions), 0, off1, offi, 0, len(data), 0]
+    lod = [len(positions), len(indices), offi // (4 if m["x3"] else 2), 0, off1, offi, 0, len(data), 0]
     m['lods'] = [lod]
     head = bytearray(d[:m['at']])
     header = mesh_header(m, ver)
@@ -146,7 +146,8 @@ if __name__ == '__main__':
 def replace_mesh_in_place(template, index, geometry):
     """Mesh `index` of a template (an unpacked one) given our geometry in each of its LODs, its header keeping its
     size: the data goes at the file's end, so nothing else in the file moves."""
-    d = open(template, 'rb').read()
+    d = template if isinstance(template, (bytes, bytearray)) else open(template, 'rb').read()
+    d = bytes(d)
     f = mmb.read(d)
     ver = f['version']
     m = dict(f['meshes'][index])
@@ -157,18 +158,22 @@ def replace_mesh_in_place(template, index, geometry):
     center = [(lo[k] + hi[k]) / 2 for k in range(3)]
     radius = max(math.dist(center, p) for p in positions)
     m.update(bbox_min=tuple(lo), bbox_max=tuple(hi), center=tuple(center), radius=radius, b0=radius, b4=radius)
-    data, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices)
-    at = len(d)
-    lods = []
+    buf, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices)
+    parts = split_classic(m, len(positions), buf, off1, offi, len(indices))
     n = len(m['lods'])
-    for i, old in enumerate(m['lods']):
-        dest = (n - 1 - i) * len(data)  # smallest LOD first in the buffer, as the game stacks them
-        lods.append([len(positions), len(indices), 22 * len(positions), dest, dest + off1, dest + offi, at, len(data)] + old[8:])
+    lods, blocks, cpos = [None] * n, [], 0
+    at = len(d)
+    for i in range(n - 1, -1, -1):  # smallest LOD first, laid out as the game computes it (0x14020ED30)
+        data, p1, pi, end = classic_layout(m, parts, cpos)
+        lods[i] = [len(positions), len(indices), pi // (4 if m['x3'] else 2), cpos, p1, pi, at, end - cpos] + m['lods'][i][8:]
+        blocks.append(data)
+        at += len(data)
+        cpos = end
     m['lods'] = lods
-    m['v108'], m['v10c'], m['v128'] = n * len(positions), n * len(indices), n * len(data)
+    m['v108'], m['v10c'], m['v128'] = n * len(positions), n * len(indices), cpos
     header = mesh_header(m, ver)
     assert len(header) == m['end'] - m['at'], (len(header), m['end'] - m['at'])
-    return d[:m['at']] + header + d[m['end']:] + data
+    return d[:m['at']] + header + d[m['end']:] + b''.join(blocks)
 
 
 def half_bits(x): return struct.unpack('<H', struct.pack('<e', x))[0]
@@ -267,7 +272,7 @@ def replace_first_mesh_packed(template, geometry):
     classic, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices)
     packed, count, ov, oa, ot = packed_lod(m, extras, positions, normals, tangents, uvs, indices)
     m['v108'], m['v10c'], m['v128'] = len(positions), len(indices), len(classic)
-    lod = [len(positions), len(indices), 22 * len(positions), 0, off1, offi, 0, len(classic), 0,
+    lod = [len(positions), len(indices), offi // (4 if m["x3"] else 2), 0, off1, offi, 0, len(classic), 0,
            0, count, ov, oa, ot, 0, len(packed)]
     m['lods'] = [lod]
     head = bytearray(d[:m['at']])
@@ -301,7 +306,7 @@ def rebuild(template, index, geometry):
     classic, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices)
     packed, count, ov, oa, ot = packed_lod(m, extras, positions, normals, tangents, uvs, indices)
     m['v108'], m['v10c'], m['v128'] = len(positions), len(indices), len(classic)
-    m['lods'] = [[len(positions), len(indices), 22 * len(positions), 0, off1, offi, 0, len(classic), 0,
+    m['lods'] = [[len(positions), len(indices), offi // (4 if m["x3"] else 2), 0, off1, offi, 0, len(classic), 0,
                   0, count, ov, oa, ot, 0, len(packed)]]
     # Data blocks: (mesh, lod, field, bytes). Classic data first for every mesh, the meshlets after (as the cup).
     blocks = []
@@ -390,12 +395,15 @@ def write_lods(template, index, lods_geometry=None, raw_lods=None):
         items = raw_lods
     assert len(items) == n
     lods, classic_blocks, packed_blocks = [None] * n, [None] * n, [None] * n
+    # LOD field [2]: the LOD's first index in the mesh's buffer seen as an index buffer (its index offset over
+    # the index size; checked on 167 LODs of the game's files). A wrong one draws the wrong triangles.
+    isize = 4 if m['x3'] else 2
     cpos = ppos = 0
     for i in range(n - 1, -1, -1):  # smallest LOD first in both buffers
         nv, ni, parts, packed, count, (ov, oa, ot) = items[i]
         data, p1, pi, end = classic_layout(m, parts, cpos)
         old = m['lods'][i]
-        lods[i] = [nv, ni, 22 * nv, cpos, p1, pi, 0, end - cpos, old[8], ppos, count, ppos + ov, ppos + oa, ppos + ot, 0, len(packed)]
+        lods[i] = [nv, ni, pi // isize, cpos, p1, pi, 0, end - cpos, old[8], ppos, count, ppos + ov, ppos + oa, ppos + ot, 0, len(packed)]
         classic_blocks[i], packed_blocks[i] = data, packed
         cpos, ppos = end, ppos + len(packed)
     m['lods'] = lods

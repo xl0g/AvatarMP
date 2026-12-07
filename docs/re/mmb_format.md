@@ -25,7 +25,8 @@ u8 count + u32s (one per uv set); u8 count + u32s (v > 0xF); u32; u8 count + u32
 u16 stride 0, u16 stride 1; u32 (non-zero: 32-bit indices); u32 vertices, u32 indices, u32 buffer bytes
 (all LODs); u32 (v > 0x10).
 
-LOD fields: [0] vertices, [1] indices, [2] ?, [3] buffer offset, [4] stream 1 offset, [5] index offset,
+LOD fields: [0] vertices, [1] indices, [2] first index ([5] over the index size: the LOD's start in the
+mesh's buffer seen as an index buffer; 167 LODs of the game's files), [3] buffer offset, [4] stream 1 offset, [5] index offset,
 [6] file offset, [7] bytes (aligned to stride 0), [8] f32 switch distance; packed: [9] meshlet buffer
 offset, [10] meshlets, [11..13] its sections, [14] file offset, [15] bytes.
 
@@ -54,7 +55,8 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
   and 2 zero (used by pr_msv_0369).
 - The header's `lod_x` (0x33333210) maps 8 levels to LODs: with one LOD, 0. One LOD is not drawn by the
   main pass (a shadow only); keep the template's LOD count.
-- A mesh over 64 KiB of classic data (`v128` >= 0x10000) went wrong (giant geometry): keep under it.
+- A mesh over 64 KiB of classic data (`v128` >= 0x10000) went wrong (giant geometry), seen while LOD field [2]
+  was still a guess: not retested since, keep under it.
 - The game reads a mesh's first `size` bytes, then reopens the file by its path (flags 0x801) for the
   rest: our own file's path must take the disk reader too (asset_override's LoadFile hook).
 
@@ -64,8 +66,10 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
   (`NAVI_GEN_Drinking_Cup_B`): whole, textured, steady at 1.5, 2.5 and 6 m (captures with `lookat`, after a
   restart: dozens of broken loads before had left the game's mesh state broken, flickering even the
   game's own cup; test in a fresh session).
-- LOD field [2] is used: the cup rewritten with ours (22 x vertices) showed broken faces, with the game's
-  values it is right. Its meaning is open; the teapot shows with ours.
+- LOD field [2] is the LOD's first index: the game draws from there with [1] indices. A wrong one draws
+  other bytes as triangles (black shards, spikes, nothing at all); `22 x vertices`, written before, came close
+  for the teapot only by chance. With it right, any geometry shows (a 247-vertex sphere in the cup's
+  1139-vertex place, a house with a scale of 16) [captures 2026-12-07].
 - A mesh served from our file shows if it is the game's own; another mesh in a part's place shows once its
   name inside is the part's (`docs/re/asset_streaming.md` 2d).
 - Opaque props are drawn from their meshlets (`packed`): a classic-only version is not drawn.
@@ -81,9 +85,8 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
   last row (hands at x +-0.42, y 0.96: an A pose).
 - Meshlet culling words on skinned meshes: kind 0x5 with bits 10..19 = 0 (props: all set).
 - **Custom skinned geometry works**: spheres bound 100 % to `L_hand`/`R_hand` and a ring on `C_pelvis`, written
-  by tools/mmb (shapes.py) in place of the 01b top, show on the NPC's hands in its idle pose (not the bind
-  pose: they follow the bones) [capture]. Open: a stretched black plane in one view (seen with identical
-  LODs and above 64 KiB of classic data too: LOD field [2]?).
+  by tools/mmb (shapes.py) in place of the 01b top, show on the NPC's hands and pelvis, whole, and follow
+  it walking (`s walk`) [captures 2026-12-07]; the stretched plane seen before was LOD field [2].
 
 ## A house (tent prop rda_gen_tent_02_a) [live 2026-12-07]
 
@@ -95,10 +98,11 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
 - The tent's vertex colours are pure R, G or B (a material layer each), never white; ours were white. With
   (255, 0, 0, 255) the game crashed while loading the file (null call on the loading thread, minidump
   20261207-172036): not verified which change caused it.
-- The rig (custom skinned geometry on 01b): a sphere follows the hand in one capture, but the display is
-  unstable (missing parts, a stretched slab); LOD field [2] changes it (the template's values hid it all).
+- **Our house in the cup's bowl** (`NAVI_GEN_Drinking_Cup_B`, house.py detail 3/2/1/1, 6 x 5 x 4.8 m): drawn
+  whole (walls, door, windows, gable roof) at 12 and 30 m, in the cup's wood material [capture 2026-12-07].
+  The tent tests above predate LOD field [2].
 
 ## Next
 
-1. LOD field [2]; the meshlet kinds 0x15/0x7 (words 1-2).
+1. The meshlet kinds 0x15/0x7 (words 1-2); the tent's Generic mesh again with [2] right.
 2. A converter from a common format (OBJ/glTF) and a template per use (props, clothes).

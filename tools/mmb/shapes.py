@@ -52,6 +52,8 @@ def fix_winding(g):
         e2 = [pos[c][k] - pos[a][k] for k in range(3)]
         cr = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
         nn = [nrm[a][k] + nrm[b][k] + nrm[c][k] for k in range(3)]
+        if math.sqrt(sum(x * x for x in cr)) < 1e-9:
+            continue  # degenerate (no area): dropped, as the teapot's
         out += [a, b, c] if sum(cr[k] * nn[k] for k in range(3)) >= 0 else [a, c, b]
     return (pos, nrm, tan, uv, out) + tuple(g[5:])
 
