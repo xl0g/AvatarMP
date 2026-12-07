@@ -1182,6 +1182,28 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     }
                     Out("  %s tinted", words[2].c_str());
                 }
+                else if (sub == "fill" && words.size() > 5) {
+                    // assets fill <texture path or name> <r> <g> <b> [a] (0..255): one colour (masks, normals too)
+                    uint8_t rgba[4] {0, 0, 0, 255};
+                    for (size_t k = 0; k < 4 && 3 + k < words.size(); ++k) {
+                        rgba[k] = static_cast<uint8_t>(std::clamp(std::atoi(words[3 + k].c_str()), 0, 255));
+                    }
+                    std::string why;
+                    if (!Game::FillTexture(words[2], rgba, &why)) {
+                        error = why;
+                        return fail();
+                    }
+                    Out("  %s filled %d %d %d %d", words[2].c_str(), rgba[0], rgba[1], rgba[2], rgba[3]);
+                }
+                else if (sub == "restore" && words.size() > 2) {
+                    // assets restore <texture path or name>: the game's own back
+                    std::string why;
+                    if (!Game::RestoreTexture(words[2], &why)) {
+                        error = why;
+                        return fail();
+                    }
+                    Out("  %s restored", words[2].c_str());
+                }
                 else if (sub == "upload" && words.size() > 3) {
                     // assets upload <texture game path> <our STF file>: served, and shown now if loaded
                     std::string why;

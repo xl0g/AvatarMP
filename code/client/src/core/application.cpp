@@ -8,6 +8,7 @@
 #include "features/player/player.h"
 #include "call_trace.h"
 #include "game_module.h"
+#include "live_console.h"
 #include "checks.h"
 #include "crash.h"
 #include "watchdog.h"
@@ -359,7 +360,7 @@ namespace AvatarMP::Core {
     }
 
     bool Application::OverlayHasInput() const {
-        return _connectWindowVisible || _lookEditorVisible || _worldEditorVisible || _webUiVisible || ScriptViewFocused() || GetChatBox().IsInputActive();
+        return _connectWindowVisible || _lookEditorVisible || _worldEditorVisible || _studioVisible || _webUiVisible || ScriptViewFocused() || GetChatBox().IsInputActive();
     }
 
     void Application::QueueImGuiMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -554,6 +555,10 @@ namespace AvatarMP::Core {
                 }
             }
             _testNpcOut = !_testNpcOut;
+            return;
+        }
+        if (down && vk == VK_F5) {
+            _studioVisible = !_studioVisible;
             return;
         }
         if (down && vk == VK_F7) {
@@ -970,6 +975,9 @@ namespace AvatarMP::Core {
             if (_worldEditorVisible) {
                 DrawWorldGizmo();
                 DrawWorldEditor();
+            }
+            if (_studioVisible) {
+                DrawMaterialStudio();
             }
             // The keeper's time to the server, every 5 s.
             if (_timeKeeper.load() && GetTickCount64() - _timeReportAt >= 5000) {
@@ -1912,6 +1920,130 @@ namespace AvatarMP::Core {
             _gizmoDragging = false;
             commit();
         }
+    }
+
+    void Application::DrawMaterialStudio() {
+        // The cup (NAVI_GEN_Drinking_Cup_B): its bowl's mesh and its material's three textures.
+        static const std::string kTexture = "blue/baked/art/props/pr_bbt_0111/PR_BBT_0111_A";
+        static const std::string kAlbedo = kTexture + "_D.dds", kMask = kTexture + "_M.dds", kNormal = kTexture + "_N.dds";
+        struct Mesh {
+            const char *label;
+            const char *file; // in AvatarMP/asset_dump; null: the game's
+            float ahead;      // metres in front of us
+        };
+        static const Mesh kMeshes[] = {{"Cup (the game's)", nullptr, 1.5f}, {"Teapot", "studio_teapot.mmb", 1.5f}, {"Sphere", "studio_sphere.mmb", 1.5f}, {"House", "studio_house.mmb", 9.0f}};
+        enum { Albedo, Mask, Normal, Channels };
+        static int mesh = 0, albedoMode = 0, normalMode = 0;
+        static bool maskOn = false;
+        static float tint[3] {0.85f, 0.35f, 0.2f}, solid[3] {0.1f, 0.45f, 0.9f};
+        static float roughness = 0.5f, maskR = 0.0f, maskB = 1.0f;
+        // Edits while dragging: the latest one per texture, sent at most every 120 ms.
+        static std::string pending[Channels];
+        static ULONGLONG sentAt[Channels] {};
+        auto queue = [](int channel, std::string command) {
+            pending[channel] = std::move(command);
+        };
+        auto byte = [](float v) {
+            return std::to_string(static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)));
+        };
+        auto albedoCommand = [&]() -> std::string {
+            switch (albedoMode) {
+            case 1: return "assets tint " + kAlbedo + " " + byte(tint[0]) + " " + byte(tint[1]) + " " + byte(tint[2]);
+            case 2: return "assets fill " + kAlbedo + " " + byte(solid[0]) + " " + byte(solid[1]) + " " + byte(solid[2]);
+            case 3: return "assets upload " + kAlbedo + " AvatarMP\\asset_dump\\teapot_D.dds";
+            default: return "assets restore " + kAlbedo;
+            }
+        };
+        auto maskCommand = [&]() -> std::string {
+            return maskOn ? "assets fill " + kMask + " " + byte(maskR) + " " + byte(roughness) + " " + byte(maskB) : "assets restore " + kMask;
+        };
+        auto normalCommand = [&]() -> std::string {
+            return normalMode == 1 ? "assets fill " + kNormal + " 128 128 255 255" : "assets restore " + kNormal;
+        };
+
+        ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("Material studio", &_studioVisible, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::End();
+            return;
+        }
+        ImGui::TextDisabled("The Na'vi cup, changed live on this game (F5 hides).");
+
+        ImGui::SeparatorText("Mesh");
+        for (int i = 0; i < IM_ARRAYSIZE(kMeshes); ++i) {
+            if (i) ImGui::SameLine();
+            ImGui::RadioButton(kMeshes[i].label, &mesh, i);
+        }
+        if (ImGui::Button("Spawn in front of me")) {
+            const Mesh &m = kMeshes[mesh];
+            std::string script = "s unprop\n";
+            script += m.file ? std::string("assets map pr_bbt_0111_b.mmb AvatarMP\\asset_dump\\") + m.file + "\n" : "assets unmap pr_bbt_0111_b.mmb\n";
+            char line[96];
+            std::snprintf(line, sizeof(line), "s prop NAVI_GEN_Drinking_Cup_B %.1f\n", m.ahead);
+            LiveConsole::Submit(script + line);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Remove")) {
+            LiveConsole::Submit("s unprop\n");
+        }
+
+        ImGui::SeparatorText("Colour (albedo)");
+        bool albedo = false;
+        albedo |= ImGui::RadioButton("Original##d", &albedoMode, 0);
+        ImGui::SameLine();
+        albedo |= ImGui::RadioButton("Tint", &albedoMode, 1);
+        ImGui::SameLine();
+        albedo |= ImGui::RadioButton("Solid", &albedoMode, 2);
+        ImGui::SameLine();
+        albedo |= ImGui::RadioButton("Porcelain", &albedoMode, 3);
+        if (albedoMode == 1) {
+            albedo |= ImGui::ColorEdit3("Tint colour", tint, ImGuiColorEditFlags_PickerHueWheel);
+        }
+        if (albedoMode == 2) {
+            albedo |= ImGui::ColorEdit3("Colour", solid, ImGuiColorEditFlags_PickerHueWheel);
+        }
+        if (albedo) {
+            queue(Albedo, albedoCommand());
+        }
+
+        ImGui::SeparatorText("Surface (mask)");
+        bool mask = ImGui::Checkbox("Custom surface", &maskOn);
+        if (maskOn) {
+            mask |= ImGui::SliderFloat("Roughness (G)", &roughness, 0.0f, 1.0f);
+            mask |= ImGui::SliderFloat("Metallic (R)", &maskR, 0.0f, 1.0f);
+            mask |= ImGui::SliderFloat("Mask B", &maskB, 0.0f, 1.0f);
+        }
+        if (mask) {
+            queue(Mask, maskCommand());
+        }
+
+        ImGui::SeparatorText("Relief (normal map)");
+        bool normal = ImGui::RadioButton("Original##n", &normalMode, 0);
+        ImGui::SameLine();
+        normal |= ImGui::RadioButton("Flat (smooth)", &normalMode, 1);
+        if (normal) {
+            queue(Normal, normalCommand());
+        }
+
+        ImGui::Separator();
+        if (ImGui::Button("Reset all")) {
+            albedoMode = normalMode = 0;
+            maskOn = false;
+            queue(Albedo, albedoCommand());
+            queue(Mask, maskCommand());
+            queue(Normal, normalCommand());
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Textures apply to every cup in view.");
+
+        const ULONGLONG now = GetTickCount64();
+        for (int c = 0; c < Channels; ++c) {
+            if (!pending[c].empty() && now - sentAt[c] >= 120) {
+                LiveConsole::Submit(pending[c] + "\n");
+                pending[c].clear();
+                sentAt[c] = now;
+            }
+        }
+        ImGui::End();
     }
 
     void Application::DrawWorldEditor() {

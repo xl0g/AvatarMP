@@ -21,6 +21,11 @@ namespace AvatarMP::Game {
     // A game texture recoloured (its luminance times r g b, 0..1) into a file of ours and served, loaded anew on
     // its next request. The game's original is kept as asset_dump/orig_<name> (the first call needs the full path).
     bool TintTexture(const std::string &gamePath, float r, float g, float b, std::string *error);
+    // A game texture made one colour (BC1: r g b, the masks' channels; BC7: r g b a, a normal map's), served and
+    // shown now as TintTexture.
+    bool FillTexture(const std::string &gamePath, const uint8_t rgba[4], std::string *error);
+    // The game's own texture back (shown now, no longer served).
+    bool RestoreTexture(const std::string &gamePath, std::string *error);
     // A texture file of ours (an absolute or game-relative path) served for a game texture (its full path) and
     // written into the loaded one now, if it is loaded.
     bool ShowTexture(const std::string &gamePath, const std::string &file, std::string *error);

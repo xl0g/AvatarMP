@@ -531,69 +531,183 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
-    bool TintTexture(const std::string &gamePath, float r, float g, float b, std::string *error) {
-        std::string key = Normalize(gamePath.c_str());
-        const size_t slash = key.rfind('/');
-        const std::string name = slash == std::string::npos ? key : key.substr(slash + 1);
-        const std::string dir = Core::gProjectPath + "\\asset_dump\\";
-        const std::string original = dir + "orig_" + name;
-        std::vector<uint8_t> data;
-        if (!ReadWhole(original, data)) {
-            if (slash == std::string::npos) {
-                if (error) *error = "no original yet: give the full game path once";
-                return false;
+    namespace {
+        // Formats (the STF header's low 10 bits, docs/re/asset_streaming.md 2b): BC1 (colour, masks), BC7 (normals).
+        constexpr uint32_t kStfBc1 = 284, kStfBc1Mask = 285, kStfBc7 = 331;
+
+        // A half float of a value in 0..1 (0 and normal numbers only).
+        uint16_t FloatToHalf(float v) {
+            if (v <= 0.0f) {
+                return 0;
             }
-            SetAssetOverride(name, {}); // the game's own file, not ours
-            SetAssetOverride(key, {});
-            if (!SaveGameFile(gamePath, original, nullptr) || !ReadWhole(original, data)) {
-                if (error) *error = "the game's file not read (path?)";
-                return false;
+            uint32_t f = 0;
+            std::memcpy(&f, &v, 4);
+            const int exponent = static_cast<int>((f >> 23) & 0xFF) - 127 + 15;
+            if (exponent <= 0) {
+                return 0;
             }
+            return static_cast<uint16_t>(exponent << 10 | ((f >> 13) & 0x3FF));
         }
-        if (data.size() < 0x4C + 2752 + 19 || std::memcmp(data.data(), "STF", 3) != 0) {
-            if (error) *error = "not an STF texture";
+
+        uint32_t StfFormat(const std::vector<uint8_t> &data) {
+            uint64_t bits = 0;
+            std::memcpy(&bits, &data[4], 8);
+            return static_cast<uint32_t>(bits & 0x3FF);
+        }
+
+        // Every block one colour. BC1: both ends the colour (3-colour mode, index 0 = the first end), the marker
+        // after the small mips kept, the tail's mean colour set. BC7: mode 6, 7-bit ends and a p-bit of 1 each
+        // (so odd 8-bit values), indices 0.
+        bool FillStf(std::vector<uint8_t> &data, const uint8_t rgba[4]) {
+            const size_t end = data.size() - 19;
+            const uint32_t format = StfFormat(data);
+            if (format == kStfBc1 || format == kStfBc1Mask) {
+                const uint16_t c = static_cast<uint16_t>(((rgba[0] * 31 + 127) / 255) << 11 | ((rgba[1] * 63 + 127) / 255) << 5 | ((rgba[2] * 31 + 127) / 255));
+                for (size_t o = 0x4C; o + 8 <= end; o += 8) {
+                    if (o == 0x4C + 2744) {
+                        continue;
+                    }
+                    std::memcpy(&data[o], &c, 2);
+                    std::memcpy(&data[o + 2], &c, 2);
+                    std::memset(&data[o + 4], 0, 4);
+                }
+                // The 19-byte tail holds the mean colour (3 halves at +11).
+                for (int k = 0; k < 3; ++k) {
+                    const uint16_t half = FloatToHalf(rgba[k] / 255.0f);
+                    std::memcpy(&data[end + 11 + 2 * k], &half, 2);
+                }
+                return true;
+            }
+            if (format == kStfBc7) {
+                uint8_t block[16] {};
+                auto put = [&](int pos, uint32_t value, int count) {
+                    for (int i = 0; i < count; ++i, ++pos) {
+                        if (value >> i & 1) {
+                            block[pos / 8] |= static_cast<uint8_t>(1u << (pos % 8));
+                        }
+                    }
+                };
+                put(6, 1, 1); // mode 6
+                int pos = 7;
+                for (int c = 0; c < 4; ++c) {
+                    for (int e = 0; e < 2; ++e, pos += 7) {
+                        put(pos, rgba[c] >> 1, 7);
+                    }
+                }
+                put(pos, 1, 1);
+                put(pos + 1, 1, 1);
+                for (size_t o = 0x4C; o + 16 <= end; o += 16) {
+                    std::memcpy(&data[o], block, 16);
+                }
+                return true;
+            }
+            return false;
+        }
+
+        // The game's own file of a texture, kept as asset_dump/orig_<name> from its first full path.
+        bool LoadOriginal(const std::string &gamePath, std::string &name, std::vector<uint8_t> &data, std::string *error) {
+            const std::string key = Normalize(gamePath.c_str());
+            const size_t slash = key.rfind('/');
+            name = slash == std::string::npos ? key : key.substr(slash + 1);
+            const std::string original = Core::gProjectPath + "\\asset_dump\\orig_" + name;
+            if (!ReadWhole(original, data)) {
+                if (slash == std::string::npos) {
+                    if (error) *error = "no original yet: give the full game path once";
+                    return false;
+                }
+                SetAssetOverride(name, {}); // the game's own file, not ours
+                SetAssetOverride(key, {});
+                if (!SaveGameFile(gamePath, original, nullptr) || !ReadWhole(original, data)) {
+                    if (error) *error = "the game's file not read (path?)";
+                    return false;
+                }
+            }
+            if (data.size() < 0x4C + 2752 + 19 || std::memcmp(data.data(), "STF", 3) != 0) {
+                if (error) *error = "not an STF texture";
+                return false;
+            }
+            return true;
+        }
+
+        // Our version of a texture: written to a file and served from its next load (serve), and written into the
+        // loaded one now, found by the full path seen for this name.
+        bool Present(const std::string &gamePath, const std::string &name, const std::vector<uint8_t> &data, bool serve, std::string *error) {
+            static std::unordered_map<std::string, std::string> fullPaths;
+            if (Normalize(gamePath.c_str()).find('/') != std::string::npos) {
+                fullPaths[name] = gamePath;
+            }
+            if (serve) {
+                static unsigned generation = 0;
+                const std::string file = Core::gProjectPath + "\\asset_dump\\edit" + std::to_string(++generation % 8) + "_" + name;
+                FILE *out = std::fopen(file.c_str(), "wb");
+                if (!out) {
+                    if (error) *error = "cannot write " + file;
+                    return false;
+                }
+                std::fwrite(data.data(), 1, data.size(), out);
+                std::fclose(out);
+                SetAssetOverride(name, file);
+            }
+            else {
+                SetAssetOverride(name, {});
+            }
+            const auto full = fullPaths.find(name);
+            if (full == fullPaths.end() || !TextureGet_original) {
+                ReloadAssetOverride(name);
+                return true;
+            }
+            int64_t object = 0;
+            TextureGet_original(&object, full->second.c_str(), 0, 0);
+            if (!object) {
+                return true; // served on its next load
+            }
+            uint64_t bits = 0;
+            std::memcpy(&bits, &data[4], 8);
+            ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF));
+            _InterlockedDecrement(reinterpret_cast<volatile long *>(object + 8)); // our reference from the cache
+            if (!resource) {
+                if (error) *error = "the texture's GPU resource not found";
+                return false;
+            }
+            const bool uploaded = UploadStf(resource, data, error);
+            reinterpret_cast<IUnknown *>(resource)->Release();
+            return uploaded;
+        }
+    } // namespace
+
+    bool TintTexture(const std::string &gamePath, float r, float g, float b, std::string *error) {
+        std::string name;
+        std::vector<uint8_t> data;
+        if (!LoadOriginal(gamePath, name, data, error)) {
+            return false;
+        }
+        if (StfFormat(data) != kStfBc1 && StfFormat(data) != kStfBc1Mask) {
+            if (error) *error = "tint: BC1 textures only";
             return false;
         }
         const float rgb[3] {r, g, b};
         TintStf(data, rgb);
-        static unsigned generation = 0;
-        const std::string file = dir + "tint" + std::to_string(++generation % 8) + "_" + name;
-        FILE *out = std::fopen(file.c_str(), "wb");
-        if (!out) {
-            if (error) *error = "cannot write " + file;
+        Core::Trace("assets: %s tinted %.2f %.2f %.2f", name.c_str(), r, g, b);
+        return Present(gamePath, name, data, true, error);
+    }
+
+    bool FillTexture(const std::string &gamePath, const uint8_t rgba[4], std::string *error) {
+        std::string name;
+        std::vector<uint8_t> data;
+        if (!LoadOriginal(gamePath, name, data, error)) {
             return false;
         }
-        std::fwrite(data.data(), 1, data.size(), out);
-        std::fclose(out);
-        SetAssetOverride(name, file);
-        Core::Trace("assets: %s tinted %.2f %.2f %.2f -> %s", name.c_str(), r, g, b, file.c_str());
-        // What shows now: the loaded texture (the cache's, by its full path) rewritten on the GPU.
-        static std::unordered_map<std::string, std::string> fullPaths;
-        if (slash != std::string::npos) {
-            fullPaths[name] = gamePath;
-        }
-        const auto full = fullPaths.find(name);
-        if (full == fullPaths.end() || !TextureGet_original) {
-            ReloadAssetOverride(name);
-            return true;
-        }
-        int64_t object = 0;
-        TextureGet_original(&object, full->second.c_str(), 0, 0);
-        if (!object) {
-            if (error) *error = "served on its next load (not loaded now)";
-            return true;
-        }
-        uint64_t bits = 0;
-        std::memcpy(&bits, &data[4], 8);
-        ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF));
-        _InterlockedDecrement(reinterpret_cast<volatile long *>(object + 8)); // our reference from the cache
-        if (!resource) {
-            if (error) *error = "the texture's GPU resource not found";
+        if (!FillStf(data, rgba)) {
+            if (error) *error = "fill: BC1 or BC7 textures only";
             return false;
         }
-        const bool uploaded = UploadStf(resource, data, error);
-        reinterpret_cast<IUnknown *>(resource)->Release();
-        return uploaded;
+        return Present(gamePath, name, data, true, error);
+    }
+
+    bool RestoreTexture(const std::string &gamePath, std::string *error) {
+        std::string name;
+        std::vector<uint8_t> data;
+        return LoadOriginal(gamePath, name, data, error) && Present(gamePath, name, data, false, error);
     }
 
     bool ShowTexture(const std::string &gamePath, const std::string &file, std::string *error) {

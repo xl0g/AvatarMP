@@ -180,6 +180,10 @@ namespace AvatarMP::Core {
         enum class GizmoOp : uint8_t { Move, Turn, Scale };
         GizmoOp _gizmoOp     = GizmoOp::Move; // W, E, R (scale: props only)
         bool _worldEditorVisible = false;
+        // F5: the material studio (docs/re/mmb_format.md): the Na'vi cup's textures and mesh changed live, for
+        // a demo. It only queues live console commands (the game module does the work).
+        void DrawMaterialStudio();
+        bool _studioVisible = false;
         // The shared clock (Shared::RPC::WorldTime): whether our game keeps it (reports its time).
         std::atomic_bool _timeKeeper {false};
         uint64_t _timeReportAt = 0;
