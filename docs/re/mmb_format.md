@@ -85,6 +85,19 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
   pose: they follow the bones) [capture]. Open: a stretched black plane in one view (seen with identical
   LODs and above 64 KiB of classic data too: LOD field [2]?).
 
+## A house (tent prop rda_gen_tent_02_a) [live 2026-12-07]
+
+- `pr_msv_1650_ba.mmb`: 4 meshes (ColorDecal unpacked; Unique, NormalDecal, Generic packed); the metal frame
+  shown in game is `Generic` (stride 1: vertex colour, normal, tangent, f32 uv, two int16 uvs = 28 bytes, in
+  declaration order; `Unique` is not drawn by this prop).
+- Our house (tools/mmb/house.py, 4 LODs) in `Generic`, the others reduced to a 5 mm triangle underground:
+  the house casts its **shadow** (gable roof shape on the ground) but the main pass does not draw it.
+- The tent's vertex colours are pure R, G or B (a material layer each), never white; ours were white. With
+  (255, 0, 0, 255) the game crashed while loading the file (null call on the loading thread, minidump
+  20261207-172036): not verified which change caused it.
+- The rig (custom skinned geometry on 01b): a sphere follows the hand in one capture, but the display is
+  unstable (missing parts, a stretched slab); LOD field [2] changes it (the template's values hid it all).
+
 ## Next
 
 1. LOD field [2]; the meshlet kinds 0x15/0x7 (words 1-2).

@@ -36,6 +36,11 @@ def mesh_header(m, ver):
     return out
 
 
+# Vertex colour (format 0x0E, semantic 8): on props it picks a material layer (255,0,0 / 0,255,0 / 0,0,255,
+# alpha 255 on the tent); white, all layers at once, left a mesh drawn in the shadows only.
+VERTEX_COLOUR = (255, 0, 0, 255)
+
+
 def snorm8(x): return max(-127, min(127, int(round(x * 127))))
 
 
@@ -78,6 +83,10 @@ def vertex_buffer(m, positions, normals, tangents, uvs, indices, skin=None):
                 if not fl & 0x80: continue
                 if (fmt, sem) == (61, 4): v += pack('4b', *(snorm8(c) for c in n), -1)
                 elif (fmt, sem) == (61, 5): v += pack('4b', *(snorm8(c) for c in t), 127)
+                elif (fmt, sem) == (14, 8): v += bytes(VERTEX_COLOUR)
+                elif (fmt, sem) == (8, 7):  # uv as 2 x f32
+                    uv = sets[min(fl & 0x7F, len(sets) - 1)]
+                    v += pack('2f', *uv)
                 elif (fmt, sem) == (19, 7):
                     uv = sets[min(fl & 0x7F, len(sets) - 1)]
                     v += pack('2h', *(int(round(min(1.0, max(-1.0, c)) * 32767)) for c in uv))
@@ -348,7 +357,8 @@ def write_lods(template, index, lods_geometry=None, raw_lods=None):
     """Mesh `index` of a template (packed) given new LODs, as many as the template has: each either our geometry
     (classic + our meshlets) or raw parts ((stream0, stream1, indices), meshlet bytes, meshlet count, section
     offsets). Engine-exact classic layout; meshlets contiguous; other meshes kept."""
-    d = open(template, 'rb').read()
+    d = template if isinstance(template, (bytes, bytearray)) else open(template, 'rb').read()
+    d = bytes(d)
     f = mmb.read(d)
     ver = f['version']
     meshes = [dict(m) for m in f['meshes']]
