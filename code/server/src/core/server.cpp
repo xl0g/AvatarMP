@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include "features/world/world_module.h"
+#include "core/script_world.h"
 #include "features/api/api_module.h"
 #include "features/bot/bot_module.h"
 #include "features/combat/combat_module.h"
@@ -16,6 +17,7 @@
 #include <logging/logger.h>
 #include <integrations/server/scripting/module.h>
 #include <scripting/engine_scope.h>
+#include <scripting/node_engine.h>
 
 namespace AvatarMP {
     // The modules are complete types only here.
@@ -38,6 +40,7 @@ namespace AvatarMP {
         _api              = std::make_unique<Features::Api::ApiModule>(*this, *_player);
         _commands         = std::make_unique<Features::Commands::CommandsModule>(*this, *_api, *_bot, *_rules, *_recordingService, *_world);
 
+        ScriptWorld::Attach(*this, *_world);
         _player->ConfigureStreaming();
         _api->RegisterEndpoints();
         _player->RegisterRpcs();
@@ -131,6 +134,34 @@ namespace AvatarMP {
             std::vector<v8::Local<v8::Value>> args {WrapScriptPlayer(scope.Isolate(), playerId)};
             manager->GetEvents().EmitReserved(scope.Isolate(), scope.Context(), name, args);
         });
+    }
+
+    void Server::EmitScriptEvent(const char *eventName, double value) {
+        PostToScripts([this, name = std::string(eventName), value]() {
+            auto *module  = GetScriptingModule();
+            auto *engine  = module ? module->GetEngine() : nullptr;
+            auto *manager = module ? module->GetResourceManager() : nullptr;
+            if (!engine || !manager || !engine->IsInitialized()) {
+                return;
+            }
+            Framework::Scripting::EngineScope scope(engine);
+            std::vector<v8::Local<v8::Value>> args {v8::Number::New(scope.Isolate(), value)};
+            manager->GetEvents().EmitReserved(scope.Isolate(), scope.Context(), name, args);
+        });
+    }
+
+    void Server::ModuleRegister(Framework::Scripting::Engine *engine) {
+        auto *nodeEngine = dynamic_cast<Framework::Scripting::NodeEngine *>(engine);
+        if (!nodeEngine) {
+            return;
+        }
+        v8::Isolate *isolate = nodeEngine->GetIsolate();
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        v8::HandleScope handleScope(isolate);
+        v8::Local<v8::Context> context = nodeEngine->GetContext();
+        v8::Context::Scope contextScope(context);
+        ScriptWorld::Register(isolate, context->Global());
     }
 
     void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid, EntityWorld &world) {

@@ -69,6 +69,10 @@ namespace AvatarMP {
         // avatar was made for a connection), "playerReady" (in the world), "playerDisconnect". Any
         // thread: run on the script thread.
         void EmitPlayerEvent(const char *eventName, uint64_t playerId);
+        // The same with a number (World's npc ids: core/script_world.h).
+        void EmitScriptEvent(const char *eventName, double value);
+        // The mod's script globals (World) in every runtime.
+        void ModuleRegister(Framework::Scripting::Engine *engine) override;
 
       private:
         void WatchResourceFiles();

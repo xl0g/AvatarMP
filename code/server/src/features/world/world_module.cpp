@@ -351,9 +351,17 @@ namespace AvatarMP::Features::World {
             }
             const auto died = _diedAt.try_emplace(id, now).first->second;
             if (died == now) {
-                Framework::Logging::GetLogger("AvatarMP")->info("World NPC {} ({}) died: back in {:.0f} s", id, placed.config, delay);
+                if (placed.respawn) {
+                    Framework::Logging::GetLogger("AvatarMP")->info("World NPC {} ({}) died: back in {:.0f} s", id, placed.config, delay);
+                }
+                else {
+                    Framework::Logging::GetLogger("AvatarMP")->info("World NPC {} ({}) died", id, placed.config);
+                }
+                if (onNpcDied) {
+                    onNpcDied(id);
+                }
             }
-            if (std::chrono::duration<double>(now - died).count() < delay) {
+            if (!placed.respawn || std::chrono::duration<double>(now - died).count() < delay) {
                 continue;
             }
             npc->position = glm::vec3(placed.position[0], placed.position[1], placed.position[2]);
@@ -366,6 +374,34 @@ namespace AvatarMP::Features::World {
             _diedAt.erase(id);
             Framework::Logging::GetLogger("AvatarMP")->info("World NPC {} ({}) respawned", id, placed.config);
         }
+    }
+
+    uint64_t WorldModule::SpawnScripted(const std::string &config, const float position[3], float heading, bool respawn) {
+        Npc npc;
+        npc.config = config;
+        std::copy(position, position + 3, npc.position);
+        npc.heading  = heading;
+        npc.scripted = true;
+        npc.respawn  = respawn;
+        std::lock_guard lock(_mutex);
+        const uint64_t id = Make(npc);
+        if (id) {
+            Framework::Logging::GetLogger("AvatarMP")->info("World NPC {} ({}) made by a script at {:.1f} {:.1f} {:.1f}", id, config, position[0], position[1], position[2]);
+        }
+        return id;
+    }
+
+    bool WorldModule::RemoveScripted(uint64_t id) {
+        auto *replication = Replication(_server);
+        std::lock_guard lock(_mutex);
+        const auto it = _npcs.find(id);
+        if (!replication || it == _npcs.end() || !it->second.scripted) {
+            return false;
+        }
+        replication->GetWorld().Destroy(id);
+        _npcs.erase(it);
+        _diedAt.erase(id);
+        return true;
     }
 
     void WorldModule::OnPlayerConnect(MafiaNet::PeerGuid guid) {

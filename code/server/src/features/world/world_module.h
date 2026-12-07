@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -43,12 +44,23 @@ namespace AvatarMP::Features::World {
         uint64_t AddTestProp(const std::string &name, const float position[3], float heading);
         void RemoveTestProps();
 
+        // Tick thread, for the resources' scripts (World.spawnNpc, core/script_world.h): an NPC that is not saved
+        // to world.json, simulated by the nearest player like every server NPC; respawned after death only when
+        // asked. Its entity id (0 if the world is not up).
+        uint64_t SpawnScripted(const std::string &config, const float position[3], float heading, bool respawn);
+        // A scripted NPC removed (false: not one of them).
+        bool RemoveScripted(uint64_t id);
+        // Tick thread: called once each time a server NPC dies (its entity id).
+        std::function<void(uint64_t)> onNpcDied;
+
       private:
         struct Npc {
             std::string config;
             float position[3] {};
             float heading = 0.0f;
             bool saved    = false; // from world.json or the editor: written back to world.json
+            bool scripted = false; // made by a resource's script
+            bool respawn  = true;
         };
         struct Prop {
             std::string name;

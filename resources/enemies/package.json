@@ -1,0 +1,10 @@
+{
+  "name": "enemies",
+  "version": "0.1.0",
+  "description": "Example: RDA squads every nearby player fights (World.spawnNpc)",
+  "mafiahub": {
+    "server": "server/main.js",
+    "client": "client/main.js",
+    "priority": 20
+  }
+}

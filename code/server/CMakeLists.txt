@@ -4,6 +4,7 @@ file(GLOB_RECURSE AVATARMP_SERVER_FEATURES CONFIGURE_DEPENDS "src/features/*/*.c
 set(AVATARMP_SERVER_FILES
     src/main.cpp
     src/core/server.cpp
+    src/core/script_world.cpp
     ../shared/register_entities.cpp
     ${CMAKE_BINARY_DIR}/avatarmp_version.cpp
     ${AVATARMP_SERVER_FEATURES}
