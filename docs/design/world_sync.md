@@ -86,7 +86,8 @@ v2 (2026-11-27, not yet tested in game): **props** and a **gizmo**.
 - Gizmo (ImGuizmo, the game's view and projection from `Game::CameraMatrices`): click a prop or NPC in
   the world, or Select in the lists; W move, E turn, R scale (props); let go and the new place goes to
   the server, which moves it for everyone (a new revision: every client spawns it again there).
-  Whether the prop system honours a scale in its spawn matrix is not known yet.
+  The prop system honours a uniform scale in its spawn matrix (a glTF whale spawned at 3 x showed about 3 m
+tall, capture 2026-12-07; `s prop <name> [metres] [scale]`).
 
 Still to come:
 - NPCs playing an animation or activity in a loop (reverse: how the game starts an activity by name);
