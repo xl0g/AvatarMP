@@ -15,6 +15,8 @@
 #include "game/pvp.h"
 #include "game/retarget.h"
 #include "game/server_world.h"
+#include "game/appearance.h"
+#include "game/customization.h"
 
 #include <algorithm>
 #include <array>
@@ -1455,6 +1457,43 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  %p", reinterpret_cast<void *>(hits[i]));
                 }
                 Out("  %d found", found);
+            }
+            else if (cmd == "slotcolor" && words.size() > 1) {
+                // slotcolor <slot> [index r g b]: the worn colour feature's four colours (game/customization.h), one set
+                const uint32_t slot = static_cast<uint32_t>(std::strtoul(words[1].c_str(), nullptr, 0));
+                Game::SlotColors colors;
+                std::string item;
+                if (!Game::ReadSlotColors(slot, colors, &item)) {
+                    error = "nothing with colours worn in that slot";
+                    return fail();
+                }
+                if (words.size() > 5) {
+                    const int index = std::atoi(words[2].c_str()) & 3;
+                    for (int k = 0; k < 3; ++k) {
+                        colors.color[index][k] = std::strtof(words[3 + k].c_str(), nullptr);
+                    }
+                    Out("  write: %s", Game::WriteSlotColors(slot, colors) ? "ok" : "FAILED");
+                }
+                Out("  %s", item.c_str());
+                for (int c = 0; c < 4; ++c) {
+                    Out("  %d: %.3f %.3f %.3f  rough %.3f", c, colors.color[c][0], colors.color[c][1], colors.color[c][2], colors.hasRoughness ? colors.roughness[c] : -1.0f);
+                }
+            }
+            else if (cmd == "reequip" && words.size() > 1) {
+                // s reequip <slot>: our character's item in that slot taken off and worn again (colours read again)
+                const uint32_t slot = static_cast<uint32_t>(std::strtoul(words[1].c_str(), nullptr, 0));
+                Out("  reequip %u: %s", slot, Game::ReequipSlot(ServerAgentOfLocal(), slot) ? "ok" : "FAILED");
+            }
+            else if (cmd == "slotcolors" && words.size() > 1 && words[1] == "restore") {
+                Game::RestoreSlotColors();
+                Out("  restored");
+            }
+            else if (cmd == "itemtype" && words.size() > 1 && words[1].size() == 32) {
+                // s itemtype <guid as item_catalog.txt prints it>: the item type object
+                uint64_t g[2] {std::stoull(words[1].substr(0, 16), nullptr, 16), std::stoull(words[1].substr(16), nullptr, 16)};
+                uint8_t guid[16];
+                std::memcpy(guid, g, 16);
+                Out("  %s: %p", words[1].c_str(), reinterpret_cast<void *>(Game::FindItemType(guid)));
             }
             else if (cmd == "propkey" && words.size() > 1) {
                 uint64_t key = 0;

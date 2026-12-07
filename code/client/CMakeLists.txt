@@ -31,6 +31,7 @@ set(AVATARMP_GAME_FILES
     src/game/human_look.cpp
     src/game/hud.cpp
     src/game/asset_override.cpp
+    src/game/customization.cpp
     src/game/state_probe.cpp
 )
 add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})

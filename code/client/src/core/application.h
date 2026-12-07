@@ -185,6 +185,7 @@ namespace AvatarMP::Core {
         // F5: the material studio (docs/re/mmb_format.md): the Na'vi cup's textures and mesh changed live, for
         // a demo. It only queues live console commands (the game module does the work).
         void DrawMaterialStudio();
+        void DrawCharacterColors();
         bool _studioVisible = false;
         // The shared clock (Shared::RPC::WorldTime): whether our game keeps it (reports its time).
         std::atomic_bool _timeKeeper {false};

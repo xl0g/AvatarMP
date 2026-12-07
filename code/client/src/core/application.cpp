@@ -46,6 +46,7 @@
 #include "core/test_switches.h"
 #include "game/camera.h"
 #include "game/local_player.h"
+#include "game/customization.h"
 #include "game/human_camera.h"
 #include "game/puppet_animation.h"
 #include "game/state_probe.h"
@@ -2095,6 +2096,8 @@ namespace AvatarMP::Core {
         ImGui::SameLine();
         ImGui::TextDisabled("Textures apply to every cup in view.");
 
+        DrawCharacterColors();
+
         const ULONGLONG now = GetTickCount64();
         for (int c = 0; c < Channels; ++c) {
             if (!pending[c].empty() && now - sentAt[c] >= 120) {
@@ -2104,6 +2107,74 @@ namespace AvatarMP::Core {
             }
         }
         ImGui::End();
+    }
+
+    void Application::DrawCharacterColors() {
+        // The colour features the character wears (game/customization.h): their four colours edited live.
+        struct Slot {
+            const char *label;
+            uint32_t slot;
+        };
+        static const Slot kSlots[] {{"Hair", Game::kSlotHairColor}, {"Eyes", Game::kSlotEyeColor}, {"Skin", Game::kSlotSkinColor}, {"Paint", Game::kSlotPaintColor}};
+        static Game::SlotColors colors[std::size(kSlots)];
+        static std::string items[std::size(kSlots)];
+        static bool read[std::size(kSlots)] {}, dirty[std::size(kSlots)] {};
+        static ULONGLONG reequippedAt = 0;
+        ImGui::SeparatorText("Character colours");
+        if (ImGui::Button("Read from character")) {
+            std::fill(std::begin(read), std::end(read), false);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Game colours")) {
+            Game::RestoreSlotColors();
+            std::fill(std::begin(read), std::end(read), false);
+            std::fill(std::begin(dirty), std::end(dirty), true);
+        }
+        for (size_t i = 0; i < std::size(kSlots); ++i) {
+            if (!read[i]) {
+                read[i] = Game::ReadSlotColors(kSlots[i].slot, colors[i], &items[i]);
+            }
+            ImGui::PushID(static_cast<int>(i));
+            if (!read[i]) {
+                ImGui::TextDisabled("%s: nothing worn", kSlots[i].label);
+                ImGui::PopID();
+                continue;
+            }
+            if (ImGui::TreeNode(kSlots[i].label, "%s  (%s)", kSlots[i].label, items[i].c_str())) {
+                bool changed = false;
+                for (int c = 0; c < 4; ++c) {
+                    changed |= ImGui::ColorEdit3(fmt::format("Colour {}", c + 1).c_str(), colors[i].color[c], ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+                }
+                if (colors[i].hasRoughness) {
+                    changed |= ImGui::SliderFloat4("Roughness", colors[i].roughness, 0.0f, 1.0f);
+                }
+                if (changed) {
+                    if (Game::WriteSlotColors(kSlots[i].slot, colors[i])) {
+                        dirty[i] = true;
+                    }
+                    else {
+                        read[i] = false;
+                    }
+                }
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        // The character reads its colours when it puts the item on: worn again at most every 250 ms while editing.
+        const ULONGLONG now = GetTickCount64();
+        if (now - reequippedAt >= 250) {
+            std::string script;
+            for (size_t i = 0; i < std::size(kSlots); ++i) {
+                if (dirty[i]) {
+                    script += "s reequip " + std::to_string(kSlots[i].slot) + "\n";
+                    dirty[i] = false;
+                }
+            }
+            if (!script.empty()) {
+                LiveConsole::Submit(script);
+                reequippedAt = now;
+            }
+        }
     }
 
     void Application::DrawWorldEditor() {
