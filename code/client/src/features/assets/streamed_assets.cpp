@@ -7,6 +7,7 @@
 #include "core/project_path.h"
 #include "core/trace.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -16,7 +17,9 @@
 
 namespace AvatarMP::Features::Assets {
     namespace {
-        std::string gScript;
+        std::string gScript;       // client lines: file mappings
+        std::string gServerScript; // "s " lines: registrations on the game's server, once it ticks
+        std::atomic_bool gServerPending {false};
         std::string gSummary;
 
         struct Entry {
@@ -97,7 +100,7 @@ namespace AvatarMP::Features::Assets {
         if (!app) {
             return;
         }
-        std::ostringstream script;
+        std::ostringstream script, serverScript;
         int files = 0, mods = 0, props = 0;
         const std::filesystem::path root = std::filesystem::path(Core::gProjectPath) / "streamed";
         for (const auto &pak : app->GetResourceAssetPaks()) {
@@ -131,12 +134,16 @@ namespace AvatarMP::Features::Assets {
                     for (size_t at; (at = text.find("{dir}")) != std::string::npos;) {
                         text.replace(at, 5, folder);
                     }
-                    script << text << (text.empty() || text.back() == '\n' ? "" : "\n");
+                    std::istringstream lines(text);
+                    for (std::string line; std::getline(lines, line);) {
+                        (line.rfind("s ", 0) == 0 ? serverScript : script) << line << "\n";
+                    }
                     ++props;
                 }
             }
         }
-        gScript  = script.str();
+        gScript       = script.str();
+        gServerScript = serverScript.str();
         gSummary = std::to_string(files) + " files, " + std::to_string(mods) + " mod files, " + std::to_string(props) + " props";
         Core::Trace("streamed assets: %s", gSummary.c_str());
         Reapply();
@@ -145,6 +152,15 @@ namespace AvatarMP::Features::Assets {
     void Reapply() {
         if (!gScript.empty()) {
             Core::LiveConsole::Submit(gScript);
+        }
+        // The registrations wait for the game's server to tick (at download time it is still loading: the
+        // console drops server lines after 10 s without a tick).
+        gServerPending = !gServerScript.empty();
+    }
+
+    void OnServerTick() {
+        if (gServerPending.exchange(false)) {
+            Core::LiveConsole::Submit(gServerScript);
         }
     }
 

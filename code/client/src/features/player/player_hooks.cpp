@@ -5,6 +5,7 @@
 
 #include "core/application.h"
 #include "core/game_module.h"
+#include "features/assets/streamed_assets.h"
 #include "game/server_world.h"
 
 
@@ -18,6 +19,7 @@ namespace AvatarMP::Features::Player {
             if (Core::gApplication && Core::gApplication->IsInitialized()) {
                 Core::gApplication->GetPlayerService().Update(worldOwner);
                 Core::gApplication->GetWorldService().Update(worldOwner);
+                Assets::OnServerTick();
             }
         }
     } // namespace

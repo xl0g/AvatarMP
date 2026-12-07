@@ -11,6 +11,8 @@ namespace AvatarMP::Features::Assets {
     void Install();
     // The same registrations again: a game module reload forgot them.
     void Reapply();
+    // The game's server thread, after its tick: submits the registrations waiting for it.
+    void OnServerTick();
     // What Install did, for the log and the console.
     const std::string &Summary();
 } // namespace AvatarMP::Features::Assets
