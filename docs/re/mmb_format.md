@@ -55,8 +55,8 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
   and 2 zero (used by pr_msv_0369).
 - The header's `lod_x` (0x33333210) maps 8 levels to LODs: with one LOD, 0. One LOD is not drawn by the
   main pass (a shadow only); keep the template's LOD count.
-- A mesh over 64 KiB of classic data (`v128` >= 0x10000) went wrong (giant geometry), seen while LOD field [2]
-  was still a guess: not retested since, keep under it.
+- Over 64 KiB of classic data is fine: what went wrong there (giant geometry) was LOD field [2] (a glTF duck
+  with 132 KiB shows whole, 2026-12-07).
 - The game reads a mesh's first `size` bytes, then reopens the file by its path (flags 0x801) for the
   rest: our own file's path must take the disk reader too (asset_override's LoadFile hook).
 
@@ -101,6 +101,13 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
 - **Our house in the cup's bowl** (`NAVI_GEN_Drinking_Cup_B`, house.py detail 3/2/1/1, 6 x 5 x 4.8 m): drawn
   whole (walls, door, windows, gable roof) at 12 and 30 m, in the cup's wood material [capture 2026-12-07].
   The tent tests above predate LOD field [2].
+
+## Models from glTF [live 2026-12-07]
+
+`tools/mmb/gltf.py <model.gltf> <template.mmb> <out.mmb>`: every triangle primitive (node transforms applied,
+tangents from the uvs), LOD 0 whole and the others by vertex clustering. Poly Haven's rubber duck (2489
+vertices, its own colour and mask textures made 1024 BC1 STF with tools/stf) in the cup's place: whole and
+textured from 0.9 to 6 m. Its normal map is not converted yet (BC7: flat for now).
 
 ## Next
 
