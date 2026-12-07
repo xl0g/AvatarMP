@@ -6,7 +6,8 @@ script that serves them and registers the prop.
 
 Templates (their files saved in AvatarMP/asset_dump with `assets save`): `cup` (NAVI_GEN_Drinking_Cup_B) and
 `bowl` (navi_gen_painting_bowl_01). Writes AvatarMP/models/<id>/ and AvatarMP/console/prop_<id>.txt
-(`run prop_<id>`), after which `s prop AMP_<ID>` spawns it.
+(`run prop_<id>`), after which `s prop AMP_<ID>` spawns it: registered in the server's and the client's prop
+databases with a key of its own, it draws its own mesh and textures beside every other prop.
 """
 import os, struct, sys, zlib
 

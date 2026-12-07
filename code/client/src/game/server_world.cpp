@@ -44,6 +44,7 @@ namespace AvatarMP::Game {
         // Build-specific (2026-03-19): the server realm's singleton, which holds the NPC config
         // database. Found by its loads in SpawnNPCByConfigId (docs/re/spawn.md, section 2).
         constexpr uintptr_t kServerRealmObjectRva = 0x98ADBC0;
+        constexpr uintptr_t kClientRealmObjectRva = 0x98ADBB8; // the client realm (docs/re/world_control.md 2c)
 
         // Offsets from docs/re/spawn.md.
         constexpr uintptr_t kWorldOwnerRogueServer = 0x48;
@@ -2044,6 +2045,24 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    std::string PropByKey(uint32_t wanted) {
+        uintptr_t realm = 0, db = 0, arr = 0;
+        uint32_t count = 0;
+        if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
+            return "no database";
+        }
+        std::string out;
+        for (uint32_t i = 0; i < count; ++i) {
+            uintptr_t info = 0;
+            uint32_t key   = 0;
+            char text[260] {};
+            if (ReadPointer(arr + i * 8ull, &info) && info && ReadU32(info, &key) && key == wanted && ReadEngineString(info + 0x18, text, sizeof(text))) {
+                out += std::string(out.empty() ? "" : ", ") + text + " #" + std::to_string(i);
+            }
+        }
+        return out.empty() ? "none" : out;
+    }
+
     std::string DescribePropDatabase() {
         uintptr_t realm = 0, db = 0, arr = 0;
         uint32_t count = 0, capacity = 0;
@@ -2077,6 +2096,50 @@ namespace AvatarMP::Game {
         return out;
     }
 
+    namespace {
+        // A prop database's array (realm + 0x58: +0x08 pointers, +0x10 count, +0x14 capacity), grown into the game's
+        // heap when full, with one more info.
+        bool AppendToPropDatabase(uintptr_t realmRva, uintptr_t info) {
+            uintptr_t realm = 0, db = 0, arr = 0;
+            uint32_t count = 0, capacity = 0;
+            if (!ReadPointer(gBase + realmRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count)
+                || !ReadU32(db + 0x14, &capacity) || !arr) {
+                return false;
+            }
+            if (count >= capacity) {
+                const uint32_t grown = capacity + 64;
+                auto *bigger         = static_cast<uintptr_t *>(GameAlloc(grown * 8ull));
+                if (!bigger) {
+                    return false;
+                }
+                std::memcpy(bigger, reinterpret_cast<const void *>(arr), count * 8ull);
+                *reinterpret_cast<uintptr_t *>(db + 0x08) = reinterpret_cast<uintptr_t>(bigger);
+                *reinterpret_cast<uint32_t *>(db + 0x14)  = grown;
+                arr                                       = reinterpret_cast<uintptr_t>(bigger);
+            }
+            reinterpret_cast<uintptr_t *>(arr)[count] = info;
+            *reinterpret_cast<uint32_t *>(db + 0x10)  = count + 1;
+            return true;
+        }
+
+        // An info by its name (+0x18) in a realm's prop database.
+        uintptr_t FindPropInfoIn(uintptr_t realmRva, const std::string &name) {
+            uintptr_t realm = 0, db = 0, arr = 0;
+            uint32_t count = 0;
+            if (!ReadPointer(gBase + realmRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
+                return 0;
+            }
+            for (uint32_t i = 0; i < count; ++i) {
+                uintptr_t info = 0;
+                char text[260] {};
+                if (ReadPointer(arr + i * 8ull, &info) && info && ReadEngineString(info + 0x18, text, sizeof(text)) && name == text) {
+                    return info;
+                }
+            }
+            return 0;
+        }
+    } // namespace
+
     std::string RegisterCustomProp(const std::string &name, const std::string &graphObject, const std::string &templateName, int fields) {
         const uintptr_t source = FindPropInfoInGame(templateName);
         if (!source) {
@@ -2102,28 +2165,22 @@ namespace AvatarMP::Game {
         if (!WriteEngineString(info + 0x18, name) || !WriteEngineString(info + 0x28, graphObject)) {
             return "no memory";
         }
-        if (fields & 8) {
-            // Into the game's own database too (its pointer array, grown into the game's heap when full): what
-            // draws a prop is found by the info's +0x00 key (docs/re/custom_props.md).
-            uintptr_t realm = 0, db = 0, arr = 0;
-            uint32_t count = 0, capacity = 0;
-            if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count)
-                || !ReadU32(db + 0x14, &capacity) || !arr) {
-                return "no database";
+        if ((fields & 8) && !AppendToPropDatabase(kServerRealmObjectRva, reinterpret_cast<uintptr_t>(info))) {
+            return "no server database";
+        }
+        if (fields & 16) {
+            // The client's own database (realm 0x1498ADBB8, docs/re/world_control.md 2c): the spawn event carries the
+            // +0x00 key, the client builds the prop from its info of that key. A copy of the template's client info.
+            const uintptr_t clientSource = FindPropInfoIn(kClientRealmObjectRva, templateName);
+            auto *client                 = clientSource ? static_cast<uint8_t *>(GameAlloc(0x60)) : nullptr;
+            if (!client) {
+                return "no client info for " + templateName;
             }
-            if (count >= capacity) {
-                const uint32_t grown = capacity + 64;
-                auto *bigger         = static_cast<uintptr_t *>(GameAlloc(grown * 8ull));
-                if (!bigger) {
-                    return "no memory";
-                }
-                std::memcpy(bigger, reinterpret_cast<const void *>(arr), count * 8ull);
-                *reinterpret_cast<uintptr_t *>(db + 0x08) = reinterpret_cast<uintptr_t>(bigger);
-                *reinterpret_cast<uint32_t *>(db + 0x14)  = grown;
-                arr                                       = reinterpret_cast<uintptr_t>(bigger);
+            std::memcpy(client, reinterpret_cast<const void *>(clientSource), 0x60);
+            std::memcpy(client, info, 0x18); // key and id as the server's
+            if (!WriteEngineString(client + 0x18, name) || !WriteEngineString(client + 0x28, graphObject) || !AppendToPropDatabase(kClientRealmObjectRva, reinterpret_cast<uintptr_t>(client))) {
+                return "no client database";
             }
-            reinterpret_cast<uintptr_t *>(arr)[count] = reinterpret_cast<uintptr_t>(info);
-            *reinterpret_cast<uint32_t *>(db + 0x10)  = count + 1;
         }
         std::lock_guard lock(gCustomPropsMutex);
         gCustomProps[name] = reinterpret_cast<uintptr_t>(info);

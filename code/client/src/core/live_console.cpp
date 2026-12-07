@@ -1432,7 +1432,7 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // propnew <name> <template prop> <graph object game path, spaces allowed> [#fields: 1 +0x00, 2 +0x08, 4 +0x10 made ours]
                 std::string path = words[3];
                 size_t last      = words.size();
-                int fields       = 6;
+                int fields       = 31;
                 if (last > 4 && words[last - 1].size() >= 2 && words[last - 1][0] == '#') {
                     fields = std::atoi(words[last - 1].c_str() + 1);
                     --last;
@@ -1455,6 +1455,13 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  %p", reinterpret_cast<void *>(hits[i]));
                 }
                 Out("  %d found", found);
+            }
+            else if (cmd == "propkey" && words.size() > 1) {
+                uint64_t key = 0;
+                if (!eval(1, &key)) {
+                    return fail();
+                }
+                Out("  %08llX: %s", static_cast<unsigned long long>(key), Game::PropByKey(static_cast<uint32_t>(key)).c_str());
             }
             else if (cmd == "propdb") {
                 Out("  %s", Game::DescribePropDatabase().c_str());

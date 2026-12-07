@@ -82,3 +82,22 @@ client (multiplayer); the infos are lost on a game module reload (register again
   +0x1C, then 1, 3 and a handle 0x8146xxxx), 0x7EF4045C: maybe what resolves the key.
 
 Next: what that tree maps the key to, and who reads the record's +0x6C (the call tracer on the record's vtable).
+
+### Solved: the client's own database [live 2026-12-07]
+
+There are two realms, each with its prop database (`docs/re/world_control.md` 2c): the server's
+`*0x1498ADBC0 + 0x58` and **the client's `*0x1498ADBB8 + 0x58`** (its own copies of every info, same keys; the
+cup is #887 in both). The spawn event carries the +0x00 key to the client, which builds the drawn prop from
+**its** info of that key: a copy only on the server side drew the template (same key) or nothing (new key).
+
+`RegisterCustomProp` (`s propnew <name> <template> <graph object path>`, fields 31 by default) now:
+a new key and id; the info appended to the server database **and** a copy of the template's client info, with
+the same key, name and path, appended to the client database (both arrays grown in the game's heap).
+
+Result [captures 2026-12-07]: `AMP_CATK` (the concrete cat, `tools/mmb/custom_prop.py ... cup`) draws **its own
+mesh and textures**, streamed from our files by the client (trace: `AMP_CATK000_B.MMB streamed`, its three
+textures served), and `AMP_WHALEK` beside it at the same time: **props of our own, many at once, the game's
+own props untouched**.
+
+Open: the collision is the template's (renamed copy); a game module reload forgets the registry (register
+again); the server sending the files and the registry to every client (multiplayer).
