@@ -1,0 +1,11 @@
+{
+  "name": "inventory",
+  "version": "0.1.0",
+  "description": "Example: a server-owned inventory; harvesting fills it instead of the game's",
+  "mafiahub": {
+    "server": "server/main.js",
+    "client": "client/main.js",
+    "files": ["client/main.js", "client/inventory.html"],
+    "priority": 20
+  }
+}

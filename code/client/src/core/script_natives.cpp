@@ -7,6 +7,7 @@
 #include "game/customization.h"
 #include "game/camera.h"
 #include "game/hud.h"
+#include "game/inventory_watch.h"
 #include "game/server_world.h"
 #include "game/human_look.h"
 #include "game/local_player.h"
@@ -284,6 +285,23 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(Game::SetHudPiece(*name, args[1]->BooleanValue(isolate)));
         }
 
+        // --- Inventory (game/inventory_watch.h) ---
+
+        // Inventory.captureHarvest(on): what harvesting gives kept for scripts (Inventory.takeHarvests)
+        // instead of the game's inventory.
+        void CaptureHarvest(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            Game::SetHarvestCapture(args.Length() > 0 && args[0]->BooleanValue(args.GetIsolate()) ? 1 : 0);
+        }
+
+        // Inventory.takeHarvests() -> [{item, count}] harvested since the last call.
+        void TakeHarvests(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            nlohmann::json list = nlohmann::json::array();
+            for (const auto &h : Game::TakeHarvests()) {
+                list.push_back({{"item", h.item}, {"count", h.count}});
+            }
+            args.GetReturnValue().Set(FromJson(args.GetIsolate(), list));
+        }
+
         // No C++ exception may leave a native: unwinding through V8 and the CEF pump that runs it left
         // CEF broken for the session (every later pump faulted at libcef+4bf1d88). A JS error instead.
         template <v8::FunctionCallback Native>
@@ -316,6 +334,7 @@ namespace AvatarMP::Core::ScriptNatives {
         Object(isolate, context, "Human", {{"getParts", Guarded<GetParts>}, {"play", Guarded<Play>}, {"stop", Guarded<Stop>}, {"isPlaying", Guarded<IsPlaying>}});
         Object(isolate, context, "Camera", {{"portrait", Guarded<Portrait>}});
         Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});
-        Trace("scripting: Character, Human, Camera and Hud natives registered");
+        Object(isolate, context, "Inventory", {{"captureHarvest", Guarded<CaptureHarvest>}, {"takeHarvests", Guarded<TakeHarvests>}});
+        Trace("scripting: Character, Human, Camera, Hud and Inventory natives registered");
     }
 } // namespace AvatarMP::Core::ScriptNatives

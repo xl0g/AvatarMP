@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inventory</title>
+<style>
+  :root { --panel: rgba(12, 14, 15, 0.92); --fg: #ebe8e1; --muted: #9c9890; --faint: #6d6a64;
+          --line: rgba(255, 255, 255, 0.08); --hover: rgba(255, 255, 255, 0.04); --accent: #7fc8bb; }
+  html { font-size: clamp(12px, 1.08vh, 18px); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; color: var(--fg); overflow: hidden; user-select: none;
+               font-family: "Segoe UI", system-ui, sans-serif; line-height: 1.45; }
+  button { font: inherit; color: inherit; cursor: pointer; background: none; border: none; padding: 0; }
+  #panel { position: fixed; right: 0; top: 0; bottom: 0; width: min(30rem, 32vw); display: flex; flex-direction: column;
+           background: var(--panel); border-left: 1px solid var(--line); }
+  header { padding: 2.4rem 2.4rem 1.2rem; display: flex; align-items: baseline; justify-content: space-between; }
+  h1 { margin: 0; font-size: 1.7rem; font-weight: 500; }
+  .hint { color: var(--faint); font-size: 0.8rem; }
+  #list { flex: 1; overflow-y: auto; padding: 0 1.4rem 2rem; }
+  h2 { margin: 1.4rem 1rem 0.4rem; font-size: 0.72rem; letter-spacing: 0.2em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+  .row { display: flex; align-items: center; gap: 0.8rem; padding: 0.55rem 1rem; border-radius: 4px; }
+  .row:hover { background: var(--hover); }
+  .name { flex: 1; }
+  .variant { color: var(--faint); font-size: 0.8rem; margin-left: 0.4rem; }
+  .count { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 3rem; text-align: right; }
+  .drop { color: var(--faint); font-size: 0.8rem; opacity: 0; }
+  .row:hover .drop { opacity: 1; }
+  .drop:hover { color: var(--fg); }
+  .row.fresh .count { color: var(--accent); }
+  #empty { color: var(--faint); padding: 2rem 2.4rem; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <header><h1>Inventory</h1><span class="hint">F2 or Esc to close</span></header>
+  <div id="list"></div>
+</div>
+<script>
+  // page -> script: callEvent(event, json)    script -> page: CustomEvent 'inv:items' / 'inv:gained'
+  function send(event, arg) {
+    if (typeof window.callEvent === 'function') window.callEvent(event, arg === undefined ? null : JSON.stringify(arg));
+  }
+  const $ = id => document.getElementById(id);
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+
+  // The game's instance names: item_<category>_<name>[_<number>[_<letter>]].
+  const CATEGORIES = [
+    ['craftingmaterial', 'Materials'], ['ammocomponent', 'Ammunition materials'], ['foodmaterial', 'Food materials'],
+    ['ingredient', 'Ingredients'], ['food', 'Food'],
+  ];
+  function describe(item) {
+    let rest = item.replace(/^item_/, '');
+    let category = 'Other';
+    for (const [prefix, title] of CATEGORIES) {
+      if (rest.startsWith(prefix + '_')) { category = title; rest = rest.slice(prefix.length + 1); break; }
+    }
+    const m = /^(.*?)(?:_(\d+)(?:_([a-z]))?)?$/.exec(rest);
+    const words = (m[1] || rest).replace(/[_-]+/g, ' ').trim();
+    const name = words.charAt(0).toUpperCase() + words.slice(1);
+    const variant = [m[2] ? String(Number(m[2])) : '', m[3] ? m[3].toUpperCase() : ''].join('');
+    return { category, name, variant };
+  }
+
+  let items = [];
+  const fresh = new Set();
+
+  function render() {
+    const list = $('list');
+    list.textContent = '';
+    if (!items.length) { list.append(Object.assign(el('div', '', 'Nothing yet. Harvest plants to fill it.'), { id: 'empty' })); return; }
+    const groups = new Map();
+    for (const it of items) {
+      const d = describe(it.item);
+      if (!groups.has(d.category)) groups.set(d.category, []);
+      groups.get(d.category).push(Object.assign({}, it, d));
+    }
+    const order = CATEGORIES.map(c => c[1]).concat(['Other']);
+    for (const title of order) {
+      const rows = groups.get(title);
+      if (!rows) continue;
+      list.append(el('h2', '', title));
+      rows.sort((a, b) => a.name.localeCompare(b.name) || a.variant.localeCompare(b.variant));
+      for (const r of rows) {
+        const row = el('div', 'row' + (fresh.has(r.item) ? ' fresh' : ''));
+        row.title = r.item;
+        const name = el('span', 'name', r.name);
+        if (r.variant) name.append(el('span', 'variant', r.variant));
+        const drop = el('button', 'drop', 'Drop');
+        drop.addEventListener('click', () => send('drop', { item: r.item, count: 1 }));
+        row.append(name, el('span', 'count', '×' + r.count), drop);
+        list.append(row);
+      }
+    }
+  }
+
+  window.addEventListener('inv:items', e => { items = (e.detail && e.detail.items) || []; render(); });
+  window.addEventListener('inv:gained', e => {
+    for (const g of (e.detail && e.detail.items) || []) fresh.add(g.item);
+    render();
+    setTimeout(() => { fresh.clear(); render(); }, 3000);
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' || e.key === 'F2') send('close'); });
+  render();
+  send('ready');
+</script>
+</body>
+</html>

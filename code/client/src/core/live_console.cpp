@@ -1530,6 +1530,18 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 }
                 Out("  %zu found", places.size());
             }
+            else if (cmd == "harvest") {
+                // harvest [0|1|2]: harvest capture (game/inventory_watch.h); harvests: what it kept
+                if (words.size() > 1) {
+                    Game::SetHarvestCapture(std::atoi(words[1].c_str()));
+                }
+                Out("  harvest capture %d", Game::HarvestCapture());
+            }
+            else if (cmd == "harvests") {
+                for (const auto &h : Game::TakeHarvests()) {
+                    Out("  %s x%u", h.item.c_str(), h.count);
+                }
+            }
             else if (cmd == "invwatch") {
                 Out("  %s", Game::DescribeInventoryWatch().c_str());
             }

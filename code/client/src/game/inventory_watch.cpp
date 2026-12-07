@@ -12,7 +12,10 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <mutex>
 #include <string>
+#include <vector>
 
 namespace AvatarMP::Game {
     namespace {
@@ -23,9 +26,16 @@ namespace AvatarMP::Game {
         std::atomic_int gTraced {0};
         std::atomic_int gAdds {0}, gRemoves {0}, gUndescribed {0};
 
+        // Harvest capture (SetHarvestCapture): what the game would add, kept for the script instead.
+        constexpr uint32_t kReasonHarvest = 0x18;
+        std::atomic_int gHarvestMode {0};
+        std::mutex gHarvestMutex;
+        std::vector<HarvestedItem> gHarvests;
+
         struct Seen {
             char name[96];
             uint32_t kind, pouch, reason;
+            uint32_t raw[24]; // the item's first 0x60 bytes
         };
 
         bool Describe(uintptr_t item, const void *ctx, Seen *out) {
@@ -40,6 +50,7 @@ namespace AvatarMP::Game {
                     out->name[i] = name[i];
                 }
                 out->name[i] = 0;
+                std::memcpy(out->raw, reinterpret_cast<const void *>(item), sizeof(out->raw));
                 out->kind    = *reinterpret_cast<const uint32_t *>(type + 0x128);
                 out->pouch   = *reinterpret_cast<const uint32_t *>(type + 0x12C);
                 const uintptr_t c = reinterpret_cast<uintptr_t>(ctx);
@@ -51,10 +62,26 @@ namespace AvatarMP::Game {
             }
         }
 
+        // TODO: the stack count's place in the item, once measured (the trace's item bytes).
+        uint32_t ItemCount(const Seen &) {
+            return 1;
+        }
+
         uint8_t __fastcall AddItemHook(uintptr_t inventory, uintptr_t item, void *ctx) {
             // Described first: an item added to a stack it joins is gone afterwards.
             Seen seen {};
             const bool described = Describe(item, ctx, &seen);
+            if (described && seen.reason == kReasonHarvest && gHarvestMode.load() != 0) {
+                const int mode = gHarvestMode.load();
+                {
+                    std::lock_guard lock(gHarvestMutex);
+                    if (gHarvests.size() < 256) {
+                        gHarvests.push_back({seen.name, ItemCount(seen)});
+                    }
+                }
+                Core::Trace("inventory add: %s harvested, kept for the script (game add skipped, returns %d)", seen.name, mode == 1 ? 1 : 0);
+                return mode == 1 ? 1 : 0;
+            }
             const uint8_t result = AddItem_original(inventory, item, ctx);
             ++gAdds;
             if (!described) {
@@ -62,6 +89,13 @@ namespace AvatarMP::Game {
             }
             else if (gTraced.fetch_add(1) < 3000) {
                 Core::Trace("inventory add: %s (kind %u, pouch %u, reason 0x%X) to %p item %p -> %u", seen.name, seen.kind, seen.pouch, seen.reason, reinterpret_cast<void *>(inventory), reinterpret_cast<void *>(item), result);
+                if (seen.reason == 0x18) {
+                    char hex[24 * 9 + 1] {};
+                    for (int i = 0; i < 24; ++i) {
+                        std::snprintf(hex + i * 9, 10, "%08X ", seen.raw[i]);
+                    }
+                    Core::Trace("inventory add: item bytes %s", hex);
+                }
             }
             return result;
         }
@@ -77,6 +111,22 @@ namespace AvatarMP::Game {
             return result;
         }
     } // namespace
+
+    void SetHarvestCapture(int mode) {
+        gHarvestMode = mode;
+        Core::Trace("inventory watch: harvest capture %d", mode);
+    }
+
+    int HarvestCapture() {
+        return gHarvestMode.load();
+    }
+
+    std::vector<HarvestedItem> TakeHarvests() {
+        std::lock_guard lock(gHarvestMutex);
+        std::vector<HarvestedItem> out;
+        out.swap(gHarvests);
+        return out;
+    }
 
     std::string DescribeInventoryWatch() {
         char text[160];
