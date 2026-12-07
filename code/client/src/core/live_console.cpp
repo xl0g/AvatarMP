@@ -1479,6 +1479,12 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  %d: %.3f %.3f %.3f  rough %.3f", c, colors.color[c][0], colors.color[c][1], colors.color[c][2], colors.hasRoughness ? colors.roughness[c] : -1.0f);
                 }
             }
+            else if (cmd == "worn") {
+                // s worn: what our character wears, slot by slot, and its outfit overrides
+                const uintptr_t me = ServerAgentOfLocal();
+                Out("  %s", Game::DescribeWorn(me).c_str());
+                Out("  overrides: %s", Game::ReadOverrides(me).c_str());
+            }
             else if (cmd == "reequipitem" || cmd == "reequip") {
                 // reequip[item] ...: what characters wear already shows item colours (game/customization.h
                 // RefreshWorn: their copies patched; wearing again restarted their idle animation)

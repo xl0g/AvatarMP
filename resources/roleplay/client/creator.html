@@ -403,10 +403,13 @@
         group(page, GROUPS[name] || name, g.items.length + ' options');
         const items = g.items.map(i => ({ id: i.id, text: label(i, name) }));
         tiles(page, items, state.navi.chosen[g.slot] || '', id => {
-          // Custom colours follow the pick: the old item gets its own back, the new one ours.
+          // A game colour picked is that colour: custom colours of the slot off (the old item gets its own back).
           const before = state.navi.chosen[g.slot];
           state.navi.chosen[g.slot] = id;
-          if (state.colors[g.slot] && before !== id) { if (before) send('colors', { item: before, colors: null }); previewColors(g.slot, id); }
+          if (state.colors[g.slot] && before !== id) {
+            if (before) send('colors', { item: before, colors: null });
+            delete state.colors[g.slot];
+          }
           render();
         }, { none: g.optional });
         if (COLOR_SLOTS.includes(g.slot)) colorEditor(page, g.slot);
