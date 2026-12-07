@@ -1402,6 +1402,18 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 const std::string state = words.size() > 1 ? words[1] : std::string();
                 Out("  %s: %s", state.empty() ? "stop" : state.c_str(), Game::SetNpcActivity(record, state) ? "ok" : "FAILED");
             }
+            else if (cmd == "propnew" && words.size() > 3) {
+                // propnew <name> <template prop> <graph object game path, spaces allowed>
+                std::string path = words[3];
+                for (size_t i = 4; i < words.size(); ++i) {
+                    path += " " + words[i];
+                }
+                Out("  %s: %s", words[1].c_str(), Game::RegisterCustomProp(words[1], path, words[2]).c_str());
+            }
+            else if (cmd == "propinfo" && words.size() > 1) {
+                // propinfo <name>: the prop database's entry (docs/re/custom_props.md)
+                Out("  %s: %p", words[1].c_str(), reinterpret_cast<void *>(Game::PropInfoOf(words[1])));
+            }
             else if (cmd == "prop" || cmd == "unprop") {
                 // s prop <name>: a prop 3 m in front of us (game/server_world.h SpawnProp); s unprop: the last one away.
                 static uint64_t last[2] {};

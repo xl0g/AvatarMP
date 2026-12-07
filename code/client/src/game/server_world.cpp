@@ -1888,8 +1888,26 @@ namespace AvatarMP::Game {
             return owner;
         }
 
-        // A spawn info by its name (the asset path, or its end), or 0.
+        // Props of our own (docs/re/custom_props.md): a copy of a game prop's spawn info, its name and graph object
+        // path ours, in the game's heap (a spawned prop keeps pointing at it: never freed). Not in the game's
+        // database: the spawn request takes the info itself.
+        std::mutex gCustomPropsMutex;
+        std::map<std::string, uintptr_t> gCustomProps;
+
+        uintptr_t FindPropInfoInGame(const std::string &name);
+
         uintptr_t FindPropInfo(const std::string &name) {
+            {
+                std::lock_guard lock(gCustomPropsMutex);
+                if (const auto it = gCustomProps.find(name); it != gCustomProps.end()) {
+                    return it->second;
+                }
+            }
+            return FindPropInfoInGame(name);
+        }
+
+        // A spawn info by its name (the asset path, or its end), or 0.
+        uintptr_t FindPropInfoInGame(const std::string &name) {
             uintptr_t realm = 0, db = 0, arr = 0;
             uint32_t count  = 0;
             if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
@@ -1993,6 +2011,63 @@ namespace AvatarMP::Game {
         std::sort(names.begin(), names.end());
         names.erase(std::unique(names.begin(), names.end()), names.end());
         return names;
+    }
+
+    uintptr_t PropInfoOf(const std::string &name) {
+        return FindPropInfo(name);
+    }
+
+    namespace {
+        void *GameAlloc(size_t size) {
+            __try {
+                return reinterpret_cast<void *(__fastcall *)(size_t)>(gBase + 0x7C270)(size);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return nullptr;
+            }
+        }
+
+        // The engine's 16-byte string, in its pointer form: char*, u32 capacity, flag byte 15 = 1.
+        bool WriteEngineString(uint8_t *field, const std::string &text) {
+            const uint32_t capacity = static_cast<uint32_t>((text.size() + 1 + 15) & ~size_t {15});
+            auto *chars             = static_cast<char *>(GameAlloc(capacity));
+            if (!chars) {
+                return false;
+            }
+            std::memset(chars, 0, capacity);
+            std::memcpy(chars, text.data(), text.size());
+            std::memset(field, 0, 16);
+            std::memcpy(field, &chars, 8);
+            std::memcpy(field + 8, &capacity, 4);
+            field[15] = 1;
+            return true;
+        }
+    } // namespace
+
+    std::string RegisterCustomProp(const std::string &name, const std::string &graphObject, const std::string &templateName) {
+        const uintptr_t source = FindPropInfoInGame(templateName);
+        if (!source) {
+            return "no prop named " + templateName;
+        }
+        auto *info = static_cast<uint8_t *>(GameAlloc(0x60));
+        if (!info) {
+            return "no memory";
+        }
+        std::memcpy(info, reinterpret_cast<const void *>(source), 0x60);
+        // A uid of our own (+0x08, 16 bytes): the template's with its low half from the name.
+        uint64_t hash = 1469598103934665603ull;
+        for (const char ch : name) {
+            hash = (hash ^ static_cast<uint8_t>(ch)) * 1099511628211ull;
+        }
+        std::memcpy(info + 0x10, &hash, 8);
+        if (!WriteEngineString(info + 0x18, name) || !WriteEngineString(info + 0x28, graphObject)) {
+            return "no memory";
+        }
+        std::lock_guard lock(gCustomPropsMutex);
+        gCustomProps[name] = reinterpret_cast<uintptr_t>(info);
+        char out[96];
+        std::snprintf(out, sizeof(out), "info %p (from %p)", info, reinterpret_cast<void *>(source));
+        return out;
     }
 
     std::string SpawnProp(const std::string &name, const float position[3], float heading, uint64_t uid[2], float scale) {
