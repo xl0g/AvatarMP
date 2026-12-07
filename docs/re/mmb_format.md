@@ -107,7 +107,11 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
 `tools/mmb/gltf.py <model.gltf> <template.mmb> <out.mmb>`: every triangle primitive (node transforms applied,
 tangents from the uvs), LOD 0 whole and the others by vertex clustering. Poly Haven's rubber duck (2489
 vertices, its own colour and mask textures made 1024 BC1 STF with tools/stf) in the cup's place: whole and
-textured from 0.9 to 6 m. Its normal map is not converted yet (BC7: flat for now).
+textured from 0.9 to 6 m; `--textures` writes its colour, mask and normal map too (all three shown on it).
+- The template's other unpacked meshes (the cup's liquid) are reduced to a 5 mm triangle (`hide_other_meshes`):
+  the liquid showed as a disc through ours.
+- A game module reload (deploy) forgets the served files: a mesh then streams its rest from the game's file
+  (the cup's own LODs and textures mixed into ours). Map again and respawn after each deploy.
 
 ## Next
 

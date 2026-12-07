@@ -131,10 +131,11 @@ flag bit 10, so the archive reader looked for `AvatarMP\asset_dump\...` in the a
 | Suffix | STF format (bits 0..9) | GPU | Layout | What |
 |---|---|---|---|---|
 | `_D` | 284 | BC1 (sRGB) | first entry mips 1..64 + 8-byte marker `fa7f x4`, then 128..1024 | colour |
-| `_N` | 331 | BC7 | first entry mips 1..32 (no marker), then 64..1024 (6 entries) | normal: R, G = x, y (~128 flat), B = 255, A varies (occlusion?) |
+| `_N` | 331 | BC7 | first entry mips 1..32 (no marker), then 64..1024 (6 entries) | normal: **x in A, y in G** (128 flat; R and B not read, live 2026-12-07), B = 255 |
 | `_M` | 285 | BC1 | as `_D` | R 0, **G roughness** (0.2 glossy, 0.9 matte: captures), B 1 |
 
-A flat normal map: BC7 mode 6 constant blocks (129, 129, 255, 255).
+A flat normal map: BC7 mode 6 constant blocks (129, 129, 255, 129); with A 255 every normal leaned (a glTF duck
+shaded in patches). tools/stf `write_normal` encodes any normal map (mode 6, 4-bit indices; DirectX's y).
 
 ## 3. Next
 

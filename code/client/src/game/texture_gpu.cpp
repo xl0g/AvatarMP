@@ -101,8 +101,36 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
-    ID3D12Resource *FindTextureResource(uintptr_t object, uint32_t width) {
-        // The engine's texture object holds the resource directly or one level down.
+    namespace {
+        // Bytes per 4x4 block: BC1 and BC4 8, BC2, BC3, BC5, BC6H and BC7 16.
+        uint32_t BlockBytes(DXGI_FORMAT format) {
+            return (format >= DXGI_FORMAT_BC1_TYPELESS && format <= DXGI_FORMAT_BC1_UNORM_SRGB) || (format >= DXGI_FORMAT_BC4_TYPELESS && format <= DXGI_FORMAT_BC4_SNORM) ? 8 : 16;
+        }
+    } // namespace
+
+    ID3D12Resource *FindTextureResource(uintptr_t object, uint32_t width, uint32_t blockBytes) {
+        // The engine's texture object holds the resource directly or one level down; a material's object reaches
+        // its other textures too (a mask found the normal map, same size): the block size tells them apart.
+        // First where every texture so far had it, [object+0x50]+0x18, at its full size or with only its smaller
+        // mips resident (streamed: UploadStf writes those).
+        {
+            uintptr_t p = 0, q = 0;
+            D3D12_RESOURCE_DESC desc {};
+            if (ReadPointer(object + 0x50, p) && p > 0x10000 && ReadPointer(p + 0x18, q)) {
+                if (ID3D12Resource *r = AsTexture(q, desc)) {
+                    bool sized = false;
+                    for (uint32_t w = width; w >= 4 && !sized; w >>= 1) {
+                        sized = desc.Width == w;
+                    }
+                    if (sized && (!blockBytes || BlockBytes(desc.Format) == blockBytes)) {
+                        Core::Trace("texture gpu: resource %p at [object+0x50]+0x18, %llux%u, %u mips, format %u", r, desc.Width, desc.Height, desc.MipLevels, desc.Format);
+                        return r;
+                    }
+                    Core::Trace("texture gpu: [object+0x50]+0x18 is %llux%u format %u, not %u wide with %u-byte blocks", desc.Width, desc.Height, desc.Format, width, blockBytes);
+                    r->Release();
+                }
+            }
+        }
         for (uintptr_t o = 0; o < 0x400; o += 8) {
             uintptr_t p = 0;
             if (!ReadPointer(object + o, p)) {
@@ -110,7 +138,7 @@ namespace AvatarMP::Game {
             }
             D3D12_RESOURCE_DESC desc {};
             if (ID3D12Resource *r = AsTexture(p, desc)) {
-                if (desc.Width == width) {
+                if (desc.Width == width && (!blockBytes || BlockBytes(desc.Format) == blockBytes)) {
                     Core::Trace("texture gpu: resource %p at object+0x%llx, %llux%u, %u mips, format %u", r, static_cast<unsigned long long>(o), desc.Width, desc.Height, desc.MipLevels, desc.Format);
                     return r;
                 }
@@ -122,7 +150,7 @@ namespace AvatarMP::Game {
                     break;
                 }
                 if (ID3D12Resource *r = AsTexture(q, desc)) {
-                    if (desc.Width == width) {
+                    if (desc.Width == width && (!blockBytes || BlockBytes(desc.Format) == blockBytes)) {
                         Core::Trace("texture gpu: resource %p at [object+0x%llx]+0x%llx, %llux%u, %u mips, format %u", r, static_cast<unsigned long long>(o), static_cast<unsigned long long>(o2), desc.Width, desc.Height,
                             desc.MipLevels, desc.Format);
                         return r;
@@ -142,9 +170,7 @@ namespace AvatarMP::Game {
             return false;
         };
         const D3D12_RESOURCE_DESC desc = texture->GetDesc();
-        // Bytes per 4x4 block: BC1 and BC4 8, BC2, BC3, BC5, BC6H and BC7 16.
-        const bool eightBytes = (desc.Format >= DXGI_FORMAT_BC1_TYPELESS && desc.Format <= DXGI_FORMAT_BC1_UNORM_SRGB)
-                           || (desc.Format >= DXGI_FORMAT_BC4_TYPELESS && desc.Format <= DXGI_FORMAT_BC4_SNORM);
+        const bool eightBytes = BlockBytes(desc.Format) == 8;
         std::vector<StfMip> mips;
         if (!StfMips(data, mips, eightBytes ? 8 : 16)) {
             return fail("STF layout not understood");

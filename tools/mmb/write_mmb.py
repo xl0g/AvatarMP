@@ -435,3 +435,16 @@ def write_lods(template, index, lods_geometry=None, raw_lods=None):
     out = head + b''.join(mesh_header(mm, ver) for mm in meshes) + b''.join(b[3] for b in blocks)
     struct.pack_into('<I', out, 4, read_first)
     return bytes(out)
+
+
+def hide_other_meshes(data, keep):
+    """Every unpacked mesh but `keep` turned into one 5 mm triangle under the ground (the cup's liquid would
+    show as a disc through ours)."""
+    out = bytes(data)
+    for j, m in enumerate(mmb.read(out)['meshes']):
+        if j != keep and not m['packed']:
+            p = [(0.0, -0.5, 0.0), (0.005, -0.5, 0.0), (0.0, -0.5, 0.005)]
+            out = replace_mesh_in_place(out, j, (p, [(0, 1, 0)] * 3, [(1, 0, 0)] * 3, [(0, 0)] * 3, [0, 2, 1]))
+    out = bytearray(out)
+    struct.pack_into('<I', out, 4, len(out))
+    return bytes(out)

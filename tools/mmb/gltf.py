@@ -1,6 +1,10 @@
 """glTF 2.0 (.gltf + .bin) to the geometry tools/mmb writes: positions, normals, tangents, uvs, indices.
 
-    python3 gltf.py <model.gltf> <template.mmb> <out.mmb> [--region u0 v0 u1 v1]
+    python3 gltf.py <model.gltf> <template.mmb> <out.mmb> [--region u0 v0 u1 v1] [--textures <D.dds> <M.dds> <N.dds>]
+
+--textures: the first material's textures written as the game's (1024 x 1024), on these templates (game
+textures of the same kinds): <out>_D.dds (base colour, BC1), <out>_M.dds (metal in R, roughness in G, B 1;
+BC1), <out>_N.dds (normal map, BC7, x in alpha, y in green flipped to DirectX's).
 
 Every mesh primitive of every node is taken (node transforms applied), in metres, y up (glTF's axes are the
 game's). The template's LODs are filled from our mesh: LOD 0 whole, the others simplified by vertex clustering.
@@ -147,6 +151,34 @@ def simplify(g, cells, uv_grid=4):
     return ([P[v] for v in used], [N[v] for v in used], [T[v] for v in used], [U[v] for v in used], [new[v] for v in out])
 
 
+def textures(path, templates, out_base):
+    """The first material's base colour, metal-roughness and normal textures to the game's STF files."""
+    import numpy as np
+    from PIL import Image
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'stf'))
+    import stf
+    g = json.load(open(path))
+    here = os.path.dirname(path)
+    mat = g['materials'][0]
+    pbr = mat.get('pbrMetallicRoughness', {})
+
+    def image(ref):
+        uri = g['images'][g['textures'][ref['index']]['source']]['uri']
+        return np.asarray(Image.open(os.path.join(here, uri)).convert('RGB').resize((1024, 1024), Image.LANCZOS)) / 255.0
+    written = []
+    if 'baseColorTexture' in pbr:
+        open(out_base + '_D.dds', 'wb').write(stf.write(templates[0], image(pbr['baseColorTexture'])))
+        written.append(out_base + '_D.dds')
+    if 'metallicRoughnessTexture' in pbr:
+        a = image(pbr['metallicRoughnessTexture'])  # glTF: roughness in G, metal in B
+        open(out_base + '_M.dds', 'wb').write(stf.write(templates[1], np.stack([a[..., 2], a[..., 1], np.ones_like(a[..., 0])], -1)))
+        written.append(out_base + '_M.dds')
+    if 'normalTexture' in mat:
+        open(out_base + '_N.dds', 'wb').write(stf.write_normal(templates[2], image(mat['normalTexture']) * 2 - 1))
+        written.append(out_base + '_N.dds')
+    return written
+
+
 def lods(g, cells=(None, 18, 11, 6)):
     return [g if c is None else simplify(g, c) for c in cells]
 
@@ -158,8 +190,10 @@ if __name__ == '__main__':
     if '--region' in sys.argv:
         r = tuple(float(x) for x in sys.argv[sys.argv.index('--region') + 1:][:4])
         geo = [shapes.uv_into(x, r) for x in geo]
-    out = bytearray(write_mmb.write_lods(template, 0, lods_geometry=geo))
-    struct.pack_into('<I', out, 4, len(out))
+    if '--textures' in sys.argv:
+        t = sys.argv[sys.argv.index('--textures') + 1:][:3]
+        print('textures', textures(src, t, os.path.splitext(target)[0]))
+    out = write_mmb.hide_other_meshes(write_mmb.write_lods(template, 0, lods_geometry=geo), 0)
     open(target, 'wb').write(out)
     m = mmb.read(bytes(out))['meshes'][0]
     print(target, len(out), 'bytes; classic', m['v128'], 'LODs', [(l[0], l[1] // 3) for l in m['lods']])

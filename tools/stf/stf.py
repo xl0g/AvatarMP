@@ -83,6 +83,68 @@ def write_flat_normal(template, rgba=(129, 129, 255, 255)):
     return out
 
 
+_BC7_WEIGHTS = np.array([0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64])
+
+
+def bc7(img):
+    """img: (h, w, 4) uint8, h and w multiples of 4 (or 1, 2: padded). Mode 6 blocks (one subset, RGBA 7 bits and
+    a p-bit of 1 per end, 4-bit indices): ends along each block's bounding box, turned per channel by its
+    correlation with the widest one."""
+    h, w, _ = img.shape
+    if h < 4 or w < 4:
+        img = np.pad(img, ((0, max(0, 4 - h)), (0, max(0, 4 - w)), (0, 0)), mode='edge')
+        h, w = img.shape[:2]
+    px = img.reshape(h // 4, 4, w // 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(-1, 16, 4).astype(np.float64)
+    lo, hi = px.min(1), px.max(1)
+    main = (hi - lo).argmax(1)
+    ref = np.take_along_axis(px, main[:, None, None].repeat(16, 1), 2)[:, :, 0]
+    cov = ((px - px.mean(1, keepdims=True)) * (ref - ref.mean(1, keepdims=True))[:, :, None]).sum(1)
+    e0 = np.where(cov < 0, hi, lo)
+    e1 = np.where(cov < 0, lo, hi)
+    q = lambda e: (np.clip(np.round((e - 1) / 2), 0, 127)).astype(np.int64)
+    q0, q1 = q(e0), q(e1)
+    v0, v1 = (q0 << 1 | 1).astype(np.float64), (q1 << 1 | 1).astype(np.float64)
+    pal = ((64 - _BC7_WEIGHTS)[None, :, None] * v0[:, None, :] + _BC7_WEIGHTS[None, :, None] * v1[:, None, :] + 32) // 64
+    idx = ((px[:, :, None, :] - pal[:, None, :, :]) ** 2).sum(-1).argmin(-1)
+    flip = idx[:, 0] >= 8  # the first index has 3 bits: its top bit 0
+    q0[flip], q1[flip] = q1[flip].copy(), q0[flip].copy()
+    idx[flip] = 15 - idx[flip]
+    out = bytearray()
+    for b in range(len(px)):
+        v, pos = 1 << 6, 7
+        for c in range(4):
+            v |= int(q0[b, c]) << pos
+            v |= int(q1[b, c]) << (pos + 7)
+            pos += 14
+        v |= 1 << 63 | 1 << 64
+        pos = 65
+        for i in range(16):
+            bits = 3 if i == 0 else 4
+            v |= int(idx[b, i]) << pos
+            pos += bits
+        out += v.to_bytes(16, 'little')
+    return bytes(out)
+
+
+def write_normal(template, normals, flip_y=True):
+    """A tangent-space normal map (h, w, 3 floats -1..1, OpenGL's: green up) as the game's (format 331, BC7,
+    1024 x 1024): x in alpha (and red), y in green (DirectX's: down, when flip_y), blue 255; the mips
+    renormalised, smallest first."""
+    t = open(template, 'rb').read()
+    bits = struct.unpack_from('<Q', t, 4)[0]
+    assert bits & 0x3FF == 331 and (bits >> 10) & 0x7FFF == 1024 == normals.shape[0] == normals.shape[1]
+    data = bytearray(t[:0x4C])
+    for level in reversed(mips(normals)):  # 1 .. 1024
+        n = level / np.maximum(np.linalg.norm(level, axis=-1, keepdims=True), 1e-6)
+        x, y = n[..., 0], -n[..., 1] if flip_y else n[..., 1]
+        enc = lambda c: np.clip(np.round((c * 0.5 + 0.5) * 255), 0, 255)
+        rgba = np.stack([enc(x), enc(y), np.full_like(x, 255), enc(x)], -1).astype(np.uint8)
+        data += bc7(rgba)
+    out = bytes(data) + t[-19:]
+    assert len(out) == len(t), (len(out), len(t))
+    return out
+
+
 def write(template, img):
     t = open(template, 'rb').read()
     bits = struct.unpack_from('<Q', t, 4)[0]

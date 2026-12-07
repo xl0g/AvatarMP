@@ -587,11 +587,14 @@ namespace AvatarMP::Game {
                         }
                     }
                 };
+                // A normal map's x is read from alpha, y from green (docs/re/asset_streaming.md 2b): the colour's red
+                // (x) goes to alpha too, so "128 128 255" is flat.
+                const uint8_t channels[4] {rgba[0], rgba[1], rgba[2], rgba[0]};
                 put(6, 1, 1); // mode 6
                 int pos = 7;
                 for (int c = 0; c < 4; ++c) {
                     for (int e = 0; e < 2; ++e, pos += 7) {
-                        put(pos, rgba[c] >> 1, 7);
+                        put(pos, channels[c] >> 1, 7);
                     }
                 }
                 put(pos, 1, 1);
@@ -663,7 +666,7 @@ namespace AvatarMP::Game {
             }
             uint64_t bits = 0;
             std::memcpy(&bits, &data[4], 8);
-            ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF));
+            ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF), (bits & 0x3FF) == kStfBc7 ? 16u : 8u);
             _InterlockedDecrement(reinterpret_cast<volatile long *>(object + 8)); // our reference from the cache
             if (!resource) {
                 if (error) *error = "the texture's GPU resource not found";
@@ -729,7 +732,7 @@ namespace AvatarMP::Game {
         }
         uint64_t bits = 0;
         std::memcpy(&bits, &data[4], 8);
-        ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF));
+        ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF), (bits & 0x3FF) == kStfBc7 ? 16u : 8u);
         _InterlockedDecrement(reinterpret_cast<volatile long *>(object + 8));
         if (!resource) {
             if (error) *error = "served; the loaded texture's GPU resource not found";
