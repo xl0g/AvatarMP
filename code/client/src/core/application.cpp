@@ -9,6 +9,7 @@
 #include "call_trace.h"
 #include "game_module.h"
 #include "live_console.h"
+#include "project_path.h"
 #include "checks.h"
 #include "crash.h"
 #include "watchdog.h"
@@ -1926,14 +1927,32 @@ namespace AvatarMP::Core {
         // The cup (NAVI_GEN_Drinking_Cup_B): its bowl's mesh and its material's three textures.
         static const std::string kTexture = "blue/baked/art/props/pr_bbt_0111/PR_BBT_0111_A";
         static const std::string kAlbedo = kTexture + "_D.dds", kMask = kTexture + "_M.dds", kNormal = kTexture + "_N.dds";
+        // The models: AvatarMP/models/<name>.mmb (tools/mmb/gltf.py), with <name>_D/_M/_N.dds when they have
+        // their own textures (else the cup's); names starting with '_' are helpers. Read again by Refresh.
         struct Mesh {
-            const char *label;
-            const char *file;     // in AvatarMP/asset_dump; null: the game's
-            float ahead;          // metres in front of us
-            const char *textures; // its own <name>_D/_M/_N.dds in asset_dump (tools/mmb/gltf.py); null: the cup's
+            std::string name; // empty: the game's cup
+            bool textures = false;
         };
-        static const Mesh kMeshes[] = {{"Cup (the game's)", nullptr, 1.5f, nullptr}, {"Teapot", "studio_teapot.mmb", 1.5f, nullptr},
-            {"Sphere", "studio_sphere.mmb", 1.5f, nullptr}, {"House", "studio_house.mmb", 9.0f, nullptr}, {"Duck", "duck.mmb", 1.2f, "duck"}};
+        static std::vector<Mesh> meshes;
+        static bool scanned = false;
+        auto scan = [] {
+            meshes.assign(1, Mesh {});
+            std::error_code ec;
+            const std::filesystem::path dir = std::filesystem::path(gProjectPath) / "models";
+            for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
+                const auto &path = entry.path();
+                const std::string stem = path.stem().string();
+                if (path.extension() == ".mmb" && !stem.empty() && stem[0] != '_') {
+                    meshes.push_back({stem, std::filesystem::exists(dir / (stem + "_D.dds"), ec)});
+                }
+            }
+            std::sort(meshes.begin() + 1, meshes.end(), [](const Mesh &x, const Mesh &y) { return x.name < y.name; });
+        };
+        if (!scanned) {
+            scan();
+            scanned = true;
+        }
+        static float scale = 1.0f, ahead = 2.0f;
         enum { Albedo, Mask, Normal, Channels };
         static int mesh = 0, albedoMode = 0, normalMode = 0;
         static bool maskOn = false;
@@ -1970,22 +1989,36 @@ namespace AvatarMP::Core {
         }
         ImGui::TextDisabled("The Na'vi cup, changed live on this game (F5 hides).");
 
-        ImGui::SeparatorText("Mesh");
-        for (int i = 0; i < IM_ARRAYSIZE(kMeshes); ++i) {
-            if (i) ImGui::SameLine();
-            ImGui::RadioButton(kMeshes[i].label, &mesh, i);
+        ImGui::SeparatorText("Model");
+        if (mesh >= static_cast<int>(meshes.size())) {
+            mesh = 0;
         }
+        auto label = [](const Mesh &m) { return m.name.empty() ? std::string("Cup (the game's)") : m.name; };
+        if (ImGui::BeginCombo("##model", label(meshes[mesh]).c_str())) {
+            for (int i = 0; i < static_cast<int>(meshes.size()); ++i) {
+                if (ImGui::Selectable(label(meshes[i]).c_str(), i == mesh)) {
+                    mesh = i;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Refresh")) {
+            scan();
+        }
+        ImGui::SliderFloat("Scale", &scale, 0.1f, 10.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+        ImGui::SliderFloat("Distance (m)", &ahead, 0.0f, 20.0f, "%.1f");
         if (ImGui::Button("Spawn in front of me")) {
-            const Mesh &m = kMeshes[mesh];
+            const Mesh &m = meshes[mesh];
             // Every cup away first: the game keeps a mesh loaded while one shows it.
             std::string script = "s unprop all\nwait 3000\n";
-            script += m.file ? std::string("assets map pr_bbt_0111_b.mmb AvatarMP\\asset_dump\\") + m.file + "\n" : "assets unmap pr_bbt_0111_b.mmb\n";
+            script += !m.name.empty() ? "assets map pr_bbt_0111_b.mmb AvatarMP\\models\\" + m.name + ".mmb\n" : "assets unmap pr_bbt_0111_b.mmb\n";
             // The cup's liquid is a mesh of its own (PR_MSV_2338_A, a water plane): emptied under ours.
-            script += m.file ? "assets map pr_msv_2338_a.mmb AvatarMP\\asset_dump\\no_liquid.mmb\n" : "assets unmap pr_msv_2338_a.mmb\n";
+            script += !m.name.empty() ? "assets map pr_msv_2338_a.mmb AvatarMP\\models\\_no_liquid.mmb\n" : "assets unmap pr_msv_2338_a.mmb\n";
             static bool ownTextures = false;
             if (m.textures) {
                 for (const char *kind : {"_D", "_M", "_N"}) {
-                    script += "assets upload " + kTexture + kind + ".dds AvatarMP\\asset_dump\\" + m.textures + kind + ".dds\n";
+                    script += "assets upload " + kTexture + kind + ".dds AvatarMP\\models\\" + m.name + kind + ".dds\n";
                 }
                 ownTextures = true;
             }
@@ -1996,7 +2029,7 @@ namespace AvatarMP::Core {
                 maskOn = false;
             }
             char line[96];
-            std::snprintf(line, sizeof(line), "s prop NAVI_GEN_Drinking_Cup_B %.1f\n", m.ahead);
+            std::snprintf(line, sizeof(line), "s prop NAVI_GEN_Drinking_Cup_B %.1f %.2f\n", ahead, scale);
             LiveConsole::Submit(script + line);
         }
         ImGui::SameLine();
