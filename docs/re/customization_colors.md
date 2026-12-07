@@ -41,3 +41,11 @@ other online player wears (10 eye colours, 8 skin colours, 65 hair colours), wea
 carriers in place of its picks, and sends every client `rp:colors` {carrier: colours}. Clients write the
 table and give items dropped from it their game colours back. More players with custom colours than
 carriers: the extra ones show their pick's own colour.
+
+## Respawn
+
+A respawn colours the character from the game's own profile: its skin and eye colours are the profile's,
+not the worn items' (measured: skin 0.463 0.800 0.686 in the copy while the worn skin_color_001 holds
+0.420 0.596 0.678), and the game writes the copies again for a while after. Wearing the colour features
+again (inventory unequip + equip on the server agent) makes the copies the worn items' again: the client
+does it 1, 4, 10 and 20 s after our character lives again (`CustomizationServerTick`). Verified in game.
