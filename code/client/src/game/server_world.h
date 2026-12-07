@@ -107,6 +107,8 @@ namespace AvatarMP::Game {
     std::vector<std::string> PropNames();
     // The prop database's entry for a name (its path at +0x28), 0 when none (docs/re/custom_props.md).
     uintptr_t PropInfoOf(const std::string &name);
+    // The prop database: its size and how its entries' +0x00 keys are ordered (docs/re/custom_props.md).
+    std::string DescribePropDatabase();
     // A prop of our own: a copy of a game prop's spawn info named `name`, loading `graphObject` (a game path, served
     // from our files): s prop and the world's props spawn it by that name.
     std::string RegisterCustomProp(const std::string &name, const std::string &graphObject, const std::string &templateName, int fields = 6);

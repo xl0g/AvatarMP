@@ -2044,6 +2044,39 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    std::string DescribePropDatabase() {
+        uintptr_t realm = 0, db = 0, arr = 0;
+        uint32_t count = 0, capacity = 0;
+        if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count)
+            || !ReadU32(db + 0x14, &capacity) || !arr) {
+            return "no database";
+        }
+        uint32_t previous = 0, ascending = 0, descending = 0, duplicates = 0;
+        std::map<uint32_t, int> seen;
+        std::string first;
+        for (uint32_t i = 0; i < count; ++i) {
+            uintptr_t info = 0;
+            uint32_t key   = 0;
+            if (!ReadPointer(arr + i * 8ull, &info) || !info || !ReadU32(info, &key)) {
+                continue;
+            }
+            if (i) {
+                ascending += key >= previous;
+                descending += key <= previous;
+            }
+            duplicates += seen[key]++ > 0;
+            if (i < 6) {
+                char text[64];
+                std::snprintf(text, sizeof(text), " %08X", key);
+                first += text;
+            }
+            previous = key;
+        }
+        char out[256];
+        std::snprintf(out, sizeof(out), "db %p, %u of %u, keys ascending %u descending %u duplicates %u, first%s", reinterpret_cast<void *>(db), count, capacity, ascending, descending, duplicates, first.c_str());
+        return out;
+    }
+
     std::string RegisterCustomProp(const std::string &name, const std::string &graphObject, const std::string &templateName, int fields) {
         const uintptr_t source = FindPropInfoInGame(templateName);
         if (!source) {
@@ -2059,8 +2092,8 @@ namespace AvatarMP::Game {
         for (const char ch : name) {
             hash = (hash ^ static_cast<uint8_t>(ch)) * 1099511628211ull;
         }
-        // fields: 1 +0x00 (a u32 of the game's; changed, nothing loads), 2 and 4 the id's halves (changed or not,
-        // the same: what a prop draws comes from its graph object's references, docs/re/custom_props.md).
+        // fields: 1 +0x00 (the key what is drawn is found by; ours alone draws nothing), 2 and 4 the id's halves,
+        // 8 added to the game's database.
         const uint64_t hash2 = hash * 0x9E3779B97F4A7C15ull ^ 0xA5A5A5A5A5A5A5A5ull;
         const uint32_t key   = static_cast<uint32_t>(hash >> 32) ^ static_cast<uint32_t>(hash);
         if (fields & 1) std::memcpy(info + 0x00, &key, 4);
@@ -2068,6 +2101,29 @@ namespace AvatarMP::Game {
         if (fields & 4) std::memcpy(info + 0x10, &hash, 8);
         if (!WriteEngineString(info + 0x18, name) || !WriteEngineString(info + 0x28, graphObject)) {
             return "no memory";
+        }
+        if (fields & 8) {
+            // Into the game's own database too (its pointer array, grown into the game's heap when full): what
+            // draws a prop is found by the info's +0x00 key (docs/re/custom_props.md).
+            uintptr_t realm = 0, db = 0, arr = 0;
+            uint32_t count = 0, capacity = 0;
+            if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count)
+                || !ReadU32(db + 0x14, &capacity) || !arr) {
+                return "no database";
+            }
+            if (count >= capacity) {
+                const uint32_t grown = capacity + 64;
+                auto *bigger         = static_cast<uintptr_t *>(GameAlloc(grown * 8ull));
+                if (!bigger) {
+                    return "no memory";
+                }
+                std::memcpy(bigger, reinterpret_cast<const void *>(arr), count * 8ull);
+                *reinterpret_cast<uintptr_t *>(db + 0x08) = reinterpret_cast<uintptr_t>(bigger);
+                *reinterpret_cast<uint32_t *>(db + 0x14)  = grown;
+                arr                                       = reinterpret_cast<uintptr_t>(bigger);
+            }
+            reinterpret_cast<uintptr_t *>(arr)[count] = reinterpret_cast<uintptr_t>(info);
+            *reinterpret_cast<uint32_t *>(db + 0x10)  = count + 1;
         }
         std::lock_guard lock(gCustomPropsMutex);
         gCustomProps[name] = reinterpret_cast<uintptr_t>(info);

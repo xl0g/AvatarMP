@@ -39,6 +39,32 @@ namespace AvatarMP::Core {
 
 namespace AvatarMP::Core::LiveConsole {
     namespace {
+        // Where a value sits in the process's committed private memory (memfind).
+        int FindInMemory(uint64_t value, size_t width, uintptr_t *hits, int max) {
+            int found = 0;
+            MEMORY_BASIC_INFORMATION mbi {};
+            for (uintptr_t at = 0x10000; found < max && VirtualQuery(reinterpret_cast<void *>(at), &mbi, sizeof(mbi)) == sizeof(mbi); at = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize) {
+                if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !(mbi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE)) || mbi.Type != MEM_PRIVATE) {
+                    continue;
+                }
+                const auto *base = static_cast<const uint8_t *>(mbi.BaseAddress);
+                __try {
+                    for (size_t o = 0; o + width <= mbi.RegionSize && found < max; o += width) {
+                        uint64_t v = 0;
+                        std::memcpy(&v, base + o, width);
+                        if (v == value) {
+                            hits[found++] = reinterpret_cast<uintptr_t>(base + o);
+                        }
+                    }
+                }
+                __except (EXCEPTION_EXECUTE_HANDLER) {
+                }
+            }
+            return found;
+        }
+    } // namespace
+
+    namespace {
         // Addresses written as the game's preferred image addresses (0x14xxxxxxx, as Ghidra and the
         // docs give them) are moved to where the game is loaded.
         constexpr uintptr_t kPreferredBase = 0x140000000;
@@ -1407,14 +1433,31 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 std::string path = words[3];
                 size_t last      = words.size();
                 int fields       = 6;
-                if (last > 4 && words[last - 1].size() == 2 && words[last - 1][0] == '#') {
-                    fields = words[last - 1][1] - '0';
+                if (last > 4 && words[last - 1].size() >= 2 && words[last - 1][0] == '#') {
+                    fields = std::atoi(words[last - 1].c_str() + 1);
                     --last;
                 }
                 for (size_t i = 4; i < last; ++i) {
                     path += " " + words[i];
                 }
                 Out("  %s (fields %d): %s", words[1].c_str(), fields, Game::RegisterCustomProp(words[1], path, words[2], fields).c_str());
+            }
+            else if (cmd == "memfind" && words.size() > 1) {
+                // memfind <expr> [width 8|4]: where that value sits in the process's committed private memory (max 40)
+                uint64_t value = 0;
+                if (!eval(1, &value)) {
+                    return fail();
+                }
+                const size_t width = words.size() > 2 && words[2] == "4" ? 4 : 8;
+                uintptr_t hits[40] {};
+                const int found = FindInMemory(value, width, hits, 40);
+                for (int i = 0; i < found; ++i) {
+                    Out("  %p", reinterpret_cast<void *>(hits[i]));
+                }
+                Out("  %d found", found);
+            }
+            else if (cmd == "propdb") {
+                Out("  %s", Game::DescribePropDatabase().c_str());
             }
             else if (cmd == "propinfo" && words.size() > 1) {
                 // propinfo <name>: the prop database's entry (docs/re/custom_props.md)

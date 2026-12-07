@@ -66,3 +66,19 @@ served, docs/re/mmb_format.md) is the working one.
 
 Open: the collision is still the cup's (`.mphys`, Havok 2020.1 tag file); a registry the server sends to every
 client (multiplayer); the infos are lost on a game module reload (register again).
+
+### The +0x00 key [live 2026-12-07]
+
+- The spawn's registration (0x1415561E0) copies the info's +0x00 u32 into a record (0x88 bytes, vtable
+  0x145B81010, made by 0x14144A050) at +0x6C, beside the prop's transform: what the drawn prop is built from.
+- The game's own spawn node (0x140E90440) fills the request as we do (+0x60 an empty string too).
+- Not a hash we know of: CRC32/CRC32C, FNV-1/1a, djb2, sdbm, Jenkins, xxHash32, Murmur3, Adler of the name,
+  the graph object path (with and without folders, extension, case, UTF-16) and the 16-byte id: none gives it.
+- The database (`[0x1498ADBC0]+0x58`: +0x08 pointer array, +0x10 count, +0x14 capacity, 1904 of 1904) is not
+  sorted by it (one duplicate). An info of ours with a new key, appended to that array (`propnew ... #15`,
+  the array grown in the game's heap): nothing drawn either.
+- `memfind <value> [4]` (live console): the cup's info pointer is only in that array; its key is in our copies,
+  two placement records (position, scale, key at +0x1C) and a tree of 0x30-byte nodes (three pointers, the key at
+  +0x1C, then 1, 3 and a handle 0x8146xxxx), 0x7EF4045C: maybe what resolves the key.
+
+Next: what that tree maps the key to, and who reads the record's +0x6C (the call tracer on the record's vtable).
