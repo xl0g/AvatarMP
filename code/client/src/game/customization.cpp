@@ -5,6 +5,7 @@
 #include "appearance.h"
 #include "keep_store.h"
 #include "local_player.h"
+#include "pvp.h"
 
 #include "core/crash.h"
 #include "core/trace.h"
@@ -511,13 +512,22 @@ namespace AvatarMP::Game {
 
     std::string DescribeColorArrays() {
         std::vector<uintptr_t> records;
+        std::string text;
+        char line[200];
         {
             std::lock_guard lock(gMutex);
             records = gRecords;
+            for (const auto &[type, w] : gWanted) {
+                std::snprintf(line, sizeof(line), "wanted %016llX slot %u to %.3f %.3f %.3f, from %zu:", static_cast<unsigned long long>(type), w.slot, w.to[0], w.to[1], w.to[2], w.from.size());
+                text += line;
+                for (size_t i = 0; i < w.from.size() && i < 6; ++i) {
+                    std::snprintf(line, sizeof(line), " [%.3f %.3f %.3f | %.3f]", w.from[i][0], w.from[i][1], w.from[i][2], w.from[i][3]);
+                    text += line;
+                }
+                text += "\n";
+            }
         }
         const uint64_t vtable = ArrayVtable();
-        std::string text;
-        char line[160];
         for (const uintptr_t array : records) {
             ArrayDump dump;
             if (!DumpArray(array, vtable, &dump)) {
@@ -568,6 +578,55 @@ namespace AvatarMP::Game {
             }
         }
         return done;
+    }
+
+    void CustomizationServerTick(uintptr_t localAgent) {
+        // A respawn colours our character from the game's own profile (its skin and eyes, not the items we
+        // wear), and keeps doing so for a while: the colour features we changed worn again a few times after
+        // it lives again, so its copies are the worn items' (docs/re/customization_colors.md).
+        static uintptr_t lastAgent = 0;
+        static bool wasDead        = false;
+        static ULONGLONG aliveAt   = 0;
+        static int step            = 0;
+        constexpr ULONGLONG kSteps[] = {1000, 4000, 10000, 20000};
+        const bool dead            = localAgent && IsDeadAgent(localAgent);
+        const ULONGLONG tick       = GetTickCount64();
+        if (localAgent != lastAgent || (wasDead && !dead)) {
+            if (lastAgent || wasDead) {
+                aliveAt = tick;
+                step    = 0;
+            }
+            lastAgent = localAgent;
+        }
+        wasDead = dead;
+        if (!aliveAt || dead || !localAgent) {
+            return;
+        }
+        if (step >= static_cast<int>(std::size(kSteps))) {
+            aliveAt = 0;
+            return;
+        }
+        if (tick - aliveAt < kSteps[step]) {
+            return;
+        }
+        ++step;
+        std::vector<uint32_t> slots;
+        {
+            std::lock_guard lock(gMutex);
+            for (const auto &[type, w] : gWanted) {
+                if (std::find(slots.begin(), slots.end(), w.slot) == slots.end()) {
+                    slots.push_back(w.slot);
+                }
+            }
+        }
+        int done = 0;
+        for (const uint32_t slot : slots) {
+            done += ReequipSlot(localAgent, slot) ? 1 : 0;
+        }
+        if (!slots.empty()) {
+            Core::Trace("customization: our character lives again, %d colour features worn again (step %d)", done, step);
+            gScanWanted = true;
+        }
     }
 
     void RestoreSlotColors() {

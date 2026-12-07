@@ -43,6 +43,10 @@ namespace AvatarMP::Game {
     // Main thread, every frame: a slice of the scan, when one is wanted.
     void CustomizationFrame();
 
+    // Game's server thread, every tick, with our character's server agent: after a respawn, the colour
+    // features we changed worn again.
+    void CustomizationServerTick(uintptr_t localAgent);
+
     // The game's colours back on every item type changed here.
     void RestoreSlotColors();
     // The item worn in that slot by this server agent taken off and worn again: the character's replica
