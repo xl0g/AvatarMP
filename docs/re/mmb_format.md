@@ -111,8 +111,11 @@ textured from 0.9 to 6 m; `--textures` writes its colour, mask and normal map to
 - The cup's liquid is not its mesh file's `pr_bbt_0111_b_liquid` (that copy is not drawn: a marker put there did
   not show) but a mesh of its own in the cup's graph object (`navi_gen_drinking_cup_b.mgraphobject`):
   `pr_msv_2338/PR_MSV_2338_A.mmb`, a 1.1 m water plane drawn with `px_basic_scrolling` ("Liquid Color").
-  `write_mmb.empty_mesh` makes it one triangle under the ground; served in its place, no disc through ours
-  [captures 2026-12-07]. Every object using that plane loses it while it is served.
+  `write_mmb.empty_mesh` makes it one triangle under the ground. Served in its place it worked once, but other
+  props share that plane: once loaded, it is not read again and the disc stays. What holds: our copy of the
+  graph object (read at each spawn) with the path changed to `PR_MSV_2338_Z.mmb` (same length), served as
+  `navi_gen_drinking_cup_b.mgraphobject`, and the empty mesh served as `pr_msv_2338_z.mmb`: no disc, the other
+  props keep their liquid [captures 2026-12-07]. A graph object of ours is read: the way to props of our own.
 - A game module reload (deploy) forgets the served files: a mesh then streams its rest from the game's file
   (the cup's own LODs and textures mixed into ours). Map again and respawn after each deploy.
 

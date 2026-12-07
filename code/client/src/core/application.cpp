@@ -2013,8 +2013,11 @@ namespace AvatarMP::Core {
             // Every cup away first: the game keeps a mesh loaded while one shows it.
             std::string script = "s unprop all\nwait 3000\n";
             script += !m.name.empty() ? "assets map pr_bbt_0111_b.mmb AvatarMP\\models\\" + m.name + ".mmb\n" : "assets unmap pr_bbt_0111_b.mmb\n";
-            // The cup's liquid is a mesh of its own (PR_MSV_2338_A, a water plane): emptied under ours.
-            script += !m.name.empty() ? "assets map pr_msv_2338_a.mmb AvatarMP\\models\\_no_liquid.mmb\n" : "assets unmap pr_msv_2338_a.mmb\n";
+            // The cup's liquid is a mesh of its own (PR_MSV_2338_A, a water plane other props share, so often
+            // loaded already): our copy of the cup's graph object names PR_MSV_2338_Z instead, an empty one.
+            script += !m.name.empty() ? "assets map navi_gen_drinking_cup_b.mgraphobject AvatarMP\\models\\_cup.mgraphobject\n"
+                                        "assets map pr_msv_2338_z.mmb AvatarMP\\models\\_no_liquid.mmb\n"
+                                      : "assets unmap navi_gen_drinking_cup_b.mgraphobject\n";
             static bool ownTextures = false;
             if (m.textures) {
                 for (const char *kind : {"_D", "_M", "_N"}) {
