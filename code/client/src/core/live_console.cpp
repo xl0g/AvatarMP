@@ -17,6 +17,7 @@
 #include "game/server_world.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -1404,6 +1405,16 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             else if (cmd == "prop" || cmd == "unprop") {
                 // s prop <name>: a prop 3 m in front of us (game/server_world.h SpawnProp); s unprop: the last one away.
                 static uint64_t last[2] {};
+                static std::vector<std::array<uint64_t, 2>> spawned; // every prop spawned here
+                if (cmd == "unprop" && words.size() > 1 && words[1] == "all") {
+                    // s unprop all: every prop spawned by s prop (a mesh stays loaded while one shows it)
+                    for (auto &uid : spawned) {
+                        Game::DespawnProp(uid.data());
+                    }
+                    Out("  %zu despawned", spawned.size());
+                    spawned.clear();
+                    return;
+                }
                 if (cmd == "unprop" && words.size() > 1 && words[1].size() == 32) {
                     // s unprop <uid, 32 hex digits as s prop printed it>
                     uint64_t uid[2] {std::stoull(words[1].substr(0, 16), nullptr, 16), std::stoull(words[1].substr(16), nullptr, 16)};
@@ -1425,6 +1436,9 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 at[0] += ahead * std::sin(heading);
                 at[2] += ahead * std::cos(heading);
                 Out("  %s at %.2f %.2f %.2f", Game::SpawnProp(words[1], at, heading, last).c_str(), at[0], at[1], at[2]);
+                if (last[0] || last[1]) {
+                    spawned.push_back({last[0], last[1]});
+                }
             }
             else if (cmd == "summon" || cmd == "dismount") {
                 // summon <0 ikran|1 direhorse>: our own character mounted on a mount of ours (the F-key

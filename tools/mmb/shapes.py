@@ -73,3 +73,15 @@ def merge(*gs):
         out[4] += [i + base for i in g[4]]
         out[5] += g[5]
     return tuple(out)
+
+
+# The Na'vi cup's texture is an atlas: its plain plank (u 0.07..0.27, v 0.32..0.90) takes a whole mesh.
+CUP_PLANK = (0.07, 0.32, 0.27, 0.90)
+
+
+def uv_into(g, region=CUP_PLANK):
+    """Every uv (scaled down by the largest, when above 1) moved into one region of the texture."""
+    u0, v0, u1, v1 = region
+    big = max(1.0, max(max(abs(c) for c in uv) for uv in g[3]))
+    uvs = [(u0 + (u1 - u0) * min(1.0, max(0.0, u / big)), v0 + (v1 - v0) * min(1.0, max(0.0, v / big))) for u, v in g[3]]
+    return tuple(g[:3]) + (uvs,) + tuple(g[4:])

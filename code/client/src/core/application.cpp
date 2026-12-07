@@ -1950,7 +1950,7 @@ namespace AvatarMP::Core {
             switch (albedoMode) {
             case 1: return "assets tint " + kAlbedo + " " + byte(tint[0]) + " " + byte(tint[1]) + " " + byte(tint[2]);
             case 2: return "assets fill " + kAlbedo + " " + byte(solid[0]) + " " + byte(solid[1]) + " " + byte(solid[2]);
-            case 3: return "assets upload " + kAlbedo + " AvatarMP\\asset_dump\\teapot_D.dds";
+            case 3: return "assets upload " + kAlbedo + " AvatarMP\\asset_dump\\studio_porcelain_D.dds";
             default: return "assets restore " + kAlbedo;
             }
         };
@@ -1975,7 +1975,8 @@ namespace AvatarMP::Core {
         }
         if (ImGui::Button("Spawn in front of me")) {
             const Mesh &m = kMeshes[mesh];
-            std::string script = "s unprop\n";
+            // Every cup away first: the game keeps a mesh loaded while one shows it.
+            std::string script = "s unprop all\nwait 3000\n";
             script += m.file ? std::string("assets map pr_bbt_0111_b.mmb AvatarMP\\asset_dump\\") + m.file + "\n" : "assets unmap pr_bbt_0111_b.mmb\n";
             char line[96];
             std::snprintf(line, sizeof(line), "s prop NAVI_GEN_Drinking_Cup_B %.1f\n", m.ahead);
@@ -1983,7 +1984,7 @@ namespace AvatarMP::Core {
         }
         ImGui::SameLine();
         if (ImGui::Button("Remove")) {
-            LiveConsole::Submit("s unprop\n");
+            LiveConsole::Submit("s unprop all\n");
         }
 
         ImGui::SeparatorText("Colour (albedo)");
