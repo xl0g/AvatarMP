@@ -13,6 +13,7 @@ namespace AvatarMP::Game::Keep {
         PropOwner,         // server_world.cpp: the owner our props are spawned under (process heap)
         HumanGroup0,       // server_world.cpp: the spawn group of the human we play as (removed by
         HumanGroup1,       // the next module if this one is reloaded meanwhile)
+        ColorOriginals,    // customization.cpp: the game's colours of the item types we changed (process heap)
         Count
     };
     uint64_t Get(Slot slot);

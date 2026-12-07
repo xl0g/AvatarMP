@@ -38,6 +38,8 @@ namespace AvatarMP::Game {
     // and a memory scan asked for, its arrays patched when it ends (CustomizationFrame). Returns how many
     // entries changed now. Write*Colors call it. Any thread.
     int RefreshWorn();
+    // The arrays the last scan found, one line each (slot and first colour of every entry).
+    std::string DescribeColorArrays();
     // Main thread, every frame: a slice of the scan, when one is wanted.
     void CustomizationFrame();
 

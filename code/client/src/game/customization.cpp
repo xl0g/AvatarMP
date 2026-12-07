@@ -3,6 +3,7 @@
 #include "customization.h"
 
 #include "appearance.h"
+#include "keep_store.h"
 #include "local_player.h"
 
 #include "core/crash.h"
@@ -54,6 +55,7 @@ namespace AvatarMP::Game {
         uintptr_t gScanAt      = 0;
         std::vector<uintptr_t> gScanFound;
         ULONGLONG gScannedAt   = 0;
+        ULONGLONG gScanStart   = 0;
 
         struct Original {
             float color[4][3];
@@ -63,6 +65,55 @@ namespace AvatarMP::Game {
         };
         std::mutex gMutex;
         std::map<uintptr_t, Original> gOriginals; // item type -> its colours as the game had them
+
+        // gOriginals kept on the process heap as well: a reloaded module still knows the game's colours of
+        // the item types the previous one changed (Keep::Slot::ColorOriginals).
+        struct KeptOriginals {
+            uint32_t count;
+            struct {
+                uintptr_t type;
+                Original original;
+            } entries[256];
+        };
+        KeptOriginals *Kept() {
+            auto *kept = reinterpret_cast<KeptOriginals *>(Keep::Get(Keep::Slot::ColorOriginals));
+            if (!kept) {
+                kept = static_cast<KeptOriginals *>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(KeptOriginals)));
+                Keep::Set(Keep::Slot::ColorOriginals, reinterpret_cast<uint64_t>(kept));
+            }
+            return kept;
+        }
+        // Under gMutex.
+        void LoadKept() {
+            static bool loaded = false;
+            if (loaded) {
+                return;
+            }
+            loaded = true;
+            if (KeptOriginals *kept = Kept()) {
+                for (uint32_t i = 0; i < kept->count && i < std::size(kept->entries); ++i) {
+                    if (kept->entries[i].type) {
+                        gOriginals[kept->entries[i].type] = kept->entries[i].original;
+                    }
+                }
+            }
+        }
+        void SaveKept() {
+            KeptOriginals *kept = Kept();
+            if (!kept) {
+                return;
+            }
+            uint32_t n = 0;
+            for (const auto &[type, original] : gOriginals) {
+                if (n == std::size(kept->entries)) {
+                    break;
+                }
+                kept->entries[n].type     = type;
+                kept->entries[n].original = original;
+                ++n;
+            }
+            kept->count = n;
+        }
 
         struct Located {
             uintptr_t type      = 0;
@@ -186,6 +237,30 @@ namespace AvatarMP::Game {
             return patched;
         }
 
+        struct ArrayDump {
+            uint32_t count = 0;
+            uint32_t slot[16] {};
+            float first[16][3] {};
+        };
+        bool DumpArray(uintptr_t array, uint64_t vtable, ArrayDump *out) {
+            __try {
+                if (*reinterpret_cast<const uint64_t *>(array) != vtable) {
+                    return false;
+                }
+                const uintptr_t entries = *reinterpret_cast<const uintptr_t *>(array + 8);
+                out->count              = *reinterpret_cast<const uint32_t *>(array + 0x10);
+                for (uint32_t e = 0; entries && e < out->count && e < 16; ++e) {
+                    const uintptr_t entry = entries + e * kEntrySize;
+                    out->slot[e]          = *reinterpret_cast<const uint32_t *>(entry);
+                    std::memcpy(out->first[e], reinterpret_cast<const void *>(entry + 4), sizeof(float) * 3);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
         uint64_t ArrayVtable() {
             return reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr)) + kSlotColorArrayVtableRva;
         }
@@ -230,6 +305,7 @@ namespace AvatarMP::Game {
 
         bool Write(const Located &at, const SlotColors &in) {
             std::lock_guard lock(gMutex);
+            LoadKept();
             if (!gOriginals.count(at.type)) {
                 Original original {};
                 if (!Copy(original.color, reinterpret_cast<const void *>(at.colors), sizeof(original.color))) {
@@ -241,6 +317,7 @@ namespace AvatarMP::Game {
                 original.colors      = at.colors;
                 original.roughnessAt = at.roughness;
                 gOriginals[at.type]  = original;
+                SaveKept();
             }
             Colors12 before {};
             if (!Copy(before.data(), reinterpret_cast<const void *>(at.colors), sizeof(float) * 12)) {
@@ -270,6 +347,7 @@ namespace AvatarMP::Game {
 
         void Restore(uintptr_t type) {
             std::lock_guard lock(gMutex);
+            LoadKept();
             const auto it = gOriginals.find(type);
             if (it == gOriginals.end()) {
                 return;
@@ -288,6 +366,7 @@ namespace AvatarMP::Game {
                 std::memcpy(w->second.to.data(), it->second.color, sizeof(float) * 12);
             }
             gOriginals.erase(it);
+            SaveKept();
         }
     } // namespace
 
@@ -318,6 +397,7 @@ namespace AvatarMP::Game {
         }
         if (original) {
             std::lock_guard lock(gMutex);
+            LoadKept();
             const auto it = gOriginals.find(at.type);
             if (it != gOriginals.end()) {
                 std::memcpy(out.color, it->second.color, sizeof(out.color));
@@ -355,11 +435,37 @@ namespace AvatarMP::Game {
 
     void CustomizationFrame() {
         if (!gScanning) {
+            // Characters made again (death, respawn, streaming) copy colours anew: while colours are changed
+            // here, a new local character or a few seconds gone ask for a scan.
+            static ULONGLONG checkedAt = 0;
+            static uintptr_t lastLocal = 0;
+            const ULONGLONG tick       = GetTickCount64();
+            if (tick - checkedAt > 500) {
+                checkedAt = tick;
+                bool changed;
+                {
+                    std::lock_guard lock(gMutex);
+                    changed = !gWanted.empty();
+                }
+                if (changed) {
+                    // The game writes a wearer's colours again at times (a respawn): patched again.
+                    if (const int again = PatchAll()) {
+                        Core::Trace("customization: %d entries set back by the game, patched again", again);
+                    }
+                    LocalPlayerState local;
+                    const uintptr_t entity = ReadLocalPlayer(local) ? local.entity : 0;
+                    if (entity != lastLocal || tick - gScannedAt > 10000) {
+                        lastLocal   = entity;
+                        gScanWanted = true;
+                    }
+                }
+            }
             if (!gScanWanted.exchange(false)) {
                 return;
             }
             gScanning   = true;
             gScanAt     = 0x10000;
+            gScanStart  = GetTickCount64();
             gScanFound.clear();
         }
         LARGE_INTEGER frequency, start, now;
@@ -396,7 +502,38 @@ namespace AvatarMP::Game {
             gRecords = gScanFound;
         }
         const int patched = PatchAll();
-        Core::Trace("customization: %zu colour arrays found, %d entries patched", gScanFound.size(), patched);
+        static size_t lastFound = 0;
+        if (patched || gScanFound.size() != lastFound) {
+            Core::Trace("customization: %zu colour arrays found, %d entries patched (scan %llu ms)", gScanFound.size(), patched, gScannedAt - gScanStart);
+        }
+        lastFound = gScanFound.size();
+    }
+
+    std::string DescribeColorArrays() {
+        std::vector<uintptr_t> records;
+        {
+            std::lock_guard lock(gMutex);
+            records = gRecords;
+        }
+        const uint64_t vtable = ArrayVtable();
+        std::string text;
+        char line[160];
+        for (const uintptr_t array : records) {
+            ArrayDump dump;
+            if (!DumpArray(array, vtable, &dump)) {
+                std::snprintf(line, sizeof(line), "%016llX gone\n", static_cast<unsigned long long>(array));
+                text += line;
+                continue;
+            }
+            std::snprintf(line, sizeof(line), "%016llX %u entries:", static_cast<unsigned long long>(array), dump.count);
+            text += line;
+            for (uint32_t e = 0; e < dump.count && e < 16; ++e) {
+                std::snprintf(line, sizeof(line), " [%u %.3f %.3f %.3f]", dump.slot[e], dump.first[e][0], dump.first[e][1], dump.first[e][2]);
+                text += line;
+            }
+            text += "\n";
+        }
+        return text;
     }
 
     bool ReequipSlot(uintptr_t serverAgent, uint32_t slot) {
@@ -437,6 +574,7 @@ namespace AvatarMP::Game {
         std::vector<uintptr_t> types;
         {
             std::lock_guard lock(gMutex);
+            LoadKept();
             for (const auto &[type, original] : gOriginals) {
                 types.push_back(type);
             }

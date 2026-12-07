@@ -41,6 +41,23 @@ namespace AvatarMP::Core {
 
 namespace AvatarMP::Core::LiveConsole {
     namespace {
+        // Where `pattern` occurs in [base, base+size), 4-byte aligned: up to max addresses in out.
+        size_t FindPattern(const uint8_t *base, size_t size, const uint8_t *pattern, size_t length, uintptr_t *out, size_t max) {
+            size_t found = 0;
+            __try {
+                for (size_t i = 0; i + length <= size && found < max; i += 4) {
+                    if (std::memcmp(base + i, pattern, length) == 0) {
+                        out[found++] = reinterpret_cast<uintptr_t>(base + i);
+                    }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+            return found;
+        }
+    } // namespace
+
+    namespace {
         // Where a value sits in the process's committed private memory (memfind).
         int FindInMemory(uint64_t value, size_t width, uintptr_t *hits, int max) {
             int found = 0;
@@ -1489,6 +1506,38 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // reequip[item] ...: what characters wear already shows item colours (game/customization.h
                 // RefreshWorn: their copies patched; wearing again restarted their idle animation)
                 Out("  %d patched now (a scan follows)", Game::RefreshWorn());
+            }
+            else if (cmd == "findf" && words.size() > 1) {
+                // findf <float>...: where these floats lie in a row in readable memory (up to 48 places)
+                std::vector<float> values;
+                for (size_t i = 1; i < words.size(); ++i) {
+                    values.push_back(std::strtof(words[i].c_str(), nullptr));
+                }
+                std::vector<uintptr_t> places;
+                uintptr_t at = 0x10000, found[48];
+                MEMORY_BASIC_INFORMATION mbi {};
+                while (places.size() < 48 && VirtualQuery(reinterpret_cast<void *>(at), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+                    const uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+                    if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+                        const size_t n = FindPattern(reinterpret_cast<const uint8_t *>(at), end - at, reinterpret_cast<const uint8_t *>(values.data()), values.size() * sizeof(float), found, 48 - places.size());
+                        places.insert(places.end(), found, found + n);
+                    }
+                    at = end;
+                }
+                for (const uintptr_t place : places) {
+                    Out("  %016llX", static_cast<unsigned long long>(place));
+                }
+                Out("  %zu found", places.size());
+            }
+            else if (cmd == "colorarrays") {
+                // colorarrays: the colour arrays the last scan found (game/customization.h)
+                const std::string text = Game::DescribeColorArrays();
+                size_t from = 0;
+                while (from < text.size()) {
+                    const size_t end = text.find('\n', from);
+                    Out("  %s", text.substr(from, end - from).c_str());
+                    from = end == std::string::npos ? text.size() : end + 1;
+                }
             }
             else if (cmd == "reequipforce" && words.size() > 1) {
                 // s reequipforce <slot>: our character's item in that slot taken off and worn again
