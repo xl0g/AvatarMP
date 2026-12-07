@@ -9,6 +9,8 @@ cup.juice, cup.mphys). Writes AvatarMP/models/<id>/ and AvatarMP/console/prop_<i
 `s prop AMP_<ID>` spawns it.
 """
 import os, shutil, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'stf'))
+import stf
 
 TEMPLATE = 'NAVI_GEN_Drinking_Cup_B'
 GRAPH_DIR = 'blue/graph objects/prop/'
@@ -37,7 +39,8 @@ def make(game, ident, mesh, textures=None):
     }
     if textures:
         for kind in ('D', 'M', 'N'):
-            files['%s_A_%s.dds' % (slot.upper(), kind)] = open('%s_%s.dds' % (textures, kind), 'rb').read()
+            # One entry holding every mip: the streamer never reads the bigger entries of our paths.
+            files['%s_A_%s.dds' % (slot.upper(), kind)] = stf.single_entry(open('%s_%s.dds' % (textures, kind), 'rb').read())
     script = []
     for served, data in files.items():
         open(os.path.join(out, served), 'wb').write(data)

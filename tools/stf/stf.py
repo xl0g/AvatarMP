@@ -145,6 +145,21 @@ def write_normal(template, normals, flip_y=True):
     return out
 
 
+def single_entry(data):
+    """The same texture with every mip in its first entry (read by path, as the loader reads the first; the
+    streamer never asks for a bigger entry of a file the archives do not have)."""
+    data = bytearray(data)
+    bits = struct.unpack_from('<Q', data, 4)[0]
+    entries = [x for x in struct.unpack_from('<16I', data, 0x0C) if x]
+    size = sum((x & 0x7FFFFF) << (x >> 27) for x in entries)
+    mips = sum((x >> 23) & 15 for x in entries)
+    assert size < 1 << 23 and mips < 16
+    bits = (bits & ~(0x3F << 56)) | (1 << 60)  # entry count: 0 + 1
+    struct.pack_into('<Q', data, 4, bits)
+    struct.pack_into('<16I', data, 0x0C, size | (mips << 23), *([0] * 15))
+    return bytes(data)
+
+
 def write(template, img):
     t = open(template, 'rb').read()
     bits = struct.unpack_from('<Q', t, 4)[0]
