@@ -448,3 +448,14 @@ def hide_other_meshes(data, keep):
     out = bytearray(out)
     struct.pack_into('<I', out, 4, len(out))
     return bytes(out)
+
+
+def empty_mesh(template):
+    """A packed one-mesh file (the cup's liquid plane, PR_MSV_2338_A) with each LOD one 5 mm triangle under the
+    ground: served in its place, the object shows nothing of it."""
+    p = [(0.0, -0.5, 0.0), (0.005, -0.5, 0.0), (0.0, -0.5, 0.005)]
+    tiny = (p, [(0, 1, 0)] * 3, [(1, 0, 0)] * 3, [(0, 0)] * 3, [0, 2, 1])
+    n = len(mmb.read(template if isinstance(template, (bytes, bytearray)) else open(template, 'rb').read())['meshes'][0]['lods'])
+    out = bytearray(write_lods(template, 0, lods_geometry=[tiny] * n))
+    struct.pack_into('<I', out, 4, len(out))
+    return bytes(out)

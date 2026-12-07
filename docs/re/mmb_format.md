@@ -108,8 +108,11 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
 tangents from the uvs), LOD 0 whole and the others by vertex clustering. Poly Haven's rubber duck (2489
 vertices, its own colour and mask textures made 1024 BC1 STF with tools/stf) in the cup's place: whole and
 textured from 0.9 to 6 m; `--textures` writes its colour, mask and normal map too (all three shown on it).
-- The template's other unpacked meshes (the cup's liquid) are reduced to a 5 mm triangle (`hide_other_meshes`):
-  the liquid showed as a disc through ours.
+- The cup's liquid is not its mesh file's `pr_bbt_0111_b_liquid` (that copy is not drawn: a marker put there did
+  not show) but a mesh of its own in the cup's graph object (`navi_gen_drinking_cup_b.mgraphobject`):
+  `pr_msv_2338/PR_MSV_2338_A.mmb`, a 1.1 m water plane drawn with `px_basic_scrolling` ("Liquid Color").
+  `write_mmb.empty_mesh` makes it one triangle under the ground; served in its place, no disc through ours
+  [captures 2026-12-07]. Every object using that plane loses it while it is served.
 - A game module reload (deploy) forgets the served files: a mesh then streams its rest from the game's file
   (the cup's own LODs and textures mixed into ours). Map again and respawn after each deploy.
 

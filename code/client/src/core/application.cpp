@@ -1928,10 +1928,12 @@ namespace AvatarMP::Core {
         static const std::string kAlbedo = kTexture + "_D.dds", kMask = kTexture + "_M.dds", kNormal = kTexture + "_N.dds";
         struct Mesh {
             const char *label;
-            const char *file; // in AvatarMP/asset_dump; null: the game's
-            float ahead;      // metres in front of us
+            const char *file;     // in AvatarMP/asset_dump; null: the game's
+            float ahead;          // metres in front of us
+            const char *textures; // its own <name>_D/_M/_N.dds in asset_dump (tools/mmb/gltf.py); null: the cup's
         };
-        static const Mesh kMeshes[] = {{"Cup (the game's)", nullptr, 1.5f}, {"Teapot", "studio_teapot.mmb", 1.5f}, {"Sphere", "studio_sphere.mmb", 1.5f}, {"House", "studio_house.mmb", 9.0f}};
+        static const Mesh kMeshes[] = {{"Cup (the game's)", nullptr, 1.5f, nullptr}, {"Teapot", "studio_teapot.mmb", 1.5f, nullptr},
+            {"Sphere", "studio_sphere.mmb", 1.5f, nullptr}, {"House", "studio_house.mmb", 9.0f, nullptr}, {"Duck", "duck.mmb", 1.2f, "duck"}};
         enum { Albedo, Mask, Normal, Channels };
         static int mesh = 0, albedoMode = 0, normalMode = 0;
         static bool maskOn = false;
@@ -1978,6 +1980,21 @@ namespace AvatarMP::Core {
             // Every cup away first: the game keeps a mesh loaded while one shows it.
             std::string script = "s unprop all\nwait 3000\n";
             script += m.file ? std::string("assets map pr_bbt_0111_b.mmb AvatarMP\\asset_dump\\") + m.file + "\n" : "assets unmap pr_bbt_0111_b.mmb\n";
+            // The cup's liquid is a mesh of its own (PR_MSV_2338_A, a water plane): emptied under ours.
+            script += m.file ? "assets map pr_msv_2338_a.mmb AvatarMP\\asset_dump\\no_liquid.mmb\n" : "assets unmap pr_msv_2338_a.mmb\n";
+            static bool ownTextures = false;
+            if (m.textures) {
+                for (const char *kind : {"_D", "_M", "_N"}) {
+                    script += "assets upload " + kTexture + kind + ".dds AvatarMP\\asset_dump\\" + m.textures + kind + ".dds\n";
+                }
+                ownTextures = true;
+            }
+            else if (ownTextures) {
+                script += "assets restore " + kAlbedo + "\nassets restore " + kMask + "\nassets restore " + kNormal + "\n";
+                ownTextures = false;
+                albedoMode = normalMode = 0;
+                maskOn = false;
+            }
             char line[96];
             std::snprintf(line, sizeof(line), "s prop NAVI_GEN_Drinking_Cup_B %.1f\n", m.ahead);
             LiveConsole::Submit(script + line);
