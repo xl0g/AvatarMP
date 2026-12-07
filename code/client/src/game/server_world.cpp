@@ -3,6 +3,7 @@
 #include "server_world.h"
 
 #include "entity_states.h"
+#include "inventory_watch.h"
 #include "relay_probe.h"
 #include "retarget.h"
 #include "guest_movement.h"
@@ -1672,6 +1673,7 @@ namespace AvatarMP::Game {
 
     bool InitServerWorld() {
         InitEntityStates();
+        InitInventoryWatch();
         InitRelayProbe();
         InitOnFootForward();
         InitRetarget();

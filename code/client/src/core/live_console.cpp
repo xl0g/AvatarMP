@@ -17,6 +17,7 @@
 #include "game/server_world.h"
 #include "game/appearance.h"
 #include "game/customization.h"
+#include "game/inventory_watch.h"
 
 #include <algorithm>
 #include <array>
@@ -1528,6 +1529,9 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  %016llX", static_cast<unsigned long long>(place));
                 }
                 Out("  %zu found", places.size());
+            }
+            else if (cmd == "invwatch") {
+                Out("  %s", Game::DescribeInventoryWatch().c_str());
             }
             else if (cmd == "colorarrays") {
                 // colorarrays: the colour arrays the last scan found (game/customization.h)

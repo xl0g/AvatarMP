@@ -32,6 +32,7 @@ set(AVATARMP_GAME_FILES
     src/game/hud.cpp
     src/game/asset_override.cpp
     src/game/customization.cpp
+    src/game/inventory_watch.cpp
     src/game/state_probe.cpp
 )
 add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})
