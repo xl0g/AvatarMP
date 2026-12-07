@@ -104,4 +104,7 @@ def read_lod_geometry(data, mesh, lod=0):
         sets = len(v) // 4 - 2
         uvs.append(tuple(tuple(c / 32767 for c in struct.unpack_from('<2h', v, 8 + 4 * k)) for k in range(sets)))
     indices = list(struct.unpack_from('<%dH' % ni, data, at + offi - dest))
+    if s0 > 8:  # skinned: weights then bone indices, 16 bytes after the position
+        skin = [bytes(data[at + s0 * i + 8: at + s0 * (i + 1)]) for i in range(nv)]
+        return positions, normals, tangents, uvs, indices, skin
     return positions, normals, tangents, uvs, indices

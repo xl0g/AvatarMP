@@ -39,7 +39,7 @@ def mesh_header(m, ver):
 def snorm8(x): return max(-127, min(127, int(round(x * 127))))
 
 
-def vertex_buffer(m, positions, normals, tangents, uvs, indices):
+def vertex_buffer(m, positions, normals, tangents, uvs, indices, skin=None):
     """One LOD's bytes as the game lays them (0x14020ED30): stream 0, stream 1 aligned to its stride, indices,
     the whole aligned to stride 0."""
     s0, s1 = m['stride0'], m['stride1']
@@ -56,12 +56,16 @@ def vertex_buffer(m, positions, normals, tangents, uvs, indices):
         v = bytearray()
         for fmt, sem, fl in attrs:
             if fl & 0x80: continue
+            if fmt in (14, 15) and sem in (2, 3):
+                continue  # skinning: written once below, after the position
             if (fmt, sem) == (6, 0):
                 v += pack('3f', *p)
             elif (fmt, sem) == (11, 0):
                 v += pack('4h', *(max(-32767, min(32767, int(round(c / scale * 32768)))) for c in p), scale)
             else:
                 raise ValueError('stream 0 attribute %r not written' % ((fmt, sem, fl),))
+        if s0 > len(v):
+            v += skin[len(buf) // s0] if skin else b'\0' * (s0 - len(v))
         assert len(v) == s0, (len(v), s0)
         buf += v
     off1 = len(buf)
@@ -184,7 +188,7 @@ def build_meshlets(positions, indices, max_vertices=64, max_triangles=64):
     return out
 
 
-def packed_lod(m, template_extras, positions, normals, tangents, uvs, indices):
+def packed_lod(m, template_extras, positions, normals, tangents, uvs, indices, skin=None):
     """One LOD's meshlet bytes (docs/re/mmb_format.md): table (16 + 16 bytes each), vertices, attributes, triangles.
     Returns (bytes, meshlets, vertices offset, attributes offset, triangles offset)."""
     meshlets = build_meshlets(positions, indices)
@@ -214,13 +218,16 @@ def packed_lod(m, template_extras, positions, normals, tangents, uvs, indices):
         rq = min(1023, int(math.ceil(rad / unit)) + 1)
         # The plain kind the game uses too (pr_msv_0369): no normal cone (bits 10..19 all set), no LOD data.
         w0 = (cq[0] & 1023) | ((cq[1] & 1023) << 10) | ((cq[2] & 1023) << 20)
-        extras += struct.pack('<4I', w0, 0, 0, 0x5FFC00 | rq)
+        # Bits 10..19: all set on props (no cone), 0 on the game's skinned meshes.
+        extras += struct.pack('<4I', w0, 0, 0, (0x500000 if m['stride0'] > 8 else 0x5FFC00) | rq)
         for v in verts:
             off = [positions[v][i] - origin[i] for i in range(3)]
             e = MIN_EXPONENT
             while max(abs(o) / scale * 2 ** (23 - e) for o in off) > 32767:
                 e += 1
             vbytes += struct.pack('<4h', *(int(round(o / scale * 2 ** (23 - e))) for o in off), e)
+            if m['stride0'] > 8:  # skinned: the same 16 bytes as the classic vertex (weights, then bone indices)
+                vbytes += skin[v] if skin else b'\0' * (m['stride0'] - 8)
             abytes += whole[off1 + s1 * v: off1 + s1 * (v + 1)]
         for a, b, c in tris:
             tbytes += struct.pack('<I', a | (b << 10) | (c << 20))
@@ -363,10 +370,11 @@ def write_lods(template, index, lods_geometry=None, raw_lods=None):
         radius = max(math.dist(center, p) for p in all_pos)
         m.update(bbox_min=tuple(lo), bbox_max=tuple(hi), center=tuple(center), radius=radius, b0=radius, b4=radius)
         for li, g in enumerate(lods_geometry):
-            positions, normals, tangents, uvs, indices = g
-            buf, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices)
+            positions, normals, tangents, uvs, indices = g[:5]
+            skin = g[5] if len(g) > 5 else None
+            buf, off1, offi = vertex_buffer(m, positions, normals, tangents, uvs, indices, skin)
             parts = split_classic(m, len(positions), buf, off1, offi, len(indices))
-            packed, count, ov, oa, ot = packed_lod(m, extras_of[min(li, n - 1)], positions, normals, tangents, uvs, indices)
+            packed, count, ov, oa, ot = packed_lod(m, extras_of[min(li, n - 1)], positions, normals, tangents, uvs, indices, skin)
             items.append((len(positions), len(indices), parts, packed, count, (ov, oa, ot)))
     else:
         items = raw_lods

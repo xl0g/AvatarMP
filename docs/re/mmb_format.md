@@ -71,6 +71,20 @@ Checked against each LOD's classic copy (same vertices by their attributes): exa
 - Opaque props are drawn from their meshlets (`packed`): a classic-only version is not drawn.
 - Unpacked meshes are drawn for some materials (the cup's liquid, decals).
 
+## Skinned meshes [code + live 2026-12-07]
+
+- Stream 0 of a skinned mesh (clothes): position (8), then 8 bytes of **weights** (u8, summing to 255), then
+  8 bytes of **bone indices** (u8, into the file's bone list: each file has its own, `L_hand` 24 in 05b,
+  16 in 01b); its meshlet vertices are the same 24 bytes (q, e, then those 16). Unpacked skinned meshes
+  exist too (03a: 16-byte vertices).
+- The mesh's bind list holds inverse bind matrices (row vectors): a bone's bind position is the inverse's
+  last row (hands at x +-0.42, y 0.96: an A pose).
+- Meshlet culling words on skinned meshes: kind 0x5 with bits 10..19 = 0 (props: all set).
+- **Custom skinned geometry works**: spheres bound 100 % to `L_hand`/`R_hand` and a ring on `C_pelvis`, written
+  by tools/mmb (shapes.py) in place of the 01b top, show on the NPC's hands in its idle pose (not the bind
+  pose: they follow the bones) [capture]. Open: a stretched black plane in one view (seen with identical
+  LODs and above 64 KiB of classic data too: LOD field [2]?).
+
 ## Next
 
 1. LOD field [2]; the meshlet kinds 0x15/0x7 (words 1-2).
