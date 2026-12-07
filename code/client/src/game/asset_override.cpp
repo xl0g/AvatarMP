@@ -323,6 +323,12 @@ namespace AvatarMP::Game {
         }
 
         int64_t __fastcall StreamHook(uintptr_t a1, const char *path, uint8_t flag) {
+            if (gLogging.load()) {
+                // Who asks for which mesh (custom props: docs/re/custom_props.md).
+                char where[96] {};
+                Core::DescribeAddress(_ReturnAddress(), where, sizeof(where));
+                Core::Trace("assets: stream %s (flag %u) from %s", path ? path : "(null)", flag, where);
+            }
             const std::string ours = Lookup(path, "stream");
             if (!ours.empty() && gNoMeshStreaming) {
                 // The game's path kept: the reads it makes (LoadFile, the IO manager's readers) are served by the hooks

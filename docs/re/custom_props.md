@@ -47,8 +47,22 @@ as the whale** [captures 2026-12-07]:
   nothing draws (no 32/64-bit hash of the name or path we tried gives it; not read by the spawn itself).
 - No common 32/64-bit hash of the mesh's path is in the graph object's bytes (`BV2`: varint encoded?).
 
-Next: decode the graph object (`BV2`) to find how it names its mesh and textures, then write keys of ours.
-Until then a custom prop draws its template's mesh and textures.
+### What a prop draws comes from the info's +0x00, not from the graph object file [live 2026-12-07]
+
+- `BV2` (the graph object): `ff 'BV2' 10`, a short varint table, a string table (keys and string values:
+  `ModelFile` and the mesh path, texture paths, `ExtraDataFile`...), then bit-packed node data. No common
+  32/64-bit hash of the mesh path is in it at any bit offset.
+- The decisive test: the cooking contest dish's graph object, **unmodified**, served at a path of ours
+  (`AMP_DISH2.mgraphobject`) on a copy of the test cube's info (`MimeticInteractionTest_Box`): the **cube** is
+  drawn. Our file is read (trace), then not used for what is drawn: the info's +0x00 picks it.
+- So every earlier result: the cup, the bowl, the cube copies drew their template (its +0x00); the dish copy on
+  the dish's own info drew nothing (the dish was not loaded yet); +0x00 changed: nothing.
+- Spawning a game prop opens its graph object, extra data and collision by path, never its meshes (no
+  LoadFile, no Stream call): meshes come through another resource path. (`assets log on`, not `1`.)
+
+Next: what the +0x00 u32 indexes (a baked archetype database?), and whether an entry of ours can be added
+there. Until then a custom prop draws its template's mesh and textures: the slot way (a template's own files
+served, docs/re/mmb_format.md) is the working one.
 
 Open: the collision is still the cup's (`.mphys`, Havok 2020.1 tag file); a registry the server sends to every
 client (multiplayer); the infos are lost on a game module reload (register again).
