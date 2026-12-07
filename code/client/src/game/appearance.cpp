@@ -445,6 +445,60 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The gear worn with that visual key (type+0x134, equipment slots below 0x10) taken off, not out of the
+        // inventory. 0 done, 1 nothing worn there, -1 unusable, -3 crashed.
+        int UnequipVisual(uintptr_t agent, uint32_t key) {
+            using Unequip_t = uint8_t(__fastcall *)(uintptr_t, uintptr_t, uint8_t);
+            __try {
+                const uintptr_t inv = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                if (!inv) {
+                    return -1;
+                }
+                for (uint32_t slot = 0; slot < 0x10; ++slot) {
+                    const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(inv + 0xA8 + slot * 8);
+                    const uintptr_t item   = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
+                    const uintptr_t type   = item ? *reinterpret_cast<const uintptr_t *>(item + 0x08) : 0;
+                    if (type && *reinterpret_cast<const uint32_t *>(type + 0x134) == key) {
+                        reinterpret_cast<Unequip_t>((*reinterpret_cast<void ***>(inv))[0x60 / sizeof(void *)])(inv, item, 1);
+                        return 0;
+                    }
+                }
+                return 1;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return -3;
+            }
+        }
+
+        // The override of that visual key, if one is set, cleared (a null GUID: the gear's own look).
+        // 0 cleared, 1 none set, -1 unusable, -3 crashed.
+        int ClearOverride(uintptr_t agent, int key) {
+            __try {
+                const uintptr_t s         = *reinterpret_cast<const uintptr_t *>(agent + 0x1F8);
+                const uintptr_t overrides = s ? *reinterpret_cast<const uintptr_t *>(s + 0x60) : 0;
+                if (!overrides || !gFn.findOrCreate || !gFn.markDirty) {
+                    return -1;
+                }
+                const uintptr_t entry = gFn.findOrCreate(overrides + 0x20, &key);
+                if (!entry) {
+                    return -1;
+                }
+                const uint64_t *guid = reinterpret_cast<const uint64_t *>(entry + 0x30);
+                if (!guid[0] && !guid[1]) {
+                    return 1;
+                }
+                std::memset(reinterpret_cast<void *>(entry + 0x30), 0, 16);
+                *reinterpret_cast<uint8_t *>(entry + 0x28) = 1;
+                if (const uintptr_t parent = *reinterpret_cast<const uintptr_t *>(entry + 0x20)) {
+                    gFn.markDirty(parent);
+                }
+                return 0;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return -3;
+            }
+        }
+
         // "item_customization_player_hair_style_009" -> "hair style".
         std::string FeatureGroup(const std::string &name) {
             const auto at = name.find("player_");
@@ -1548,6 +1602,33 @@ namespace AvatarMP::Game {
                 Core::Trace("look: item %s %016llX%016llX not worn (%d)", name, static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]), result);
             }
         }
+        // Outfit pieces and gear the look no longer has come off (the creator's "None"): the override of each
+        // visual key without a piece cleared, the gear of each key without a gear base taken off.
+        int cleared = 0;
+        if (!remote) {
+            bool overridden[6] {}, backed[6] {};
+            for (uint8_t i = 0; i < look.itemCount && i < Look::kMaxItems; ++i) {
+                for (const auto &item : catalog) {
+                    if (std::memcmp(item.guid, look.items[i], 16) == 0) {
+                        if (item.overrideKey >= 1 && item.overrideKey <= 5) {
+                            overridden[item.overrideKey] = true;
+                        }
+                        if (item.gearBase) {
+                            backed[VisualKeyOfGearSlot(item.slot)] = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            for (int key = 1; key <= 5; ++key) {
+                if (!overridden[key] && (!clone || gToggleLooks.load()) && ClearOverride(agent, key) == 0) {
+                    ++cleared;
+                }
+                if (!backed[key] && !overridden[key] && (!clone || gToggleGear.load()) && UnequipVisual(agent, static_cast<uint32_t>(key)) == 0) {
+                    ++cleared;
+                }
+            }
+        }
         // What we made earlier and is no longer worn goes: the inventory does not grow with every look.
         int removed = 0;
         // Off: taking items back out froze the game shortly after, with a remote character around
@@ -1563,7 +1644,7 @@ namespace AvatarMP::Game {
             }
         }
         char counts[128];
-        std::snprintf(counts, sizeof(counts), ", %d items worn, %d already, %d failed, %d taken back", worn, already, failed, removed);
+        std::snprintf(counts, sizeof(counts), ", %d items worn, %d already, %d failed, %d taken off, %d taken back", worn, already, failed, cleared, removed);
         return report + counts;
     }
 

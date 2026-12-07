@@ -2118,8 +2118,7 @@ namespace AvatarMP::Core {
         static const Slot kSlots[] {{"Hair", Game::kSlotHairColor}, {"Eyes", Game::kSlotEyeColor}, {"Skin", Game::kSlotSkinColor}, {"Paint", Game::kSlotPaintColor}};
         static Game::SlotColors colors[std::size(kSlots)];
         static std::string items[std::size(kSlots)];
-        static bool read[std::size(kSlots)] {}, dirty[std::size(kSlots)] {};
-        static ULONGLONG reequippedAt = 0;
+        static bool read[std::size(kSlots)] {};
         ImGui::SeparatorText("Character colours");
         if (ImGui::Button("Read from character")) {
             std::fill(std::begin(read), std::end(read), false);
@@ -2128,7 +2127,6 @@ namespace AvatarMP::Core {
         if (ImGui::Button("Game colours")) {
             Game::RestoreSlotColors();
             std::fill(std::begin(read), std::end(read), false);
-            std::fill(std::begin(dirty), std::end(dirty), true);
         }
         for (size_t i = 0; i < std::size(kSlots); ++i) {
             if (!read[i]) {
@@ -2148,32 +2146,12 @@ namespace AvatarMP::Core {
                 if (colors[i].hasRoughness) {
                     changed |= ImGui::SliderFloat4("Roughness", colors[i].roughness, 0.0f, 1.0f);
                 }
-                if (changed) {
-                    if (Game::WriteSlotColors(kSlots[i].slot, colors[i])) {
-                        dirty[i] = true;
-                    }
-                    else {
-                        read[i] = false;
-                    }
+                if (changed && !Game::WriteSlotColors(kSlots[i].slot, colors[i])) {
+                    read[i] = false;
                 }
                 ImGui::TreePop();
             }
             ImGui::PopID();
-        }
-        // The character reads its colours when it puts the item on: worn again at most every 250 ms while editing.
-        const ULONGLONG now = GetTickCount64();
-        if (now - reequippedAt >= 250) {
-            std::string script;
-            for (size_t i = 0; i < std::size(kSlots); ++i) {
-                if (dirty[i]) {
-                    script += "s reequip " + std::to_string(kSlots[i].slot) + "\n";
-                    dirty[i] = false;
-                }
-            }
-            if (!script.empty()) {
-                LiveConsole::Submit(script);
-                reequippedAt = now;
-            }
         }
     }
 

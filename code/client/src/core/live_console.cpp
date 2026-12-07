@@ -1479,21 +1479,15 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  %d: %.3f %.3f %.3f  rough %.3f", c, colors.color[c][0], colors.color[c][1], colors.color[c][2], colors.hasRoughness ? colors.roughness[c] : -1.0f);
                 }
             }
-            else if (cmd == "reequip" && words.size() > 1) {
-                // s reequip <slot>: our character's item in that slot taken off and worn again (colours read again)
+            else if (cmd == "reequipitem" || cmd == "reequip") {
+                // reequip[item] ...: what characters wear already shows item colours (game/customization.h
+                // RefreshWorn: their copies patched; wearing again restarted their idle animation)
+                Out("  %d patched now (a scan follows)", Game::RefreshWorn());
+            }
+            else if (cmd == "reequipforce" && words.size() > 1) {
+                // s reequipforce <slot>: our character's item in that slot taken off and worn again
                 const uint32_t slot = static_cast<uint32_t>(std::strtoul(words[1].c_str(), nullptr, 0));
                 Out("  reequip %u: %s", slot, Game::ReequipSlot(ServerAgentOfLocal(), slot) ? "ok" : "FAILED");
-            }
-            else if (cmd == "reequipitem" && words.size() > 1 && words[1].size() == 32) {
-                // s reequipitem <item type GUID>: our character and every remote one wearing it wear it again
-                uint64_t g[2] {std::stoull(words[1].substr(0, 16), nullptr, 16), std::stoull(words[1].substr(16), nullptr, 16)};
-                uint8_t guid[16];
-                std::memcpy(guid, g, 16);
-                std::vector<uintptr_t> agents {ServerAgentOfLocal()};
-                for (const auto &character : Game::LastNativeCharacters()) {
-                    agents.push_back(character.agent);
-                }
-                Out("  %d worn again", Game::ReequipWearers(agents, guid));
             }
             else if (cmd == "slotcolors" && words.size() > 1 && words[1] == "restore") {
                 Game::RestoreSlotColors();

@@ -664,7 +664,9 @@
     $('title').textContent   = json.firstJoin ? 'Create your character' : 'Edit your character';
     sentSpecies = state.species;
     sentNavi    = JSON.stringify(state.navi); // what the character wears now
-    // Saved custom colours shown on our picks (the character wears them on carriers until a pick changes).
+    // Saved custom colours: the character wears them on carriers (other items); our own picks worn again
+    // (sentNavi left unknown: the first preview sends the look) and coloured, so the pickers show on it.
+    if (COLOR_SLOTS.some(slot => state.colors[slot])) sentNavi = null;
     COLOR_SLOTS.forEach(slot => { if (state.colors[slot]) previewColors(slot, state.navi.chosen[slot]); });
     $('next').disabled = false;
     step = 0;

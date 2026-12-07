@@ -13,12 +13,19 @@ Measured: hair_color_013_rnf (0.078 0.067 0.059), (0.031 0.027 0.020), (0.055 0.
 eye_color_009 alternates a dark and an iris colour; skin_color_006 two colours.
 
 The client and the server realm each have their own item type objects (different pointers for the
-same GUID). The client's are what the character draws with, and only when the item is put on: after
-writing them, the worn item is unequipped and equipped again on the server agent (inventory vtable
-`+0x60` then `+0x58`, `(inv, item, 1)`), and the replica reads the new colours (confirmed in game: hair
-red, skin violet).
+same GUID). The client's are what a character reads, and only when it puts the item on: each wearer keeps
+its own copy in a small reflected array, `{vtable 0x148E220A0, entries*, u32 count, u32 capacity}` (0x20
+bytes, general heap), entries `{u32 slot, 4 x RGB}` (0x34 bytes; seen: slots 17, 19, 21, 24, 29 in that
+order). The shaders read that copy: writing it changes the character at once (confirmed: hair green, then
+orange while running). No pointer to the array from the agent was found (it looks like a graph variable):
+`RefreshWorn` finds the arrays by vtable (a memory scan, 3 ms a frame on the main thread, ~4 s in all) and
+patches each entry whose slot matches a changed item and whose colours are the item's before (the game's
+or any we wrote), then keeps the arrays for the next edits.
 
-Code: `game/customization.{h,cpp}`; console `slotcolor <slot> [i r g b]`, `s reequip <slot>`,
+Wearing the item again (inventory vtable `+0x60` then `+0x58` on the server agent) also works, but restarts
+the character's idle animation: kept only as `s reequipforce <slot>`.
+
+Code: `game/customization.{h,cpp}`; console `slotcolor <slot> [i r g b]`, `reequip` (refresh), `s reequipforce <slot>`,
 `slotcolors restore`; F5 studio, "Character colours".
 
 Edits change the item type, so every character wearing that item on this game.
@@ -27,8 +34,7 @@ Edits change the item type, so every character wearing that item on this game.
 
 Scripts get `Character.getItemColors(item)` ({colors, original}) and `Character.setItemColors(item,
 colors | null)`: the client item type found by GUID in the client realm's database
-(`*(*(base+0x98ADBB8)+0x218)`, same lookup `0x1423C0630`), written, then `s reequipitem <guid>` wears it
-again on our server agent and every remote character wearing it.
+(`*(*(base+0x98ADBB8)+0x218)`, same lookup `0x1423C0630`), written, and the wearers' copies patched (RefreshWorn).
 
 The roleplay server gives each player with custom colours a carrier per slot, an item of that slot no
 other online player wears (10 eye colours, 8 skin colours, 65 hair colours), wears the character with its

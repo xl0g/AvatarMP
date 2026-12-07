@@ -3,8 +3,6 @@
 #include "application.h"
 #include "trace.h"
 
-#include "live_console.h"
-
 #include "game/appearance.h"
 #include "game/customization.h"
 #include "game/camera.h"
@@ -174,8 +172,8 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(FromJson(isolate, {{"colors", ColorsJson(now)}, {"original", ColorsJson(original)}}));
         }
 
-        // Character.setItemColors(item, colors | null): that item's colours on this game (null: the game's), for
-        // every character wearing it, who wears it again to show them. True if done.
+        // Character.setItemColors(item, colors | null): that item's colours on this game (null: the game's), shown
+        // at once on every character wearing it (game/customization.h RefreshWorn). True if done.
         void SetItemColors(const v8::FunctionCallbackInfo<v8::Value> &args) {
             v8::Isolate *isolate = args.GetIsolate();
             if (args.Length() < 2 || !args[0]->IsString()) {
@@ -208,13 +206,6 @@ namespace AvatarMP::Core::ScriptNatives {
                     }
                 }
                 ok = Game::WriteItemColors(guid, &colors);
-            }
-            if (ok) {
-                uint64_t g[2];
-                std::memcpy(g, guid, 16);
-                char line[64];
-                std::snprintf(line, sizeof(line), "s reequipitem %016llX%016llX\n", static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]));
-                LiveConsole::Submit(line);
             }
             args.GetReturnValue().Set(ok);
         }

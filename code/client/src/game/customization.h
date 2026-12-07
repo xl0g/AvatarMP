@@ -31,9 +31,15 @@ namespace AvatarMP::Game {
 
     // By item type GUID (16 bytes): its colours now, or as the game made them (original). Any thread.
     bool ReadItemColors(const uint8_t *guid, SlotColors &out, bool original);
-    // Its colours written (nullptr: the game's back). Characters wearing it show them once worn again
-    // (ReequipWearers). Any thread.
+    // Its colours written (nullptr: the game's back), and on the characters wearing it (RefreshWorn). Any thread.
     bool WriteItemColors(const uint8_t *guid, const SlotColors *in);
+
+    // The colours characters already wear (their own copies) set to the items' new ones: those found now,
+    // and a memory scan asked for, its arrays patched when it ends (CustomizationFrame). Returns how many
+    // entries changed now. Write*Colors call it. Any thread.
+    int RefreshWorn();
+    // Main thread, every frame: a slice of the scan, when one is wanted.
+    void CustomizationFrame();
 
     // The game's colours back on every item type changed here.
     void RestoreSlotColors();

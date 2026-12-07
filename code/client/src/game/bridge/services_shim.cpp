@@ -2,6 +2,7 @@
 
 #include "core_services.h"
 #include "../asset_override.h"
+#include "../customization.h"
 
 #include "core/checks.h"
 #include "core/crash.h"
@@ -149,6 +150,7 @@ namespace AvatarMP::Game {
         Core::TestSwitches::Poll();
         Core::LiveConsole::Poll();
         HumanPlayerFrame();
+        CustomizationFrame();
     }
 } // namespace AvatarMP::Game
 

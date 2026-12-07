@@ -101,6 +101,15 @@ let colorTable = {};     // as the server last sent it
 let appliedColors = {};  // item -> JSON of what we wrote
 const previewed = new Set();
 const previewTimers = {};
+const pendingColors = {};
+function flushColors(item) {
+    previewTimers[item] = 0;
+    if (!(item in pendingColors)) return;
+    const colors = pendingColors[item];
+    delete pendingColors[item];
+    Character.setItemColors(item, colors);
+    previewTimers[item] = setTimeout(() => flushColors(item), 50);
+}
 function applyColorTable() {
     let missing = false;
     for (const [item, colors] of Object.entries(colorTable)) {
@@ -121,6 +130,8 @@ function applyColorTable() {
 function endColorPreview() {
     for (const item of previewed) {
         clearTimeout(previewTimers[item]);
+        previewTimers[item] = 0;
+        delete pendingColors[item];
         if (item in colorTable) {
             Character.setItemColors(item, colorTable[item]);
             appliedColors[item] = JSON.stringify(colorTable[item]);
@@ -241,11 +252,9 @@ function openCreator(data) {
     Web.on(view, "colors", (payload) => safely("colour preview", payload, ({ item, colors }) => {
         item = String(item);
         previewed.add(item);
-        clearTimeout(previewTimers[item]);
-        // At most one write (and the character wearing it again) per 200 ms while a picker is dragged.
-        previewTimers[item] = setTimeout(() => {
-            Character.setItemColors(item, colors || (item in colorTable ? colorTable[item] : null));
-        }, 200);
+        // Written at once, then at most every 50 ms while a picker is dragged (the latest colours last).
+        pendingColors[item] = colors || (item in colorTable ? colorTable[item] : null);
+        if (!previewTimers[item]) flushColors(item);
     }));
 
     Web.on(view, "camera", (payload) => {
