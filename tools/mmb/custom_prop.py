@@ -14,17 +14,17 @@ import os, struct, sys, zlib
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, '..', 'stf'))
 import stf
-import gltf, mmb, shapes, write_mmb
+import collision, gltf, mmb, shapes, write_mmb
 
 GRAPH_DIR = 'blue/graph objects/prop/'
 TEMPLATES = {
     # prop, its slot (the 11-character folder and file stem its paths share), files in asset_dump, texture names
     'cup': dict(prop='NAVI_GEN_Drinking_Cup_B', slot='pr_bbt_0111', graph='cup.mgraphobject', juice='cup.juice',
                 mphys='cup.mphys', mesh='cup.mmb', mesh_name='{s}_b.mmb', mphys_name='{s}_b.mphys',
-                textures='{S}_A_{K}.dds'),
+                textures='{S}_A_{K}.dds', collision='bowl_low_WoodThin_MCOL'),
     'bowl': dict(prop='navi_gen_painting_bowl_01', slot='pr_sha_0021', graph='bowl21/graph.bin',
                  juice='bowl21/juice.bin', mphys='bowl21/coll.mphys', mesh='bowl21/mesh.mmb',
-                 mesh_name='{s}.mmb', mphys_name='{s}.mphys', textures='{s}_{k}.dds'),
+                 mesh_name='{s}.mmb', mphys_name='{s}.mphys', textures='{s}_{k}.dds', collision='{S}_MCOL'),
 }
 
 
@@ -53,7 +53,8 @@ def make(game, ident, model, template='cup'):
     def read(f):
         return open(os.path.join(dump, f), 'rb').read()
 
-    geo = [shapes.fix_winding(g) for g in gltf.lods(gltf.load(model))]
+    full = gltf.load(model)
+    geo = [shapes.fix_winding(g) for g in gltf.lods(full)]
     mesh = write_mmb.hide_other_meshes(write_mmb.write_lods(read(t['mesh']), 0, lods_geometry=geo), 0)
     fmt = lambda pattern, k='': pattern.format(s=slot, S=slot.upper(), k=k.lower(), K=k.upper())
     files = {                                         # served name -> our file
@@ -61,7 +62,10 @@ def make(game, ident, model, template='cup'):
         name.lower() + '.juice': ours(read(t['juice'])),
         # Mesh names inside follow the graph object's.
         fmt(t['mesh_name']): unique_id(ours(mesh), slot),
-        fmt(t['mphys_name']): ours(read(t['mphys'])),
+        # Collision: a box around our model (tools/mmb/collision.py), named as the graph object asks.
+        fmt(t['mphys_name']): collision.box(read('box1.mphys'), *collision.bounds(full[0]),
+                                            physics_name=fmt(t['collision']),
+                                            query_name=fmt(t['collision'])[:-len('MCOL')] + 'COL'),
     }
     templates = [os.path.join(dump, 'cuptex_%s.dds' % k) for k in 'DMN']
     for kind, path in zip('DMN', gltf.textures(model, templates, os.path.join(out, '_tex'))):
