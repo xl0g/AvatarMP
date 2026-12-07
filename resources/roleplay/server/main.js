@@ -3,6 +3,7 @@
 //   first join -> the client opens the creator (rp:openCreator)
 //   rp:save    -> checked here, saved, worn by the client (rp:saved) and shown in the nametag
 //   later      -> worn on join (rp:apply); "/character" in the chat reopens the creator (rp:edit)
+//   rp:colors  -> every client: the custom colours of everyone online, on their carrier items
 
 const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
 
@@ -74,7 +75,7 @@ function check(state) {
         for (const [slot, item] of Object.entries(n.chosen || {})) {
             if (/^\d{1,5}$/.test(slot) && isPart(item)) chosen[slot] = item;
         }
-        navi = { male: n.male ? 1 : 0, face, chosen };
+        navi = { male: n.male ? 1 : 0, face, chosen, colors: checkColors(state.colors) };
     }
     let human = {};
     if (species === "human") {
@@ -97,6 +98,94 @@ function check(state) {
     return { character: { species, identity, navi, human } };
 }
 
+// Custom colours: {slot: four [r, g, b]} for the colour slots (linear values the game uses, 0..4).
+function checkColors(colors) {
+    const out = {};
+    if (!colors || typeof colors !== "object") return out;
+    for (const slot of COLOR_SLOTS) {
+        const c = colors[slot];
+        if (!Array.isArray(c) || c.length !== 4) continue;
+        const ok = c.every((rgb) => Array.isArray(rgb) && rgb.length === 3 && rgb.every((v) => typeof v === "number" && v >= 0 && v <= 4));
+        if (ok) out[slot] = c.map((rgb) => rgb.map((v) => Math.round(v * 10000) / 10000));
+    }
+    return out;
+}
+
+// --- Custom colours in multiplayer ---
+// A colour lives on an item type, the same for every character wearing that item. So each player with
+// custom colours wears a "carrier" in that slot that no other player here wears, and every client gets
+// the table {carrier item: colours} (rp:colors) and writes it on its own game (Character.setItemColors).
+const COLOR_SLOTS = ["17", "19", "21"]; // eyes, hair, skin
+const range = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}${String(i + 1).padStart(3, "0")}`);
+const CARRIERS = {
+    17: range("item_customization_player_eye_color_", 10),
+    19: range("item_customization_player_hair_color_", 8)
+        .concat(["rnf", "tmp", "vlt"].flatMap((r) => range("item_customization_player_hair_color_", 19).map((n) => `${n}_${r}`))),
+    21: range("item_customization_player_skin_color_", 8),
+};
+const online = new Map(); // key -> {player, character}
+const carriersOf = new Map(); // key -> {slot: carrier item}
+const keyOf = (player) => player.accountId || `id:${player.id}`;
+
+// Carriers for everyone online: kept when still free, else the first item no other player wears.
+function assignCarriers() {
+    const next = new Map();
+    for (const slot of COLOR_SLOTS) {
+        const taken = new Set();
+        // Items players wear as they are (no custom colour there) stay theirs.
+        for (const { character } of online.values()) {
+            const navi = character.navi || {};
+            if (character.species === "navi" && !(navi.colors || {})[slot] && navi.chosen && navi.chosen[slot]) taken.add(navi.chosen[slot]);
+        }
+        const wanting = [...online.entries()].filter(([, { character }]) => character.species === "navi" && ((character.navi || {}).colors || {})[slot]);
+        // Previous carriers first, so a player keeps theirs.
+        const order = wanting.sort(([a], [b]) => (carriersOf.get(a) || {})[slot] ? -1 : (carriersOf.get(b) || {})[slot] ? 1 : 0);
+        for (const [key] of order) {
+            const before = (carriersOf.get(key) || {})[slot];
+            let item = before && !taken.has(before) ? before : CARRIERS[slot].find((c) => !taken.has(c));
+            if (!item) continue; // more players than carriers: this one shows the colour of its own pick
+            taken.add(item);
+            if (!next.has(key)) next.set(key, {});
+            next.get(key)[slot] = item;
+        }
+    }
+    const changed = [];
+    for (const key of online.keys()) {
+        if (JSON.stringify(next.get(key) || {}) !== JSON.stringify(carriersOf.get(key) || {})) changed.push(key);
+    }
+    carriersOf.clear();
+    for (const [key, value] of next) carriersOf.set(key, value);
+    return changed;
+}
+
+function colorTable() {
+    const items = {};
+    for (const [key, carriers] of carriersOf) {
+        const entry = online.get(key);
+        if (!entry) continue;
+        for (const [slot, item] of Object.entries(carriers)) items[item] = entry.character.navi.colors[slot];
+    }
+    return items;
+}
+
+// The character as worn: its carriers in the place of its picks.
+function worn(key, character) {
+    const carriers = carriersOf.get(key);
+    if (!carriers || character.species !== "navi") return character;
+    return Object.assign({}, character, { navi: Object.assign({}, character.navi, { chosen: Object.assign({}, character.navi.chosen, carriers) }) });
+}
+
+// Everyone gets the table; players whose carriers changed wear their look again.
+function shareColors(alsoApply) {
+    const changed = assignCarriers();
+    const table = colorTable();
+    for (const { player } of online.values()) send(player, "rp:colors", { items: table });
+    for (const key of new Set(changed.concat(alsoApply || []))) {
+        const entry = online.get(key);
+        if (entry) send(entry.player, "rp:apply", worn(key, entry.character));
+    }
+}
+
 function fullName(character) {
     return `${character.identity.first} ${character.identity.last}`;
 }
@@ -112,7 +201,8 @@ function greet(player) {
     if (character) {
         console.log(`[ROLEPLAY] ${player.accountId} is ${fullName(character)}`);
         player.setNametagText(fullName(character));
-        send(player, "rp:apply", character);
+        online.set(keyOf(player), { player, character });
+        shareColors([keyOf(player)]);
     } else {
         console.log(`[ROLEPLAY] ${player.accountId} has no character yet: opening the creator`);
         send(player, "rp:openCreator", { firstJoin: true });
@@ -138,11 +228,15 @@ Events.onClient("rp:save", (player, state) => {
         JSON.stringify(character.navi), JSON.stringify(character.human), Date.now());
     player.setNametagText(fullName(character));
     console.log(`[ROLEPLAY] ${account} saved ${fullName(character)} (${character.species})`);
-    send(player, "rp:saved", { ok: true, text: "Saved: welcome to Pandora.", character });
+    online.set(keyOf(player), { player, character });
+    assignCarriers();
+    send(player, "rp:saved", { ok: true, text: "Saved: welcome to Pandora.", character: worn(keyOf(player), character) });
+    shareColors();
 });
 
 Events.on("playerDisconnect", (player) => {
     console.log(`[ROLEPLAY] ${player.accountId || "?"} left`);
+    if (online.delete(keyOf(player))) shareColors();
 });
 
 console.log("[ROLEPLAY] server started");

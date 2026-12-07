@@ -3,7 +3,10 @@
 #include "application.h"
 #include "trace.h"
 
+#include "live_console.h"
+
 #include "game/appearance.h"
+#include "game/customization.h"
 #include "game/camera.h"
 #include "game/hud.h"
 #include "game/server_world.h"
@@ -131,6 +134,91 @@ namespace AvatarMP::Core::ScriptNatives {
             }
         }
 
+        // The catalog's GUID of an item by instance name (false if unknown).
+        bool GuidOfItem(const std::string &name, uint8_t *guid, uint32_t *slot = nullptr) {
+            for (const auto &item : Game::GetCatalog()) {
+                if (item.name == name) {
+                    std::memcpy(guid, item.guid, 16);
+                    if (slot) {
+                        *slot = item.slot;
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        nlohmann::json ColorsJson(const Game::SlotColors &colors) {
+            nlohmann::json out = nlohmann::json::array();
+            for (const auto &c : colors.color) {
+                out.push_back({c[0], c[1], c[2]});
+            }
+            return out;
+        }
+
+        // Character.getItemColors(item): {colors, original}: four [r, g, b] each (linear, 0..1 mostly), now and as
+        // the game made them; null for an item without colours (hair, eye, skin, paint colour items have them).
+        void GetItemColors(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 1 || !args[0]->IsString()) {
+                Throw(isolate, "Character.getItemColors: expected an item name");
+                return;
+            }
+            const v8::String::Utf8Value name(isolate, args[0]);
+            uint8_t guid[16];
+            Game::SlotColors now, original;
+            if (!GuidOfItem(*name, guid) || !Game::ReadItemColors(guid, now, false) || !Game::ReadItemColors(guid, original, true)) {
+                args.GetReturnValue().SetNull();
+                return;
+            }
+            args.GetReturnValue().Set(FromJson(isolate, {{"colors", ColorsJson(now)}, {"original", ColorsJson(original)}}));
+        }
+
+        // Character.setItemColors(item, colors | null): that item's colours on this game (null: the game's), for
+        // every character wearing it, who wears it again to show them. True if done.
+        void SetItemColors(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 2 || !args[0]->IsString()) {
+                Throw(isolate, "Character.setItemColors: expected (item name, colors or null)");
+                return;
+            }
+            const v8::String::Utf8Value name(isolate, args[0]);
+            uint8_t guid[16];
+            if (!GuidOfItem(*name, guid)) {
+                args.GetReturnValue().Set(false);
+                return;
+            }
+            bool ok = false;
+            if (args[1]->IsNullOrUndefined()) {
+                ok = Game::WriteItemColors(guid, nullptr);
+            }
+            else {
+                const auto in = ToJson(isolate, args[1]);
+                Game::SlotColors colors;
+                if (!Game::ReadItemColors(guid, colors, false)) {
+                    args.GetReturnValue().Set(false);
+                    return;
+                }
+                colors.hasRoughness = false;
+                for (size_t c = 0; in.is_array() && c < in.size() && c < 4; ++c) {
+                    for (size_t k = 0; in[c].is_array() && k < in[c].size() && k < 3; ++k) {
+                        if (in[c][k].is_number()) {
+                            colors.color[c][k] = std::clamp(in[c][k].get<float>(), 0.0f, 4.0f);
+                        }
+                    }
+                }
+                ok = Game::WriteItemColors(guid, &colors);
+            }
+            if (ok) {
+                uint64_t g[2];
+                std::memcpy(g, guid, 16);
+                char line[64];
+                std::snprintf(line, sizeof(line), "s reequipitem %016llX%016llX\n", static_cast<unsigned long long>(g[0]), static_cast<unsigned long long>(g[1]));
+                LiveConsole::Submit(line);
+            }
+            args.GetReturnValue().Set(ok);
+        }
+
         // --- Human ---
 
         void GetParts(const v8::FunctionCallbackInfo<v8::Value> &args) {
@@ -232,7 +320,8 @@ namespace AvatarMP::Core::ScriptNatives {
     } // namespace
 
     void Register(v8::Isolate *isolate, v8::Local<v8::Context> context) {
-        Object(isolate, context, "Character", {{"isReady", Guarded<IsReady>}, {"getCatalog", Guarded<GetCatalog>}, {"getLook", Guarded<GetLook>}, {"setLook", Guarded<SetLook>}});
+        Object(isolate, context, "Character", {{"isReady", Guarded<IsReady>}, {"getCatalog", Guarded<GetCatalog>}, {"getLook", Guarded<GetLook>}, {"setLook", Guarded<SetLook>},
+            {"getItemColors", Guarded<GetItemColors>}, {"setItemColors", Guarded<SetItemColors>}});
         Object(isolate, context, "Human", {{"getParts", Guarded<GetParts>}, {"play", Guarded<Play>}, {"stop", Guarded<Stop>}, {"isPlaying", Guarded<IsPlaying>}});
         Object(isolate, context, "Camera", {{"portrait", Guarded<Portrait>}});
         Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});

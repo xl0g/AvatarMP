@@ -2,13 +2,15 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace AvatarMP::Game {
-    // Colours of the customization features the local character wears (docs/re/customization_colors.md).
-    // A colour feature (hair colour, eye colour, skin colour...) is an item whose type carries its colours:
-    // itemType+0x1A8 -> customization data, +0x40 -> four RGB colours, +0x48 -> four roughness values. The
-    // character shaders read them through Blue:Customization:GetCustomizationSlotColorData. Edits change the
-    // item type, so every character wearing that item on this game; RestoreSlotColors puts the game's back.
+    // Colours of customization features (docs/re/customization_colors.md). A colour feature (hair colour, eye
+    // colour, skin colour...) is an item whose type carries its colours: itemType+0x1A8 -> customization data,
+    // +0x40 -> four RGB colours, +0x48 -> four roughness values. A character reads them when it puts the item
+    // on. The client realm has item type objects of its own: those are the ones characters draw with, and the
+    // ones written here. Edits change the item type, so every character wearing that item on this game; the
+    // game's colours are kept to restore them.
     struct SlotColors {
         float color[4][3] {};
         float roughness[4] {};
@@ -24,11 +26,21 @@ namespace AvatarMP::Game {
     // The colours of the item worn in that slot by the local character; its instance name in item. False when
     // nothing is worn there or it has no colours. Any thread (guarded reads).
     bool ReadSlotColors(uint32_t slot, SlotColors &out, std::string *item = nullptr);
-    // Written over the worn item's (the game's kept to restore them).
+    // Written over the worn item's.
     bool WriteSlotColors(uint32_t slot, const SlotColors &in);
+
+    // By item type GUID (16 bytes): its colours now, or as the game made them (original). Any thread.
+    bool ReadItemColors(const uint8_t *guid, SlotColors &out, bool original);
+    // Its colours written (nullptr: the game's back). Characters wearing it show them once worn again
+    // (ReequipWearers). Any thread.
+    bool WriteItemColors(const uint8_t *guid, const SlotColors *in);
+
     // The game's colours back on every item type changed here.
     void RestoreSlotColors();
     // The item worn in that slot by this server agent taken off and worn again: the character's replica
-    // reads its colours again (they are read at equip time). Game's server thread.
+    // reads its colours again. Game's server thread.
     bool ReequipSlot(uintptr_t serverAgent, uint32_t slot);
+    // Every one of these server agents wearing an item of that type (feature slots) wears it again. Returns
+    // how many. Game's server thread.
+    int ReequipWearers(const std::vector<uintptr_t> &serverAgents, const uint8_t *guid);
 } // namespace AvatarMP::Game

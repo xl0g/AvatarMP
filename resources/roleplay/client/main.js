@@ -94,6 +94,52 @@ function wear(character) {
     if (character.navi) Character.setLook(character.navi, true);
 }
 
+// --- Custom colours (server: rp:colors) ---
+// The table {item: four [r, g, b]} of everyone's carriers, written on this game; items dropped from it get
+// the game's colours back. The creator previews colours on our own picks (previewed), put back on close.
+let colorTable = {};     // as the server last sent it
+let appliedColors = {};  // item -> JSON of what we wrote
+const previewed = new Set();
+const previewTimers = {};
+function applyColorTable() {
+    let missing = false;
+    for (const [item, colors] of Object.entries(colorTable)) {
+        const key = JSON.stringify(colors);
+        if (appliedColors[item] === key) continue;
+        if (Character.setItemColors(item, colors)) appliedColors[item] = key;
+        else missing = true; // the catalog not read yet
+    }
+    for (const item of Object.keys(appliedColors)) {
+        if (!(item in colorTable)) {
+            Character.setItemColors(item, null);
+            delete appliedColors[item];
+        }
+    }
+    if (missing) setTimeout(applyColorTable, 2000);
+}
+// The previews undone: each previewed item back to the table's colours or the game's.
+function endColorPreview() {
+    for (const item of previewed) {
+        clearTimeout(previewTimers[item]);
+        if (item in colorTable) {
+            Character.setItemColors(item, colorTable[item]);
+            appliedColors[item] = JSON.stringify(colorTable[item]);
+        } else {
+            Character.setItemColors(item, null);
+        }
+    }
+    previewed.clear();
+}
+Events.on("rp:colors", (payload) => {
+    try {
+        colorTable = (parsed(payload) || {}).items || {};
+    } catch (e) {
+        console.log(`[ROLEPLAY] bad colours: ${e}`);
+        return;
+    }
+    whenReady(applyColorTable);
+});
+
 // Page events (callEvent) arrive parsed; accept JSON text too.
 const parsed = (payload) => (typeof payload === "string" ? JSON.parse(payload) : payload);
 
@@ -111,6 +157,7 @@ function frame({ zoom = 0, orbit = 0, species = "navi" }) {
 }
 
 function closeCreator() {
+    endColorPreview();
     Camera.portrait(false);
     if (view >= 0) {
         Web.destroyView(view);
@@ -153,6 +200,7 @@ function openCreator(data) {
             firstJoin: !!opening.firstJoin,
             species: saved.species || (Human.isPlaying() ? "human" : "navi"),
             identity: saved.identity || null,
+            colors: (saved.navi && saved.navi.colors) || {},
             navi: {
                 // A saved human keeps an empty Na'vi part ({}): the look worn then, not an empty one.
                 male: savedNavi ? savedNavi.male : look.male,
@@ -184,6 +232,20 @@ function openCreator(data) {
     }));
     Web.on(view, "human", (payload) => safely("human preview", payload, (look) => {
         if (look.bottom) playHuman(humanParts(look));
+    }));
+
+    // Custom colours: the game's colours of an item, for the page's pickers; previews of new ones.
+    Web.on(view, "colorsOf", (payload) => safely("colour query", payload, ({ slot, item }) => {
+        Web.emit(view, "rp:itemColors", { slot, item, info: Character.getItemColors(String(item)) });
+    }));
+    Web.on(view, "colors", (payload) => safely("colour preview", payload, ({ item, colors }) => {
+        item = String(item);
+        previewed.add(item);
+        clearTimeout(previewTimers[item]);
+        // At most one write (and the character wearing it again) per 200 ms while a picker is dragged.
+        previewTimers[item] = setTimeout(() => {
+            Character.setItemColors(item, colors || (item in colorTable ? colorTable[item] : null));
+        }, 200);
     }));
 
     Web.on(view, "camera", (payload) => {

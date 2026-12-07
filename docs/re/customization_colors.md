@@ -21,5 +21,17 @@ red, skin violet).
 Code: `game/customization.{h,cpp}`; console `slotcolor <slot> [i r g b]`, `s reequip <slot>`,
 `slotcolors restore`; F5 studio, "Character colours".
 
-Edits change the item type, so every character wearing that item on this game. Per-player colours in
-multiplayer need each player's colours carried by an item nobody else wears (open).
+Edits change the item type, so every character wearing that item on this game.
+
+## Multiplayer (resources/roleplay)
+
+Scripts get `Character.getItemColors(item)` ({colors, original}) and `Character.setItemColors(item,
+colors | null)`: the client item type found by GUID in the client realm's database
+(`*(*(base+0x98ADBB8)+0x218)`, same lookup `0x1423C0630`), written, then `s reequipitem <guid>` wears it
+again on our server agent and every remote character wearing it.
+
+The roleplay server gives each player with custom colours a carrier per slot, an item of that slot no
+other online player wears (10 eye colours, 8 skin colours, 65 hair colours), wears the character with its
+carriers in place of its picks, and sends every client `rp:colors` {carrier: colours}. Clients write the
+table and give items dropped from it their game colours back. More players with custom colours than
+carriers: the extra ones show their pick's own colour.

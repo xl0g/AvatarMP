@@ -1148,6 +1148,21 @@ namespace AvatarMP::Game {
         return false;
     }
 
+    uintptr_t FindClientItemType(const uint8_t *guid) {
+        Resolve();
+        if (!gFn.findType) {
+            return 0;
+        }
+        __try {
+            const uintptr_t realm = *reinterpret_cast<const uintptr_t *>(gBase + 0x98ADBB8);
+            const uintptr_t database = realm ? *reinterpret_cast<const uintptr_t *>(realm + 0x218) : 0;
+            return database ? gFn.findType(database, guid) : 0;
+        }
+        __except (AVATARMP_EXCEPT) {
+            return 0;
+        }
+    }
+
     uintptr_t FindItemType(const uint8_t *guid) {
         Resolve();
         if (!gFn.findType) {

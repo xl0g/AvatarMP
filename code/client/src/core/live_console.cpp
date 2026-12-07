@@ -1484,6 +1484,17 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 const uint32_t slot = static_cast<uint32_t>(std::strtoul(words[1].c_str(), nullptr, 0));
                 Out("  reequip %u: %s", slot, Game::ReequipSlot(ServerAgentOfLocal(), slot) ? "ok" : "FAILED");
             }
+            else if (cmd == "reequipitem" && words.size() > 1 && words[1].size() == 32) {
+                // s reequipitem <item type GUID>: our character and every remote one wearing it wear it again
+                uint64_t g[2] {std::stoull(words[1].substr(0, 16), nullptr, 16), std::stoull(words[1].substr(16), nullptr, 16)};
+                uint8_t guid[16];
+                std::memcpy(guid, g, 16);
+                std::vector<uintptr_t> agents {ServerAgentOfLocal()};
+                for (const auto &character : Game::LastNativeCharacters()) {
+                    agents.push_back(character.agent);
+                }
+                Out("  %d worn again", Game::ReequipWearers(agents, guid));
+            }
             else if (cmd == "slotcolors" && words.size() > 1 && words[1] == "restore") {
                 Game::RestoreSlotColors();
                 Out("  restored");

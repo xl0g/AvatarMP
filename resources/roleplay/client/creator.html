@@ -82,6 +82,10 @@
   .swatch i { display: block; width: 2.8rem; height: 2.8rem; margin: 0 auto 0.35rem; border-radius: 50%; border: 2px solid transparent; outline: 1px solid var(--line); }
   .swatch.on { color: var(--fg); }
   .swatch.on i { border-color: var(--panel); outline: 2px solid var(--accent); }
+  .colors { margin: 0.8rem 0 0.4rem; display: flex; flex-direction: column; gap: 0.8rem; }
+  .swatch input[type=color] { display: block; width: 2.8rem; height: 2.8rem; margin: 0 auto 0.35rem; padding: 0; border: none; border-radius: 50%; outline: 1px solid var(--line); background: none; cursor: pointer; }
+  .swatch input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+  .swatch input[type=color]::-webkit-color-swatch { border: none; border-radius: 50%; }
 
   .sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 0.3rem 1.4rem; }
   .slider { display: grid; grid-template-columns: 1fr 2.2rem; align-items: center; gap: 0.1rem 0.5rem; font-size: 0.82rem; color: var(--muted); }
@@ -336,6 +340,61 @@
     }
   }
 
+  // Custom colours (eyes, hair, skin): four linear RGB values on the picked item, shown as sRGB pickers.
+  // The game's own colours of an item come from the script (rp:itemColors) and seed the pickers.
+  const COLOR_SLOTS = ['17', '19', '21'];
+  const itemColors = {}; // item -> {colors, original} or null
+  const toSrgb = v => { v = Math.max(0, Math.min(1, v)); return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055; };
+  const toLinear = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  const hex = rgb => '#' + rgb.map(v => Math.round(toSrgb(v) * 255).toString(16).padStart(2, '0')).join('');
+  const fromHex = h => [1, 3, 5].map(i => Math.round(toLinear(parseInt(h.substr(i, 2), 16) / 255) * 10000) / 10000);
+  function previewColors(slot, item) {
+    if (item) send('colors', { item, colors: state.colors[slot] || null });
+  }
+  function colorEditor(parent, slot) {
+    const item = state.navi.chosen[slot];
+    if (!item) return;
+    if (!(item in itemColors)) { itemColors[item] = undefined; send('colorsOf', { slot, item }); }
+    const info = itemColors[item];
+    const box = el('div', 'colors');
+    const seg = el('div', 'seg');
+    const custom = !!state.colors[slot];
+    [['Game colour', false], ['Custom', true]].forEach(([text, on]) => {
+      const b = el('button', custom === on ? 'on' : '', text);
+      b.onclick = () => {
+        if (on === custom) return;
+        if (on) {
+          if (!info) { toast('Reading the colours…'); return; }
+          state.colors[slot] = info.original.map(c => c.slice());
+        } else delete state.colors[slot];
+        previewColors(slot, item);
+        render();
+      };
+      seg.append(b);
+    });
+    box.append(seg);
+    if (custom) {
+      // The tones the item uses (the game's left at black are not used).
+      const used = info ? info.original.map((c, i) => c.some(v => v > 0) ? i : -1).filter(i => i >= 0) : [0, 1, 2, 3];
+      const row = el('div', 'swatches');
+      (used.length ? used : [0, 1, 2, 3]).forEach(i => {
+        const label = el('label', 'swatch');
+        const input = document.createElement('input');
+        input.type = 'color'; input.value = hex(state.colors[slot][i]);
+        input.oninput = () => { state.colors[slot][i] = fromHex(input.value); previewColors(slot, item); };
+        label.append(input, el('span', '', 'Tone ' + (i + 1)));
+        row.append(label);
+      });
+      box.append(row);
+    }
+    parent.append(box);
+  }
+  window.addEventListener('rp:itemColors', e => {
+    const r = e.detail || {};
+    itemColors[r.item] = r.info || null;
+    if (state) render();
+  });
+
   function groupOf(name) { return (data.navi.groups || []).filter(g => g.name === name); }
 
   function pageNaviGroups(page, groups) {
@@ -343,7 +402,14 @@
       groupOf(name).forEach(g => {
         group(page, GROUPS[name] || name, g.items.length + ' options');
         const items = g.items.map(i => ({ id: i.id, text: label(i, name) }));
-        tiles(page, items, state.navi.chosen[g.slot] || '', id => { state.navi.chosen[g.slot] = id; render(); }, { none: g.optional });
+        tiles(page, items, state.navi.chosen[g.slot] || '', id => {
+          // Custom colours follow the pick: the old item gets its own back, the new one ours.
+          const before = state.navi.chosen[g.slot];
+          state.navi.chosen[g.slot] = id;
+          if (state.colors[g.slot] && before !== id) { if (before) send('colors', { item: before, colors: null }); previewColors(g.slot, id); }
+          render();
+        }, { none: g.optional });
+        if (COLOR_SLOTS.includes(g.slot)) colorEditor(page, g.slot);
       });
     });
   }
@@ -510,7 +576,7 @@
         add('Body', state.navi.male ? 'Male' : 'Female');
         Object.keys(GROUPS).forEach(name => groupOf(name).forEach(g => {
           const it = g.items.find(i => i.id === state.navi.chosen[g.slot]);
-          if (it) add(GROUPS[name], label(it, name));
+          if (it) add(GROUPS[name], label(it, name) + (state.colors[g.slot] ? ' · custom colour' : ''));
         }));
       }
       else {
@@ -574,6 +640,7 @@
     if (steps()[step].id !== 'confirm') { step++; render(); return; }
     if (!identityOk()) { step = 1; render(); toast('Your identity is not complete.'); return; }
     if (state.species === 'human' && !state.human.bottom) { toast('Pick trousers first.'); return; }
+    for (const slot of Object.keys(state.colors)) if (!state.navi.chosen[slot]) delete state.colors[slot];
     $('next').disabled = true;
     $('next').textContent = 'Entering…';
     send('save', state);
@@ -589,6 +656,7 @@
       navi: { male: json.navi.male ? 1 : 0, face: (json.navi.face || []).slice(0, 18), chosen: Object.assign({}, json.navi.chosen || {}) },
       human: Object.assign({ tone: 'cau', torso: '01', top: '', bottom: '', mask: '', hair: '' }, json.human.chosen || {}),
       identity: Object.assign({ first: '', last: '', age: 24, clan: '' }, json.identity || {}),
+      colors: JSON.parse(JSON.stringify(json.colors || {})),
     };
     if (!state.identity.age) state.identity.age = 24;
     while (state.navi.face.length < 18) state.navi.face.push(0.5);
@@ -596,6 +664,8 @@
     $('title').textContent   = json.firstJoin ? 'Create your character' : 'Edit your character';
     sentSpecies = state.species;
     sentNavi    = JSON.stringify(state.navi); // what the character wears now
+    // Saved custom colours shown on our picks (the character wears them on carriers until a pick changes).
+    COLOR_SLOTS.forEach(slot => { if (state.colors[slot]) previewColors(slot, state.navi.chosen[slot]); });
     $('next').disabled = false;
     step = 0;
     render();
