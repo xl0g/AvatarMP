@@ -35,6 +35,10 @@
 
 namespace AvatarMP::Core::GameModule {
     namespace {
+        void (*gReloadedListener)() = nullptr;
+    } // namespace
+
+    namespace {
         constexpr const char *kModuleName       = "AvatarMPGame.dll";
         constexpr ULONGLONG kTickWaitMs         = 5000; // the server tick leaving the module
         constexpr DWORD kQuietMs                = 150;  // other hooked threads leaving it
@@ -164,6 +168,9 @@ namespace AvatarMP::Core::GameModule {
             Load();
             Init();
             Trace("game module: reloaded in %llu ms", GetTickCount64() - from);
+            if (gReloadedListener) {
+                gReloadedListener();
+            }
         }
         // The module by its full path (AvatarMP/, beside this DLL), whatever the DLL search path is
         // by then (the proxy sets it, the Framework's helpers may change it).
@@ -191,6 +198,10 @@ namespace AvatarMP::Core::GameModule {
             GetModuleFileNameA(module, path, sizeof(path));
         }
         Trace("game module: %s at %p", module ? path : "NOT LOADED", reinterpret_cast<void *>(module));
+    }
+
+    void SetReloadedListener(void (*listener)()) {
+        gReloadedListener = listener;
     }
 
     void Init() {

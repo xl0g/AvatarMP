@@ -9,6 +9,8 @@
 #include <graphics/renderer.h>
 #include <external/imgui/wrapper.h>
 #include <logging/logger.h>
+
+#include "shared/streamed_assets_policy.h"
 #include <utils/hooking/hook_function.h>
 
 #include "core/application.h"
@@ -236,6 +238,8 @@ namespace {
         opts.modVersion      = AvatarMP::Version::rel;
 #ifdef AVATARMP_RPC_IDENTIFIER_SALT
         opts.rpcIdentifierSalt = AVATARMP_RPC_IDENTIFIER_SALT;
+        // The server's props/ and mods/ asset paks, checked as the server built them (docs/design/streamed_assets.md).
+        opts.assetPakPolicy = std::make_shared<AvatarMP::Shared::StreamedAssetPolicy>();
 #endif
 
         AvatarMP::Core::Trace("starting the Framework client: swap chain %p (%u buffers, %ux%u), window %p, queue %p from %s", swapChain, desc.BufferCount, desc.BufferDesc.Width, desc.BufferDesc.Height, desc.OutputWindow, queue, source);

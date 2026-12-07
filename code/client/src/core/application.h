@@ -42,6 +42,8 @@ namespace AvatarMP::Core {
 
         void OnConnectionFinalized(float serverTickRate) override;
         void OnConnectionClosed() override;
+        // The server's props/ and mods/ asset paks landed or changed (features/assets/streamed_assets.h).
+        void OnResourceAssetPaksChanged() override;
 
         Framework::Input::IInput *GetBaseInput() const override {
             return _input.get();

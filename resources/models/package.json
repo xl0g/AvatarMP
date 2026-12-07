@@ -1,0 +1,9 @@
+{
+  "name": "models",
+  "version": "0.1.0",
+  "description": "Props of our own (props/) and game file replacements (mods/), sent to every player as asset paks (docs/design/streamed_assets.md)",
+  "mafiahub": {
+    "server": "server/main.js",
+    "priority": 5
+  }
+}

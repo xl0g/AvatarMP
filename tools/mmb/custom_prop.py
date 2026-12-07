@@ -35,7 +35,7 @@ def unique_id(data, slot):
     return bytes(out)
 
 
-def make(game, ident, model, template='cup'):
+def make(game, ident, model, template='cup', resource=None):
     t = TEMPLATES[template]
     ident = ident.lower()
     assert ident.isalnum() and 1 <= len(ident) <= 7, 'id: 1 to 7 letters or digits'
@@ -72,6 +72,19 @@ def make(game, ident, model, template='cup'):
         # One entry holding every mip: the streamer never reads the bigger entries of our paths.
         files[fmt(t['textures'], kind)] = stf.single_entry(open(path, 'rb').read())
         os.remove(path)
+    if resource:
+        # A server resource's props lane (docs/design/streamed_assets.md): lowercase names, the empty liquid plane
+        # beside them, prop.txt with {dir} for the folder the client unpacks them to.
+        out = os.path.join(resource, 'props', ident)
+        os.makedirs(out, exist_ok=True)
+        files = {k.lower(): v for k, v in files.items()}
+        files['_no_liquid.mmb'] = read('no_liquid.mmb')
+        script = ['assets map %s {dir}\\%s' % ('pr_msv_2338_z.mmb' if k == '_no_liquid.mmb' else k, k) for k in files]
+        script.append('s propnew %s %s %s%s.mgraphobject' % (name, t['prop'], GRAPH_DIR, name))
+        for served, data in files.items():
+            open(os.path.join(out, served), 'wb').write(data)
+        open(os.path.join(out, 'prop.txt'), 'w').write('\n'.join(script) + '\n')
+        return name, sorted(files)
     script = []
     for served, data in files.items():
         open(os.path.join(out, served), 'wb').write(data)
@@ -84,6 +97,12 @@ def make(game, ident, model, template='cup'):
 
 
 if __name__ == '__main__':
-    game, ident, model = sys.argv[1:4]
-    name, files = make(game, ident, model, sys.argv[4] if len(sys.argv) > 4 else 'cup')
+    args = sys.argv[1:]
+    resource = None
+    if '--resource' in args:
+        i = args.index('--resource')
+        resource = args[i + 1]
+        del args[i:i + 2]
+    game, ident, model = args[:3]
+    name, files = make(game, ident, model, args[3] if len(args) > 3 else 'cup', resource)
     print(name, files)

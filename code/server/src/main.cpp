@@ -1,8 +1,11 @@
 #include <cstdlib>
 #include "core/server.h"
 
+#include <memory>
+
 #include "shared/constants.h"
 #include "shared/register_entities.h"
+#include "shared/streamed_assets_policy.h"
 #include "shared/version.h"
 
 #include <logging/logger.h>
@@ -25,6 +28,8 @@ int main(int argc, char **argv) {
     opts.rpcIdentifierSalt = AVATARMP_RPC_IDENTIFIER_SALT;
 #endif
     opts.enableSignals = true;
+    // Resources' props/ and mods/ folders reach every client as asset paks (docs/design/streamed_assets.md).
+    opts.assetPakPolicy = std::make_shared<AvatarMP::Shared::StreamedAssetPolicy>();
     // Resources reloaded when their files change, on the server and on every client
     // (scripts/run_server.sh sets it; leave it unset on a public server).
     opts.developmentMode = std::getenv("AVATARMP_DEV_RESOURCES") != nullptr;

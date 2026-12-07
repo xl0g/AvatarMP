@@ -13,6 +13,8 @@ namespace AvatarMP::Core::GameModule {
     void Init();
     // Main thread, every frame: the module's per-frame poll, and a reload when one is asked for.
     void Poll();
+    // Called after each reload, once the new module runs (what it only kept in memory registered again).
+    void SetReloadedListener(void (*listener)());
 
     // Held while the game's server tick runs our code (features/player/player_hooks.cpp): a reload
     // waits for none to be held before it unloads the module.

@@ -8,6 +8,7 @@
 #include "features/player/player.h"
 #include "call_trace.h"
 #include "game_module.h"
+#include "features/assets/streamed_assets.h"
 #include "live_console.h"
 #include "project_path.h"
 #include "checks.h"
@@ -187,6 +188,7 @@ namespace AvatarMP::Core {
         Game::InitSessionStart();
         // The game module's Init (core/game_module.h: again after each reload).
         GameModule::Init();
+        GameModule::SetReloadedListener(&Features::Assets::Reapply);
         if (auto *net = GetNetworkingEngine()->GetNetworkClient()) {
             // Done to our own character by the server's commands (/tp, /heal, /revive).
             net->RegisterRPC<Shared::RPC::PlayerAction>([](const Shared::RPC::PlayerAction &action, MafiaNet::Packet *) {
@@ -1921,6 +1923,10 @@ namespace AvatarMP::Core {
             _gizmoDragging = false;
             commit();
         }
+    }
+
+    void Application::OnResourceAssetPaksChanged() {
+        Features::Assets::Install();
     }
 
     void Application::DrawMaterialStudio() {
