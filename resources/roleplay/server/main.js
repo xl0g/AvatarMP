@@ -118,7 +118,7 @@ function checkColors(colors) {
 // A colour lives on an item type, the same for every character wearing that item. So each player with
 // custom colours wears a "carrier" in that slot that no other player here wears, and every client gets
 // the table {carrier item: colours} (rp:colors) and writes it on its own game (Character.setItemColors).
-const COLOR_SLOTS = ["17", "19", "21"]; // eyes, hair, skin
+const COLOR_SLOTS = ["17", "19", "21", "24"]; // eyes, hair, skin, warpaint colour (set from the paint page)
 // Warpaint of a player's own: a mask lives on a paint item type, so it rides on a carrier too.
 const PAINT_SLOTS = { 22: "head", 23: "body" }; // face paint item, body paint item
 const range = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}${String(i + 1).padStart(3, "0")}`);
@@ -129,6 +129,8 @@ const CARRIERS = {
     21: range("item_customization_player_skin_color_", 8),
     22: range("item_customization_player_warpaint_face_", 22)
         .concat(["mtx_pack002", "mtx_pack012", "mtx_pack030", "mtx_pack032", "mtx_pack034", "secops", "trailer", "zeswanomad"].map((n) => `item_customization_player_warpaint_face_${n}`)),
+    24: range("item_customization_player_warpaint_color_", 24)
+        .concat(["mtx_pack002", "mtx_pack012", "mtx_pack030", "mtx_pack032", "mtx_pack034", "secops", "trailer", "zeswanomad"].map((n) => `item_customization_player_warpaint_color_${n}`)),
     23: range("item_customization_player_warpaint_body_", 40)
         .concat(["mtx_pack002", "mtx_pack012", "mtx_pack030", "mtx_pack032", "mtx_pack034", "secops", "zeswanomad"].map((n) => `item_customization_player_warpaint_body_${n}`)),
 };
@@ -271,6 +273,8 @@ Events.onClient("rp:save", (player, state) => {
     }
     const before = load(account);
     if (character.species === "navi" && before && before.navi && before.navi.paint) character.navi.paint = before.navi.paint;
+    // The warpaint colour is the paint page's, which the creator does not show.
+    if (character.species === "navi" && before && before.navi && (before.navi.colors || {})["24"]) character.navi.colors["24"] = before.navi.colors["24"];
     const { identity } = character;
     upsertCharacter.run(account, identity.first, identity.last, identity.age, identity.clan, character.species,
         JSON.stringify(character.navi), JSON.stringify(character.human), Date.now());
@@ -308,6 +312,14 @@ Events.onClient("rp:paint", (player, payload) => {
         }
     }
     character.navi.paint = next;
+    // The paint's colour: four [r, g, b] for the slot 24 item (one carrier of ours, as the other colours).
+    if ("colors" in paint) {
+        const colors = Object.assign({}, character.navi.colors || {});
+        const checked = checkColors({ 24: paint.colors });
+        if (checked["24"]) colors["24"] = checked["24"];
+        else delete colors["24"];
+        character.navi.colors = colors;
+    }
     updateNavi.run(JSON.stringify(character.navi), Date.now(), account);
     online.set(keyOf(player), { player, character });
     console.log(`[ROLEPLAY] ${account} painted: ${Object.keys(next).join(", ") || "none"}`);
@@ -316,7 +328,8 @@ Events.onClient("rp:paint", (player, payload) => {
 });
 Events.onClient("rp:paintMine", (player) => {
     const character = load(player.accountId);
-    send(player, "rp:paintMine", (character && character.navi && character.navi.paint) || {});
+    const navi = (character && character.navi) || {};
+    send(player, "rp:paintMine", Object.assign({}, navi.paint || {}, { colors: (navi.colors || {})["24"] || null }));
 });
 Events.onClient("rp:paintGet", (player, payload) => {
     let hash;

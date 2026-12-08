@@ -412,6 +412,7 @@ function endPaintPreview() {
 }
 function closePaint() {
     endPaintPreview();
+    endColorPreview();
     Camera.portrait(false);
     if (paintView >= 0) {
         Web.destroyView(paintView);
@@ -437,7 +438,7 @@ function openPaint(saved) {
             return info && info.colors ? info.colors[k] : null;
         };
         Web.emit(view, "rp:paintSetup", {
-            colors: { skin: first(chosen["21"], 0), c0: first(chosen["24"], 0), c1: first(chosen["24"], 2) },
+            colors: { skin: first(chosen["21"], 0), paint: (saved && saved.colors && saved.colors[0]) || first(chosen["24"], 0) },
             saved: saved || {},
         });
         const sex = look.male === false ? ["female", "f"] : ["male", "m"];
@@ -446,7 +447,6 @@ function openPaint(saved) {
                                     ["head", `${root}/head/${sex[0]}/p_head_01_${sex[1]}/p_head_01_${sex[1]}.mmb`]]) {
             Web.emit(view, "rp:paintModel", { part, mmb: Native.call("paint.model", path) });
         }
-        frame({ zoom: 0, orbit: 0, species: "navi" });
     });
     // The page skins the meshes with our character's drawn bones and projects the brush with the game's
     // camera (game/paint_pose.h): bone names once, then the pose every frame it asks.
@@ -456,7 +456,20 @@ function openPaint(saved) {
     Web.on(view, "pose", (payload) => safely("paint pose", payload, (indices) => {
         Web.emit(view, "rp:paintPose", { pose: Native.call("paint.pose", JSON.stringify(indices)) });
     }));
-    Web.on(view, "camera", (payload) => safely("paint camera", payload, (c) => frame(Object.assign({ species: "navi" }, c))));
+    // The page's camera: {distance, look (height aimed at, m), orbit (radians)}; the character right of the panel.
+    Web.on(view, "camera", (payload) => safely("paint camera", payload, (c) => {
+        const distance = Math.max(0.25, Math.min(6, Number(c.distance) || 4));
+        const look = Math.max(0.1, Math.min(3.2, Number(c.look) || 1.45));
+        Camera.portrait(true, { distance, height: look + 0.06 * distance, look, side: 0.33 * distance, orbit: Number(c.orbit) || 0 });
+    }));
+    // The paint's colour: four [r, g, b] on the worn slot 24 item, here only until saved.
+    Web.on(view, "paintColor", (payload) => safely("paint colour", payload, ({ colors }) => {
+        const item = ((Character.getLook() || {}).chosen || {})["24"];
+        if (!item || !Array.isArray(colors)) return;
+        previewed.add(item);
+        pendingColors[item] = colors;
+        if (!previewTimers[item]) flushColors(item);
+    }));
     const safely = (what, payload, fn) => {
         try {
             fn(parsed(payload));
@@ -474,7 +487,7 @@ function openPaint(saved) {
     }));
     Web.on(view, "previewOff", () => endPaintPreview());
     Web.on(view, "save", (payload) => safely("paint save", payload, (masks) => {
-        Events.emitServer("rp:paint", { head: masks.head || null, body: masks.body || null });
+        Events.emitServer("rp:paint", { head: masks.head || null, body: masks.body || null, colors: masks.colors || null });
     }));
     Web.on(view, "close", () => closePaint());
 }

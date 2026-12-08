@@ -8,6 +8,7 @@
 #include "warpaint.h"
 
 #include "core/project_path.h"
+#include "core/trace.h"
 
 #include <nlohmann/json.hpp>
 
@@ -204,6 +205,9 @@ namespace AvatarMP::Game {
             std::vector<uint8_t> rg;
             int side = 0;
             std::string error;
+            const bool live = in.value("live", false);
+            LARGE_INTEGER t0, t1, t2, hz;
+            QueryPerformanceCounter(&t0);
             if (in.contains("png") && in["png"].is_string()) {
                 std::vector<uint8_t> png;
                 if (!FromBase64(in["png"].get<std::string>(), png)) {
@@ -213,7 +217,16 @@ namespace AvatarMP::Game {
                     return "error: " + error;
                 }
             }
-            if (!SetItemPaint(guid, which, rg, side, &error, in.value("live", false))) {
+            QueryPerformanceCounter(&t1);
+            const bool set = SetItemPaint(guid, which, rg, side, &error, live);
+            QueryPerformanceCounter(&t2);
+            QueryPerformanceFrequency(&hz);
+            static uint32_t count = 0;
+            if (live && count++ % 10 == 0) {
+                Core::Trace("paint.set: %s %d², png %zu chars: decode %.1f ms, encode and write %.1f ms", part.c_str(), side, in.contains("png") && in["png"].is_string() ? in["png"].get_ref<const std::string &>().size() : 0,
+                    (t1.QuadPart - t0.QuadPart) * 1000.0 / hz.QuadPart, (t2.QuadPart - t1.QuadPart) * 1000.0 / hz.QuadPart);
+            }
+            if (!set) {
                 return "error: " + error;
             }
             return "ok";

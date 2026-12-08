@@ -12,6 +12,7 @@
 #include "core/trace.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -287,7 +288,7 @@ namespace AvatarMP::Game {
                 if (out) {
                     std::fclose(out);
                 }
-                *error = "mask not written";
+                *error = "mask not written (" + std::to_string(errno) + ", " + std::to_string(GetLastError()) + ")";
                 return false;
             }
             std::fclose(out);

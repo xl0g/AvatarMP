@@ -48,8 +48,10 @@
   <span class="label">Tool</span>
   <div class="seg" id="tool"><button data-v="paint" class="on">Brush</button><button data-v="erase">Eraser</button></div>
 
-  <span class="label">Layer</span>
-  <div class="seg" id="layer"><button data-v="0" class="on"><span class="swatch" id="sw0"></span>Colour 1</button><button data-v="1"><span class="swatch" id="sw1"></span>Colour 2</button></div>
+  <span class="label">Paint</span>
+  <div class="seg" id="layer"><button data-v="1" class="on"><span class="swatch" id="sw1"></span>Your colour</button><button data-v="0"><span class="swatch" id="sw0"></span>Red streaks</button></div>
+  <div class="row"><span>Colour</span><input type="color" id="paintColor" value="#d8a040" style="flex:1;height:28px;border:1px solid var(--line);border-radius:6px;background:none;padding:1px"></div>
+  <div class="sub" style="margin:4px 0 0;font-size:11.5px">One colour for all your paint (the game's paint has one). The streaks are the game's own red pattern.</div>
 
   <span class="label">Brush</span>
   <div class="row"><span>Size</span><input type="range" id="size" min="2" max="250" value="40"><output id="sizeOut">40</output></div>
@@ -70,8 +72,8 @@
   <div class="buttons" style="margin-top:18px"><button class="btn" id="close">Close</button><button class="btn primary" id="save">Save</button></div>
 
   <div class="keys">
-    <b>Left drag</b> paint · <b>Right drag</b> turn around · <b>Wheel</b> zoom<br>
-    <b>B</b> brush · <b>E</b> eraser · <b>1</b> / <b>2</b> layer · <b>[</b> <b>]</b> size · <b>X</b> symmetry<br>
+    <b>Left drag</b> paint · <b>Right drag</b> turn around · <b>Middle drag</b> or <b>Shift + right drag</b> up / down · <b>Wheel</b> zoom<br>
+    <b>B</b> brush · <b>E</b> eraser · <b>1</b> colour / <b>2</b> streaks · <b>[</b> <b>]</b> size · <b>X</b> symmetry<br>
     <b>Ctrl+Z</b> undo · <b>Ctrl+Y</b> redo · <b>F</b> frame
   </div>
 </div>
@@ -325,7 +327,7 @@ out vec3 vN; out vec2 vUv; out vec3 vP;
 void main() { vN = aNrm; vUv = aUv; vP = aPos; gl_Position = uVP * vec4(aPos, 1.0); }`, `#version 300 es
 precision highp float;
 in vec3 vN; in vec2 vUv; in vec3 vP;
-uniform sampler2D uMask; uniform vec3 uSkin; uniform vec3 uCol0; uniform vec3 uCol1; uniform vec3 uEye; uniform float uAlpha;
+uniform sampler2D uMask; uniform vec3 uSkin; uniform vec3 uCol0; uniform vec3 uCol1; uniform vec3 uEye; uniform float uAlpha; uniform int uPaintOnly;
 out vec4 o;
 void main() {
   vec3 n = normalize(vN);
@@ -334,6 +336,13 @@ void main() {
   vec3 l = normalize(vec3(0.4, 0.8, 0.6));
   float d = 0.35 + 0.55 * max(dot(n, l), 0.0) + 0.25 * max(dot(n, v), 0.0);
   vec2 m = texture(uMask, vUv).rg;
+  if (uPaintOnly == 1) {
+    float a = max(m.r, m.g);
+    if (a < 0.01) discard;
+    vec3 p = (uCol0 * m.r + uCol1 * m.g) / max(m.r + m.g, 0.001);
+    o = vec4(pow(p * (0.55 + 0.45 * d), vec3(1.0 / 2.2)), 1.0) * a;
+    return;
+  }
   vec3 c = mix(uSkin, uCol0, m.r);
   c = mix(c, uCol1, m.g);
   o = vec4(pow(c * d, vec3(1.0 / 2.2)), 1.0) * uAlpha;
@@ -588,7 +597,7 @@ function onPose(text) {
   game.reversed = game.proj[14] > 0;
   const drawn = game.asked.map((_, k) => f.subarray(32 + k * 16, 48 + k * 16));
   for (const part of Object.values(parts)) if (part.ready && part.skin) skinPart(part, poseWorlds(part, drawn));
-  if (!game.on) { game.on = true; $('loading').style.display = 'none'; document.body.classList.add('overlay'); }
+  if (!game.on) { game.on = true; $('loading').style.display = 'none'; document.body.classList.add('overlay'); sendCamera(); }
   redraw();
 }
 setInterval(() => { if (game.waiting && performance.now() - game.lastPose > 500) game.waiting = false; askPose(); }, 30);
@@ -640,8 +649,9 @@ function frameAll() {
 // ---------------------------------------------------------------------------------------------
 // Drawing
 // ---------------------------------------------------------------------------------------------
+let strokeShownUntil = 0; // the stroke drawn here over the character until the game shows it
 let depthTex = null, depthFb = null, depthW = 0, depthH = 0;
-let colors = { skin: [0.25, 0.45, 0.75], c0: [0.85, 0.65, 0.2], c1: [0.12, 0.2, 0.75] };
+let colors = { skin: [0.25, 0.45, 0.75], c0: [0.32, 0.04, 0.03], c1: [0.7, 0.36, 0.05] };
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
@@ -671,18 +681,19 @@ function draw() {
   resize(); updateCamera();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, canvas.width, canvas.height);
-  const ghost = game.on ? ($('ghost').checked ? 0.45 : 0) : 1;
+  const strokeShown = game.on && !$('ghost').checked && (mode === 'paint' || performance.now() < strokeShownUntil);
+  const ghost = game.on ? ($('ghost').checked ? 0.45 : strokeShown ? 1 : 0) : 1;
   if (game.on) gl.clearColor(0, 0, 0, 0); else gl.clearColor(0.043, 0.063, 0.094, 1);
   gl.clearDepth(game.on && game.reversed ? 0 : 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.clearDepth(1);
   if (!ghost) return;
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(game.on && game.reversed ? gl.GREATER : gl.LESS); gl.disable(gl.CULL_FACE);
-  if (ghost < 1) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); } else gl.disable(gl.BLEND);
+  if (ghost < 1 || strokeShown) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); } else gl.disable(gl.BLEND);
   gl.useProgram(displayProg.p);
   const u = displayProg.u;
   gl.uniformMatrix4fv(u.uVP, false, viewProj);
   gl.uniform3fv(u.uSkin, colors.skin); gl.uniform3fv(u.uCol0, colors.c0); gl.uniform3fv(u.uCol1, colors.c1); gl.uniform3fv(u.uEye, eye);
-  gl.uniform1f(u.uAlpha, ghost);
+  gl.uniform1f(u.uAlpha, ghost); gl.uniform1i(u.uPaintOnly, strokeShown ? 1 : 0);
   gl.uniform1i(u.uMask, 0); gl.activeTexture(gl.TEXTURE0);
   for (const part of Object.values(parts)) {
     if (!part.ready || !part.visible) continue;
@@ -697,7 +708,7 @@ function redraw() { if (!drawQueued) { drawQueued = true; requestAnimationFrame(
 // ---------------------------------------------------------------------------------------------
 // Painting
 // ---------------------------------------------------------------------------------------------
-const brush = { tool: 'paint', layer: 0, size: 40, hard: 0.6, strength: 1, mirror: true };
+const brush = { tool: 'paint', layer: 1, size: 40, hard: 0.6, strength: 1, mirror: true };
 const dirty = new Set(); // parts changed since the last preview
 
 function stampAt(x, y) {
@@ -792,6 +803,26 @@ function exportPart(part, fast) {
   exportCtx.putImageData(img, 0, 0);
   return exportCanvas.toDataURL('image/png').slice('data:image/png;base64,'.length);
 }
+// The same, encoded without blocking the page (toBlob), at `side` (the game scales it to 1024).
+const liveCanvas = document.createElement('canvas');
+function exportPartAsync(part, side) {
+  const px = readMask(part);
+  liveCanvas.width = side; liveCanvas.height = side;
+  const ctx = liveCanvas.getContext('2d');
+  const img = ctx.createImageData(side, side), step = SIZE / side;
+  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+    let r = 0, g = 0;
+    for (let dy = 0; dy < step; dy++) for (let dx = 0; dx < step; dx++) { const j = ((y * step + dy) * SIZE + x * step + dx) * 4; r = Math.max(r, px[j]); g = Math.max(g, px[j + 1]); }
+    const i = (y * side + x) * 4; img.data[i] = r; img.data[i + 1] = g; img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return new Promise((resolve) => liveCanvas.toBlob((blob) => {
+    if (!blob) return resolve(null);
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] || null);
+    reader.readAsDataURL(blob);
+  }, 'image/png'));
+}
 function exportAll(only) {
   const out = {};
   for (const [n, part] of Object.entries(parts)) if (part.ready && (!only || only.has(n))) out[n] = exportPart(part);
@@ -800,14 +831,16 @@ function exportAll(only) {
 
 // While a stroke goes on: the masks sent every 300 ms without the seam dilation (fast), the full one at its end.
 let lastLive = 0;
-function livePreview() {
-  if (!$('live').checked || !game.on || !dirty.size || performance.now() - lastLive < 300) return;
-  lastLive = performance.now();
+let liveBusy = false;
+async function livePreview() {
+  if (!$('live').checked || !game.on || !dirty.size || liveBusy || performance.now() - lastLive < 150) return;
+  liveBusy = true; lastLive = performance.now();
   const changed = new Set(dirty); dirty.clear();
   const out = {};
-  for (const n of changed) if (parts[n].ready) out[n] = exportPart(parts[n], true);
+  for (const n of changed) if (parts[n].ready) out[n] = await exportPartAsync(parts[n], 512);
   send('preview', out);
   for (const n of changed) finalDirty.add(n);
+  liveBusy = false;
 }
 const finalDirty = new Set();
 let previewTimer = 0;
@@ -820,6 +853,7 @@ function schedulePreview() {
     if (!dirty.size) return;
     const changed = new Set(dirty); dirty.clear();
     send('preview', exportAll(changed));
+    strokeShownUntil = performance.now() + 1200; redraw(); setTimeout(redraw, 1250);
   }, 250);
 }
 
@@ -844,7 +878,8 @@ function loadMask(part, png) {
 // ---------------------------------------------------------------------------------------------
 let mode = null, last = null, stroke = null;
 // The game's portrait camera around the character (zoom 0 body .. 1 face, orbit radians).
-const view = { zoom: 0, orbit: 0 };
+const view = { distance: 4.2, look: 1.45, orbit: 0 };
+const VIEW_HOME = { distance: 4.2, look: 1.45, orbit: 0 };
 let cameraTimer = 0;
 function sendCamera() { if (cameraTimer) return; cameraTimer = setTimeout(() => { cameraTimer = 0; send('camera', view); }, 30); }
 const brushEl = $('brush');
@@ -883,8 +918,10 @@ canvas.addEventListener('pointermove', (e) => {
     for (let i = 1; i <= n; i++) stampAt(sx + (e.offsetX - sx) * i / n, sy + (e.offsetY - sy) * i / n);
     stroke = [e.offsetX, e.offsetY];
     redraw(); livePreview();
-  } else if (mode === 'orbit' && game.on) {
-    view.orbit -= dx * 0.008; sendCamera();
+  } else if ((mode === 'orbit' || mode === 'pan') && game.on) {
+    if (mode === 'pan' || e.shiftKey) view.look = Math.max(0.1, Math.min(3.2, view.look + dy * 0.0025 * Math.max(0.5, view.distance)));
+    else view.orbit -= dx * 0.008;
+    sendCamera();
   } else if (mode === 'orbit') {
     cam.yaw -= dx * 0.008; cam.pitch = Math.max(-1.4, Math.min(1.4, cam.pitch + dy * 0.006)); redraw();
   } else if (mode === 'pan') {
@@ -894,12 +931,12 @@ canvas.addEventListener('pointermove', (e) => {
     redraw();
   }
 });
-canvas.addEventListener('pointerup', () => { if (mode === 'paint') schedulePreview(); mode = null; });
+canvas.addEventListener('pointerup', () => { if (mode === 'paint') { strokeShownUntil = performance.now() + 2000; schedulePreview(); } mode = null; });
 canvas.addEventListener('pointerleave', () => { brushEl.style.display = 'none'; });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (e.ctrlKey) { setSize(brush.size * (e.deltaY > 0 ? 0.9 : 1.1)); showBrush(e.offsetX, e.offsetY); return; }
-  if (game.on) { view.zoom = Math.max(0, Math.min(1, view.zoom + (e.deltaY > 0 ? -0.08 : 0.08))); sendCamera(); return; }
+  if (game.on) { view.distance = Math.max(0.25, Math.min(6, view.distance * (e.deltaY > 0 ? 1.12 : 0.89))); sendCamera(); return; }
   cam.dist = Math.max(0.25, Math.min(12, cam.dist * (e.deltaY > 0 ? 1.12 : 0.89))); redraw();
 }, { passive: false });
 
@@ -922,7 +959,7 @@ $('redo').addEventListener('click', redo);
 $('clearLayer').addEventListener('click', () => clearMasks(true));
 $('clearAll').addEventListener('click', () => clearMasks(false));
 $('close').addEventListener('click', () => send('close'));
-$('save').addEventListener('click', () => { $('save').disabled = true; send('save', exportAll()); });
+$('save').addEventListener('click', () => { $('save').disabled = true; send('save', Object.assign(exportAll(), colorChosen ? { colors: colorChosen } : {})); });
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' && e.target.type === 'range') return;
   const k = e.key.toLowerCase();
@@ -930,12 +967,12 @@ window.addEventListener('keydown', (e) => {
   else if (e.ctrlKey && k === 'y') { e.preventDefault(); redo(); }
   else if (k === 'b') setTool('paint');
   else if (k === 'e') setTool('erase');
-  else if (k === '1') setLayer(0);
-  else if (k === '2') setLayer(1);
+  else if (k === '1') setLayer(1);
+  else if (k === '2') setLayer(0);
   else if (k === '[') setSize(brush.size * 0.85);
   else if (k === ']') setSize(brush.size * 1.18);
   else if (k === 'x') { brush.mirror = !brush.mirror; $('mirror').checked = brush.mirror; }
-  else if (k === 'f') { if (game.on) { view.zoom = 0; view.orbit = 0; sendCamera(); } else { frameAll(); redraw(); } }
+  else if (k === 'f') { if (game.on) { Object.assign(view, VIEW_HOME); sendCamera(); } else { frameAll(); redraw(); } }
   else if (k === 'escape') send('close');
 });
 window.addEventListener('resize', redraw);
@@ -944,14 +981,24 @@ window.addEventListener('resize', redraw);
 // Script -> page
 // ---------------------------------------------------------------------------------------------
 const lin = (c) => c.map((v) => Math.min(1, Math.max(0, v)));
+// Colours: linear (the game's), the picker sRGB.
+const hexOf = (c) => '#' + c.map((v) => Math.round(255 * Math.pow(Math.min(1, Math.max(0, v)), 1 / 2.2)).toString(16).padStart(2, '0')).join('');
+const fromHex = (h) => [1, 3, 5].map((i) => Math.pow(parseInt(h.slice(i, i + 2), 16) / 255, 2.2));
+function showSwatches() { $('sw0').style.background = hexOf(colors.c0); $('sw1').style.background = hexOf(colors.c1); }
+let colorChosen = null; // four [r, g, b] once picked here
+$('paintColor').addEventListener('input', (e) => {
+  colors.c1 = fromHex(e.target.value); showSwatches(); redraw();
+  colorChosen = [0, 1, 2, 3].map(() => colors.c1.map((v) => Math.round(v * 10000) / 10000));
+  send('paintColor', { colors: colorChosen });
+});
 // {colors: {skin, c0, c1} linear rgb, saved: {head, body} PNG base64}
 window.addEventListener('rp:paintSetup', async (e) => {
   const d = detail(e) || {};
   if (d.colors) {
-    for (const k of ['skin', 'c0', 'c1']) if (Array.isArray(d.colors[k])) colors[k] = lin(d.colors[k]);
-    const css = (c) => `rgb(${c.map((v) => Math.round(255 * Math.pow(v, 1 / 2.2))).join(',')})`;
-    $('sw0').style.background = css(colors.c0); $('sw1').style.background = css(colors.c1);
+    if (Array.isArray(d.colors.skin)) colors.skin = lin(d.colors.skin);
+    if (Array.isArray(d.colors.paint)) { colors.c1 = lin(d.colors.paint); $('paintColor').value = hexOf(colors.c1); }
   }
+  showSwatches();
   const saved = d.saved || {};
   await loadMask(parts.head, saved.head);
   await loadMask(parts.body, saved.body);
