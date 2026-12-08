@@ -208,3 +208,24 @@ mask format:
 4. Route (c): write a handle into the live graph variable only, with no rebuild, to see whether it shows at once
    (it does for colours). Then hook `0x1437ABBE0`, re-equip and respawn, and check the paint survives.
 5. A remote replica (observer side): the same patch on the replica's dresser and graph.
+
+## 8. Live results (2026-12-08, game build 6afc9cd7) [live]
+
+- Worn by the test character: body `item_customization_player_warpaint_body_014` -> `myBodyTexture`
+  `blue/baked/characterart/Player/body/shared/paint/p_rnf_body_paint_01_m.dds`, `myFPSArmsTexture`
+  `.../p_rnf_arms_paint_01_m.dds`, no head path; face `warpaint_face_001` -> head path
+  `snowdrop/baked/sd_gn_default_black_d.dds` (the "none" option). Read on the **client realm** item type
+  (worn handle `*(*(agent+0x210)+0xA8+slot*8)` +0x28 -> item, +0x08 -> type); `s itemtype` gives the server
+  realm's object, whose +0x1A8 is something else.
+- The mask (`assets save`): STF **format 327 = BC5**, 1024², 6 entries (1392 bytes of small mips, then
+  4096..1048576), 1398223 bytes. **Two channels**: R and G are each the coverage of one paint layer. Decoded:
+  the body UV atlas with the brush strokes (G on the arms, R and G on the torso).
+- Full G (every BC5 block `00 00..` for R, `FF FF 00..` for G) painted the whole body in one colour of the
+  worn slot 24 item; full R in another (darker) one; zero in both = no paint.
+- **Route (b) works**: the type's `myBodyTexture` string pointer (`*(*(type+0x1A8)+0x30)+0x00`) set to a
+  buffer of ours holding `amp/paint/<name>.dds`, that path mapped (`assets map`) to our STF, `s reequipforce
+  23`: the game opened our file whole (small mips, then the 1.4 MB stream) and drew it. Writing back the
+  pointer and re-equipping restores the game's paint.
+- Serving our file under the game's own path does not work for a repaint: the texture stays cached by path
+  (`assets reload` takes only the small mips from us; the big mips stay the cached ones).
+- STF template: the game's header (0x4C bytes) and 19-byte tail kept, data replaced block by block.
