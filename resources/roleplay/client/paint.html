@@ -713,6 +713,23 @@ function redraw() { if (!drawQueued) { drawQueued = true; requestAnimationFrame(
 const brush = { tool: 'paint', layer: 1, size: 40, hard: 0.6, strength: 1, mirror: true };
 const dirty = new Set(); // parts changed since the last preview
 
+// Whether the brush covers some of a part's vertices on screen (itself or the mirrored ones): only the parts it
+// touched are sent to the game.
+function touches(part, cx, cy, r) {
+  const vp = viewProj, w = canvas.width, h = canvas.height;
+  for (const p of [part.positions, part.mirrored && brush.mirror ? part.mirrored.positions : null]) {
+    if (!p) continue;
+    for (let i = 0; i < p.length; i += 18) {
+      const x = p[i], y = p[i + 1], z = p[i + 2];
+      const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
+      if (cw <= 0) continue;
+      const sx = ((vp[0] * x + vp[4] * y + vp[8] * z + vp[12]) / cw * 0.5 + 0.5) * w;
+      const sy = ((vp[1] * x + vp[5] * y + vp[9] * z + vp[13]) / cw * 0.5 + 0.5) * h;
+      if ((sx - cx) ** 2 + (sy - cy) ** 2 < r * r) return true;
+    }
+  }
+  return false;
+}
 function stampAt(x, y) {
   const dpr = window.devicePixelRatio || 1;
   gl.useProgram(stampProg.p);
@@ -732,7 +749,7 @@ function stampAt(x, y) {
     if (!part.ready || !part.visible) continue;
     gl.bindFramebuffer(gl.FRAMEBUFFER, part.fb);
     gl.bindVertexArray(part.vao); gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_INT, 0);
-    dirty.add(name);
+    if (touches(part, x * dpr, canvas.height - y * dpr, brush.size * dpr)) dirty.add(name);
   }
   gl.disable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -825,6 +842,10 @@ function exportPartAsync(part, side) {
     reader.readAsDataURL(blob);
   }, 'image/png'));
 }
+// An empty mask (a 4x4 black PNG): a part with no paint while the page is open keeps our texture (null gave the
+// game's back, a re-dress, and the idle animation restarted at every stroke).
+const BLANK = (() => { const c = document.createElement('canvas'); c.width = c.height = 4; const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 4, 4); return c.toDataURL('image/png').split(',')[1]; })();
+function previewAll(only) { const out = exportAll(only); for (const n of Object.keys(out)) if (!out[n]) out[n] = BLANK; return out; }
 function exportAll(only) {
   const out = {};
   for (const [n, part] of Object.entries(parts)) if (part.ready && (!only || only.has(n))) out[n] = exportPart(part);
@@ -854,7 +875,7 @@ function schedulePreview() {
   previewTimer = setTimeout(() => {
     if (!dirty.size) return;
     const changed = new Set(dirty); dirty.clear();
-    send('preview', exportAll(changed));
+    send('preview', previewAll(changed));
     strokeShownUntil = performance.now() + 1200; redraw(); setTimeout(redraw, 1250);
   }, 250);
 }
@@ -995,6 +1016,13 @@ $('paintColor').addEventListener('input', (e) => {
   send('paintColor', { colors: colorChosen });
 });
 // {colors: {skin, c0, c1} linear rgb, saved: {head, body} PNG base64}
+// Both parts on our texture as soon as the page and models are ready: the one re-dress happens now.
+let setupDone = false, openedPreview = false;
+function previewAtOpen() {
+  if (openedPreview || !setupDone || !$('live').checked || !Object.values(parts).every((p) => p.ready)) return;
+  openedPreview = true;
+  send('preview', previewAll());
+}
 window.addEventListener('rp:paintSetup', async (e) => {
   const d = detail(e) || {};
   if (d.colors) {
@@ -1006,6 +1034,7 @@ window.addEventListener('rp:paintSetup', async (e) => {
   await loadMask(parts.head, saved.head);
   await loadMask(parts.body, saved.body);
   redraw();
+  setupDone = true; previewAtOpen();
 });
 // One mesh file: {part, mmb: base64 | "error: ..."}
 window.addEventListener('rp:paintModel', (e) => {
@@ -1021,6 +1050,7 @@ window.addEventListener('rp:paintModel', (e) => {
     try { const s = parseMmbSkin(bytes); skeleton = s.skeleton; skin = s.meshes.find((m) => m.name === part.mesh); } catch (err) { toast(`The ${d.part} skinning was not read: ${err.message}`); }
     upload(part, mesh, skin, skeleton);
     askBones();
+    previewAtOpen();
     $('status').textContent = `${d.part}: ${mesh.positions.length / 3} vertices`;
   } catch (err) {
     toast(`The ${d.part} model was not read: ${err.message}`);
