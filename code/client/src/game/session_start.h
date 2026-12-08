@@ -11,4 +11,7 @@ namespace AvatarMP::Game {
     void RequestSessionStart();
     // Whether the game is in its in-game stage (the world, past menus and loading).
     bool IsInGameStage();
+    // Whether the world has started this run (the loading or in-game stage reached once): before it,
+    // the game's own boot stores must go through (session_guard).
+    bool WorldStarted();
 } // namespace AvatarMP::Game

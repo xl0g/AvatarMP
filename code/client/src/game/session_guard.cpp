@@ -3,6 +3,7 @@
 #include "session_guard.h"
 
 #include "patterns.h"
+#include "session_start.h"
 
 #include "core/crash.h"
 #include "core/trace.h"
@@ -36,6 +37,10 @@ namespace AvatarMP::Game {
         // the request to the storage worker (UPC_StorageFileWrite) and returns a result object the
         // caller waits on: +0x08 done (non-zero), +0x1C status (1 succeeded). While blocking, no
         // request is queued and the result is done and successful at once, so nothing waits.
+        // Not before the world starts: when Ubisoft Connect's save sync does not come, the boot writes
+        // its profiles (about 50 stores), and with those skipped one storage kept an operation pending
+        // forever, the boot stuck in AutoselectProfiles (18:16, 18:28 and 19:06, 2026-12-08). What the
+        // boot writes is undone at the next start (core/baseline_save).
         using Enqueue_t              = uintptr_t *(__fastcall *)(uintptr_t, uintptr_t *, uintptr_t *);
         using MakeResult_t           = uintptr_t *(__fastcall *)(uintptr_t *);
         Enqueue_t Enqueue_original   = nullptr;
@@ -58,7 +63,13 @@ namespace AvatarMP::Game {
         }
 
         uintptr_t *__fastcall Enqueue(uintptr_t storage, uintptr_t *result, uintptr_t *request) {
-            if (gBlocking.load(std::memory_order_relaxed) && gMakeResult) {
+            if (gBlocking.load(std::memory_order_relaxed) && gMakeResult && !WorldStarted()) {
+                static std::atomic<int> early {0};
+                if (early.fetch_add(1) < 5) {
+                    Core::Trace("session: a store before the world started goes through");
+                }
+            }
+            else if (gBlocking.load(std::memory_order_relaxed) && gMakeResult) {
                 if (Complete(result)) {
                     static std::atomic<int> traces {0};
                     if (traces.fetch_add(1) < 50) {
@@ -114,7 +125,7 @@ namespace AvatarMP::Game {
         SaveInProgress_t SaveInProgress_original = nullptr;
 
         bool __fastcall SaveInProgress(uintptr_t storage) {
-            if (gBlocking.load(std::memory_order_relaxed)) {
+            if (gBlocking.load(std::memory_order_relaxed) && WorldStarted()) {
                 return false;
             }
             return SaveInProgress_original(storage);

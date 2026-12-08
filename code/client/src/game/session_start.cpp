@@ -112,6 +112,7 @@ namespace AvatarMP::Game {
         }
 
         std::atomic_bool gInGameStage {false};
+        std::atomic_bool gWorldStarted {false};
 
         void Tick() {
             Frontend f {};
@@ -119,6 +120,9 @@ namespace AvatarMP::Game {
                 return;
             }
             gInGameStage = f.stageVtable == gBase + kInGameStageRva;
+            if (f.stageVtable == gBase + kLocalStageRva || f.stageVtable == gBase + kInGameStageRva) {
+                gWorldStarted = true;
+            }
             static ULONGLONG lastTrace = 0;
             const ULONGLONG now        = GetTickCount64();
             if (now - lastTrace >= 1000) {
@@ -289,6 +293,10 @@ namespace AvatarMP::Game {
         gWanted = true;
         Core::Trace("start: the world will be started from the main menu");
     }
+    bool WorldStarted() {
+        return gWorldStarted.load();
+    }
+
     bool IsInGameStage() {
         return gInGameStage.load();
     }
