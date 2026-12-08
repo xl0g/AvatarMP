@@ -22,6 +22,18 @@ namespace AvatarMP::Game {
         std::atomic<ULONGLONG> gWantedUntil {0};
         std::mutex gMutex;
         std::vector<float> gDrawn; // 16 a bone
+        std::atomic_bool gFreeze {false};
+        std::vector<float> gFrozen; // the pose held (animation thread only)
+
+        bool WriteFloats(float *to, const float *from, size_t n) {
+            __try {
+                std::memcpy(to, from, n * sizeof(float));
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
 
         bool Drawn(uintptr_t agent, const float **data, uint32_t *count) {
             __try {
@@ -60,8 +72,11 @@ namespace AvatarMP::Game {
     } // namespace
 
     void PaintPoseAfterUpdate(uintptr_t agent) {
-        gAgent.store(agent, std::memory_order_relaxed);
+        if (gAgent.exchange(agent, std::memory_order_relaxed) != agent) {
+            gFrozen.clear(); // another character of ours
+        }
         if (GetTickCount64() > gWantedUntil.load(std::memory_order_relaxed)) {
+            gFrozen.clear();
             return;
         }
         const float *data = nullptr;
@@ -69,12 +84,28 @@ namespace AvatarMP::Game {
         if (!Drawn(agent, &data, &count)) {
             return;
         }
+        // Held: the first pose kept, written over each new one (the drawn buffer alternates, so every frame).
+        if (gFreeze.load(std::memory_order_relaxed)) {
+            if (gFrozen.size() != static_cast<size_t>(count) * 16) {
+                gFrozen.assign(data, data + static_cast<size_t>(count) * 16);
+            }
+            else {
+                WriteFloats(const_cast<float *>(data), gFrozen.data(), gFrozen.size());
+            }
+        }
+        else {
+            gFrozen.clear();
+        }
         std::vector<float> copy(static_cast<size_t>(count) * 16);
         if (!CopyFloats(data, copy.data(), copy.size())) {
             return;
         }
         std::lock_guard lock(gMutex);
         gDrawn.swap(copy);
+    }
+
+    void SetPaintFreeze(bool on) {
+        gFreeze.store(on, std::memory_order_relaxed);
     }
 
     std::vector<int> PaintBoneIndices(const std::vector<std::string> &names) {

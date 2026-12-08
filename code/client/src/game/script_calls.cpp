@@ -238,6 +238,10 @@ namespace AvatarMP::Game {
             if (name == "paint.set") {
                 return PaintSet(arg);
             }
+            if (name == "paint.freeze") {
+                SetPaintFreeze(arg == "1" || arg == "true");
+                return "ok";
+            }
             if (name == "paint.bones") {
                 return PaintBones(arg);
             }

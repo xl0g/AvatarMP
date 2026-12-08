@@ -411,6 +411,7 @@ function endPaintPreview() {
     applyPaintTable();
 }
 function closePaint() {
+    if (hasNative()) Native.call("paint.freeze", "0");
     endPaintPreview();
     endColorPreview();
     Camera.portrait(false);
@@ -453,6 +454,7 @@ function openPaint(saved) {
     Web.on(view, "bones", (payload) => safely("paint bones", payload, (names) => {
         Web.emit(view, "rp:paintBones", { indices: JSON.parse(Native.call("paint.bones", JSON.stringify(names)) || "[]") });
     }));
+    Web.on(view, "freeze", (on) => Native.call("paint.freeze", on === true || on === "true" ? "1" : "0"));
     Web.on(view, "pose", (payload) => safely("paint pose", payload, (indices) => {
         Web.emit(view, "rp:paintPose", { pose: Native.call("paint.pose", JSON.stringify(indices)) });
     }));

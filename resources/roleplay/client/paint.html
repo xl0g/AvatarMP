@@ -63,6 +63,7 @@
   <label class="check"><input type="checkbox" id="showBody" checked> Body</label>
   <label class="check"><input type="checkbox" id="showHead" checked> Face</label>
   <label class="check"><input type="checkbox" id="live" checked> Paint on my character live</label>
+  <label class="check"><input type="checkbox" id="freeze" checked> Hold still</label>
   <label class="check"><input type="checkbox" id="ghost"> Show the paint model</label>
 
   <span class="label">Edit</span>
@@ -597,7 +598,7 @@ function onPose(text) {
   game.reversed = game.proj[14] > 0;
   const drawn = game.asked.map((_, k) => f.subarray(32 + k * 16, 48 + k * 16));
   for (const part of Object.values(parts)) if (part.ready && part.skin) skinPart(part, poseWorlds(part, drawn));
-  if (!game.on) { game.on = true; $('loading').style.display = 'none'; document.body.classList.add('overlay'); sendCamera(); }
+  if (!game.on) { game.on = true; $('loading').style.display = 'none'; document.body.classList.add('overlay'); sendCamera(); send('freeze', $('freeze').checked); }
   redraw();
 }
 setInterval(() => { if (game.waiting && performance.now() - game.lastPose > 500) game.waiting = false; askPose(); }, 30);
@@ -954,6 +955,7 @@ $('mirror').addEventListener('change', (e) => { brush.mirror = e.target.checked;
 $('showBody').addEventListener('change', (e) => { parts.body.visible = e.target.checked; redraw(); });
 $('showHead').addEventListener('change', (e) => { parts.head.visible = e.target.checked; redraw(); });
 $('ghost').addEventListener('change', redraw);
+$('freeze').addEventListener('change', (e) => send('freeze', e.target.checked));
 $('live').addEventListener('change', (e) => { if (e.target.checked) { for (const n of Object.keys(parts)) dirty.add(n); schedulePreview(); } else send('previewOff'); });
 $('undo').addEventListener('click', undo);
 $('redo').addEventListener('click', redo);

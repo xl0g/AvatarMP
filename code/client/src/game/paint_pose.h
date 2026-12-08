@@ -19,6 +19,9 @@ namespace AvatarMP::Game {
     // The last snapshot: view (16), projection (16), then 16 floats per asked bone (identity when absent).
     // Asking keeps the copies going for 2 s. False before the first copy.
     bool PaintPose(const std::vector<int> &bones, std::vector<float> &out);
+    // Our character held in the pose it had when turned on (its drawn bones written back after each animation
+    // update), while the page keeps asking for the pose: off by itself 2 s after the last ask.
+    void SetPaintFreeze(bool on);
     // Console check: one bone's drawn matrix and our entity's position.
     std::string DescribePaintPose(const std::string &bone);
 } // namespace AvatarMP::Game
