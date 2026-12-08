@@ -25,3 +25,19 @@ Goal: the player's own weapon (with its mods) shown in the human NPC's hands whi
    so the hand transform it reads can be found and replaced by the human's `R_handWeapon`.
 2. Or give the human NPC a weapon component the way the remote-player extension does (`ext+0x3640`,
    ctor `0x143BCAFB0`) and feed it the player's weapon block.
+
+## Live test 2026-12-08 (evening): the carrier bones do not carry the weapon
+
+- `PlaceWeaponOnHuman` (retarget.cpp, switch `retarget switch weaponhand on`, off by default) sets the
+  Na'vi's seven weapon carrier bones in its graph output so their drawn matrices land on the human's. The
+  drawn `R_handWeapon` did move to the human's hand (1.14 m above the ground). [live]
+- With the Na'vi shown (`retarget side on`) its rifle stayed in **the Na'vi's own hands**. So the weapon
+  entity is not placed from these bones as written after the graph (graph output nor drawn). [live]
+- `ShowAttached` (the body render component's attached children `*(rc+0x2D8)`, 6 of them, shown again
+  after `HideAgent`) did not bring the weapon back: the weapon is not among them. [live]
+- The render writer of skinned matrices is `0x142C525D0` (new build): quaternion+translation per bone
+  into the frame's matrix pool, for every skinned object (the console `watch`, one-shot version, ran
+  without a crash). [live]
+
+Next: which bone the attach struct really uses (the name ids at `0x148e29ab8` / `0x148e29ac0`, old build,
+read by `0x14414dd60`), and where the weapon entity's visibility comes from when the owner is hidden.

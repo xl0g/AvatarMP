@@ -1868,9 +1868,10 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             else if (cmd == "findnear" && words.size() > 1) {
                 // findnear <a> <b> <radius>: aligned floats f[0] within radius of a and f[1] or f[2] within radius of
                 // b, kept with their values (up to 3000000); findnear again: those whose values moved since
+                // Doubles: kept floats would be found again by the next scan (its own vectors).
                 struct Candidate {
                     uintptr_t at;
-                    float v[3];
+                    double v[3];
                 };
                 static std::vector<Candidate> candidates;
                 static std::vector<Candidate> before;
@@ -1910,8 +1911,17 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     candidates = both;
                     // findnear and m: only matrix translations (row 3 of a 4x4: 1 after it, 0 before it)
                     const bool matrices = words.size() > 2 && words[2] == "m";
+                    // findnear and m <from> <to>: that address range left out of the list
+                    uint64_t skipFrom = 0, skipTo = 0;
+                    if (words.size() > 4) {
+                        eval(3, &skipFrom);
+                        eval(4, &skipTo);
+                    }
                     int shown = 0;
                     for (const auto &c : candidates) {
+                        if (c.at >= skipFrom && c.at < skipTo) {
+                            continue;
+                        }
                         float around[5] {};
                         if (matrices && (!ReadFloats3(c.at - 4, around) || !ReadFloats3(c.at + 4, around + 2) || around[0] != 0.0f || around[4] != 1.0f)) {
                             continue;
@@ -1929,7 +1939,7 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                         if (!ReadFloats3(c.at, v)) {
                             continue;
                         }
-                        if ((std::fabs(v[0] - c.v[0]) > 1.0f || std::fabs(v[1] - c.v[1]) > 1.0f || std::fabs(v[2] - c.v[2]) > 1.0f) && ++shown <= 300) {
+                        if ((std::fabs(v[0] - c.v[0]) > 1.0 || std::fabs(v[1] - c.v[1]) > 1.0 || std::fabs(v[2] - c.v[2]) > 1.0) && ++shown <= 300) {
                             Out("  %016llX %.2f %.2f %.2f (was %.2f %.2f %.2f)", static_cast<unsigned long long>(c.at), v[0], v[1], v[2], c.v[0], c.v[1], c.v[2]);
                         }
                     }
@@ -1952,7 +1962,9 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                                     n = ScanNear(from, end, a, b, r, gap, hits, 256, &from);
                                     for (size_t k = 0; k < n; ++k) {
                                         Candidate c {hits[k], {}};
-                                        if (ReadFloats3(hits[k], c.v)) {
+                                        float read[3] {};
+                                        if (ReadFloats3(hits[k], read)) {
+                                            c.v[0] = read[0], c.v[1] = read[1], c.v[2] = read[2];
                                             candidates.push_back(c);
                                         }
                                     }

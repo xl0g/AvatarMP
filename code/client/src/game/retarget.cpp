@@ -515,6 +515,10 @@ namespace AvatarMP::Game {
         uintptr_t gEvalSourceAgent = 0;
         std::vector<float> gSourceDrawn;     // the snapshot in use, 16 a bone
         std::vector<float> gSourceSnapshot;  // taken on the main thread right after the source's update
+        // The human's drawn matrices, taken the same way after its update: where the Na'vi's weapon is put.
+        uintptr_t gEvalTargetAgent = 0;
+        std::vector<float> gTargetSnapshot;
+        std::atomic<bool> gWeaponOnHuman {false}; // retarget weaponhand on|off: the Na'vi's weapon bones on the human's
         float gSourceSnapshotHeading = 0.0f; // the source entity's heading at that moment (agent+0xA0)
         std::vector<Quat> gLastTargetWorld;  // last frame's target world rotations (jump detector)
         // The Na'vi's weapon bones and the human's namesakes: {source bone, target bone}. After the
@@ -1003,6 +1007,96 @@ namespace AvatarMP::Game {
             return result;
         }
 
+        // The Na'vi's weapon carrier bones (hands, chest, back) set in its graph output so that each lands on
+        // the human's bone of that name (both drawn snapshots, last frame): the weapon entity hangs from the
+        // Na'vi's pose (sending these bones away moved it; their drawn matrices did not, play_as_human.md 11.9).
+        int PlaceCarriers(const std::pair<int, int> *carriers, size_t carrierCount, float *rotations, uint32_t rotationCount, float *translations, uint32_t translationCount, size_t naviBones,
+            size_t humanBones);
+        bool PlaceWeaponOnHuman(uintptr_t instance) {
+            float *rotations = nullptr, *translations = nullptr;
+            uint32_t rotationCount = 0, translationCount = 0;
+            const size_t naviBones = gSourceSnapshot.size() / 16, humanBones = gTargetSnapshot.size() / 16;
+            if (gEvalWeaponCarriers.empty() || !naviBones || !humanBones || !RotationsOf(instance, &rotations, &rotationCount)
+                || !TranslationsOf(instance, &translations, &translationCount) || gEvalSourceParents.size() != rotationCount) {
+                return false;
+            }
+            // Parents first: a carrier under another carrier takes its parent's new place.
+            std::vector<std::pair<int, int>> carriers = gEvalWeaponCarriers;
+            std::vector<int> rank(gEvalSourceParents.size(), 0);
+            for (size_t i = 0; i < gEvalSourceOrder.size(); ++i) {
+                if (gEvalSourceOrder[i] >= 0 && static_cast<size_t>(gEvalSourceOrder[i]) < rank.size()) {
+                    rank[gEvalSourceOrder[i]] = static_cast<int>(i);
+                }
+            }
+            std::sort(carriers.begin(), carriers.end(), [&](const auto &x, const auto &y) {
+                return rank[x.first] < rank[y.first];
+            });
+            const int placedCount = PlaceCarriers(carriers.data(), carriers.size(), rotations, rotationCount, translations, translationCount, naviBones, humanBones);
+            static uint32_t logged = 0;
+            if (logged++ % 1800 == 0) {
+                Core::Trace("retarget: weapon carriers put on the human's (%d bones)", placedCount);
+            }
+            return placedCount > 0;
+        }
+
+        int PlaceCarriers(const std::pair<int, int> *carriers, size_t carrierCount, float *rotations, uint32_t rotationCount, float *translations, uint32_t translationCount, size_t naviBones,
+            size_t humanBones) {
+            struct Placed {
+                int bone;
+                Quat q;
+                float p[3];
+            };
+            Placed placed[16];
+            int placedCount = 0;
+            __try {
+                for (size_t c = 0; c < carrierCount; ++c) {
+                    const int sb = carriers[c].first, tb = carriers[c].second;
+                    if (sb < 0 || static_cast<uint32_t>(sb) >= rotationCount || static_cast<uint32_t>(sb) >= translationCount || tb < 0 || static_cast<size_t>(tb) >= humanBones) {
+                        continue;
+                    }
+                    const int parent = gEvalSourceParents[sb];
+                    if (parent < 0 || static_cast<size_t>(parent) >= naviBones) {
+                        continue;
+                    }
+                    Quat parentQ {};
+                    float parentP[3] {};
+                    bool found = false;
+                    for (int i = 0; i < placedCount; ++i) {
+                        if (placed[i].bone == parent) {
+                            parentQ = placed[i].q;
+                            std::memcpy(parentP, placed[i].p, sizeof(parentP));
+                            found = true;
+                        }
+                    }
+                    if (!found) {
+                        const float *m = gSourceSnapshot.data() + parent * 16;
+                        parentQ        = Normalized(FromRestRows(m));
+                        parentP[0] = m[12], parentP[1] = m[13], parentP[2] = m[14];
+                    }
+                    const float *h = gTargetSnapshot.data() + tb * 16;
+                    const Quat wanted = Normalized(FromRestRows(h));
+                    const float d[3] = {h[12] - parentP[0], h[13] - parentP[1], h[14] - parentP[2]};
+                    float local[3] {};
+                    Rotate(Conj(parentQ), d, local);
+                    Quat q = Normalized(Mul(Conj(parentQ), wanted));
+                    float *tq = rotations + sb * 4;
+                    const Quat before = FromPose(tq);
+                    if (before.x * q.x + before.y * q.y + before.z * q.z + before.w * q.w < 0.0f) {
+                        q = {-q.x, -q.y, -q.z, -q.w};
+                    }
+                    ToPose(q, tq);
+                    VecToPose(local, translations + sb * 4);
+                    if (placedCount < 16) {
+                        placed[placedCount++] = {sb, wanted, {h[12], h[13], h[14]}};
+                    }
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+                return 0;
+            }
+            return placedCount;
+        }
+
         // Right after the graph's evaluation into the instance's pose (0x1418CDDC0), before the
         // instance's post-processing (helper bones, IK): the source's pose kept, the target's written,
         // so the target's twist and bend bones are worked out from the rotations it is given.
@@ -1017,7 +1111,10 @@ namespace AvatarMP::Game {
                 // The Na'vi's weapon bones sent 100 m under the ground: hiding the Na'vi does not hide
                 // the weapon it carries, which hung at the human's shoulder or across its legs depending
                 // on the heading (its weapon bones turn with the world, 86 degrees from 0 to 170).
-                if (gHideSourceWeapon.load() && gFollowSource.load()) {
+                if (gWeaponOnHuman.load() && gFollowSource.load() && PlaceWeaponOnHuman(instance)) {
+                    // The weapon is held by the human's hands (the Na'vi's carrier bones put on the human's).
+                }
+                else if (gHideSourceWeapon.load() && gFollowSource.load()) {
                     float *weaponTranslations = nullptr;
                     uint32_t weaponCount = 0;
                     if (TranslationsOf(instance, &weaponTranslations, &weaponCount)) {
@@ -1319,6 +1416,28 @@ namespace AvatarMP::Game {
             }
         }
 
+        // What hangs from the Na'vi's body (its weapon: the render component's attached children, *(rc+0x2D8))
+        // shown again after the whole Na'vi was hidden: the weapon is held by the human (PlaceWeaponOnHuman).
+        void ShowAttached(uintptr_t agent) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            __try {
+                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
+                const uintptr_t rc     = holder ? *reinterpret_cast<const uintptr_t *>(holder + 8) : 0;
+                const uintptr_t list   = rc ? *reinterpret_cast<const uintptr_t *>(rc + 0x2D8) : 0;
+                if (!list || *reinterpret_cast<const int *>(list + 0x3C) == 3) {
+                    return;
+                }
+                const auto show = reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t, uint8_t)>(base + 0x2E011C0);
+                uintptr_t child = *reinterpret_cast<const uintptr_t *>(list + 0x30);
+                for (int i = 0; child && i < 32; ++i) {
+                    show(child, 1, 0);
+                    child = *reinterpret_cast<const uintptr_t *>(child + 0x18);
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+
         // The Na'vi's own body hidden, what hangs from it (its weapon) left shown: the game's visibility
         // switch for a render component (0x142D23890) without its walk over the attached children
         // (*(rc+0x2D8)), which hid the weapon with the body (play_as_human.md 11.7).
@@ -1558,6 +1677,9 @@ namespace AvatarMP::Game {
         }
         else if (std::strcmp(name, "weaponaway") == 0) {
             gHideSourceWeapon = on;
+        }
+        else if (std::strcmp(name, "weaponhand") == 0) {
+            gWeaponOnHuman = on;
         }
         Core::Trace("retarget: %s %s", name, on ? "on" : "off");
     }
@@ -1904,6 +2026,7 @@ namespace AvatarMP::Game {
             gEvalSourceFeet[1]    = source ? BoneIndex(source, "R_foot") : -1;
             gEvalSourceMarker = source ? BoneIndex(source, "Marker") : -1;
             gEvalSourceAgent  = source;
+            gEvalTargetAgent  = target;
             gEvalSourceRootOf.assign(gEvalSourceParents.size(), -1);
             for (size_t b = 0; b < gEvalSourceParents.size(); ++b) {
                 int root = static_cast<int>(b);
@@ -2001,10 +2124,16 @@ namespace AvatarMP::Game {
                 // weapon) left its braid and tail drawn about the human (dark shapes on its legs and
                 // shoulder, by camera angle), and did not show the weapon anyway.
                 HideAgent(agent, true);
+                if (gWeaponOnHuman.load()) {
+                    ShowAttached(agent);
+                }
             }
         }
         {
             std::lock_guard evalLock(gEvalMutex);
+            if (agent && agent == gEvalTargetAgent) {
+                CopyDrawn(agent, gTargetSnapshot);
+            }
             if (agent && agent == gEvalSourceAgent) {
                 CopyDrawn(agent, gSourceSnapshot);
                 float place[3] {};
