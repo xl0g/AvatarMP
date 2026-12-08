@@ -15,6 +15,9 @@
 #include <MinHook.h>
 
 #include <atomic>
+#include <cstdio>
+#include <mutex>
+#include <string>
 #include <cstdint>
 
 namespace AvatarMP::Game {
@@ -149,6 +152,36 @@ namespace AvatarMP::Game {
             }
         }
 
+        // What each boot job does, by vtable (docs/re/boot_flow.md section 1), for the loading screen.
+        const char *JobName(uintptr_t rva) {
+            switch (rva) {
+                case 0x64C9440: return "checking the setup";
+                case 0x64C98E0: case 0x64C9AA0: return "reading the cloud settings";
+                case 0x64C93D0: return "waiting for Ubisoft Connect";
+                case 0x64C9868: return "the notice screen";
+                case 0x64C9890: return "the start screen";
+                case 0x64C96B8: return "requesting friends";
+                case 0x64C9BF0: return "signing in";
+                case 0x64C94F0: return "checking content";
+                case 0x64C9CA0: return "checking the save";
+                case 0x64C9578: case 0x64C93F8: return "reading the profiles";
+                case 0x64C97C0: return "first-launch setup";
+                case 0x64C97E8: return "the logos";
+                case 0x64C92E0: return "waiting for the profile manager";
+                case 0x64C9308: return "choosing the profile";
+                default: return "getting ready";
+            }
+        }
+
+        std::mutex gStatusMutex;
+        BootStatus gStatus;
+
+        void SetStatus(std::string text, bool stuck) {
+            std::lock_guard lock(gStatusMutex);
+            gStatus.text  = std::move(text);
+            gStatus.stuck = stuck;
+        }
+
         void WatchBoot(const Frontend &f, bool worldStarted) {
             static BootPoint last;
             static ULONGLONG since = 0, reported = 0;
@@ -158,6 +191,7 @@ namespace AvatarMP::Game {
             }
             if (worldStarted) {
                 done = true;
+                SetStatus({}, false);
                 if (reported) {
                     Core::Trace("boot watch: the world started after all");
                 }
@@ -168,6 +202,32 @@ namespace AvatarMP::Game {
                 return;
             }
             const ULONGLONG tick = GetTickCount64();
+            {
+                const uintptr_t stage = now.stage ? now.stage - gBase : 0;
+                const ULONGLONG still = since && now.stage == last.stage && now.index == last.index && now.job == last.job ? (tick - since) / 1000 : 0;
+                char line[200];
+                if (stage == kMainMenuStageRva) {
+                    std::snprintf(line, sizeof(line), "Game start: main menu, opening the last character");
+                }
+                else if (stage == 0x64C9D08 && now.count) {
+                    std::snprintf(line, sizeof(line), "Game start: %s (%u/%u)", JobName(now.job ? now.job - gBase : 0), now.index + 1, now.count);
+                }
+                else {
+                    std::snprintf(line, sizeof(line), "Game start: getting ready");
+                }
+                std::string text = line;
+                const bool stuck = still >= 20;
+                if (stuck) {
+                    // What it may wait on, most likely first.
+                    const char *why = now.pending[0] > 0 || now.pending[1] > 0 ? "the save storage is busy (Ubisoft Connect)"
+                                    : !Core::BaselineSaveSettled()            ? "Ubisoft Connect's cloud save sync"
+                                    : !now.notice                             ? "the notice screen"
+                                                                              : "the game";
+                    std::snprintf(line, sizeof(line), "  \xC2\xB7  no progress for %llu s, waiting on %s", still, why);
+                    text += line;
+                }
+                SetStatus(std::move(text), stuck);
+            }
             if (now.stage != last.stage || now.index != last.index || now.job != last.job || !since) {
                 if (reported) {
                     Core::Trace("boot watch: moving again (stage +0x%llX, job %u/%u)", static_cast<unsigned long long>(now.stage ? now.stage - gBase : 0), now.index, now.count);
@@ -371,6 +431,11 @@ namespace AvatarMP::Game {
         gWanted = true;
         Core::Trace("start: the world will be started from the main menu");
     }
+    BootStatus GetBootStatus() {
+        std::lock_guard lock(gStatusMutex);
+        return gStatus;
+    }
+
     bool WorldStarted() {
         return gWorldStarted.load();
     }

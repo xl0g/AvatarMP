@@ -1141,6 +1141,11 @@ namespace AvatarMP::Core {
                 }
                 draw->AddText(font, textSize, ImVec2(left + 30.0f * scale, y + i * 40.0f * scale), i <= step ? colour(230, 242, 246) : colour(100, 120, 130), steps[i]);
             }
+            // The game's own start, step by step (game/session_start.h): orange with what it waits on when it
+            // has not moved for 20 s.
+            if (const auto boot = Game::GetBootStatus(); !boot.text.empty()) {
+                draw->AddText(font, textSize * 0.8f, ImVec2(left + 30.0f * scale, y + 4 * 40.0f * scale + 8.0f * scale), boot.stuck ? colour(255, 170, 80) : colour(130, 160, 170), boot.text.c_str());
+            }
         }
 
         // Tips, one every few seconds.
