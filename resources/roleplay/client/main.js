@@ -166,8 +166,8 @@ const paintCache = {};   // hash -> PNG base64
 const appliedPaint = {}; // item -> hash written
 const askedPaint = new Set();
 const hasNative = () => typeof Native !== "undefined";
-function setPaint(item, part, png) {
-    const out = Native.call("paint.set", JSON.stringify({ item, part, png }));
+function setPaint(item, part, png, live = false) {
+    const out = Native.call("paint.set", JSON.stringify({ item, part, png, live }));
     if (out !== "ok") console.log(`[ROLEPLAY] paint ${item} ${part}: ${out}`);
     return out === "ok";
 }
@@ -412,6 +412,7 @@ function endPaintPreview() {
 }
 function closePaint() {
     endPaintPreview();
+    Camera.portrait(false);
     if (paintView >= 0) {
         Web.destroyView(paintView);
         paintView = -1;
@@ -445,7 +446,17 @@ function openPaint(saved) {
                                     ["head", `${root}/head/${sex[0]}/p_head_01_${sex[1]}/p_head_01_${sex[1]}.mmb`]]) {
             Web.emit(view, "rp:paintModel", { part, mmb: Native.call("paint.model", path) });
         }
+        frame({ zoom: 0, orbit: 0, species: "navi" });
     });
+    // The page skins the meshes with our character's drawn bones and projects the brush with the game's
+    // camera (game/paint_pose.h): bone names once, then the pose every frame it asks.
+    Web.on(view, "bones", (payload) => safely("paint bones", payload, (names) => {
+        Web.emit(view, "rp:paintBones", { indices: JSON.parse(Native.call("paint.bones", JSON.stringify(names)) || "[]") });
+    }));
+    Web.on(view, "pose", (payload) => safely("paint pose", payload, (indices) => {
+        Web.emit(view, "rp:paintPose", { pose: Native.call("paint.pose", JSON.stringify(indices)) });
+    }));
+    Web.on(view, "camera", (payload) => safely("paint camera", payload, (c) => frame(Object.assign({ species: "navi" }, c))));
     const safely = (what, payload, fn) => {
         try {
             fn(parsed(payload));
@@ -458,7 +469,7 @@ function openPaint(saved) {
         for (const part of ["head", "body"]) {
             if (!(part in masks) || !items[part]) continue;
             paintPreviewed.add(items[part]);
-            setPaint(items[part], part, masks[part]);
+            setPaint(items[part], part, masks[part], true);
         }
     }));
     Web.on(view, "previewOff", () => endPaintPreview());

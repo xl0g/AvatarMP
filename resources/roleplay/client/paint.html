@@ -6,8 +6,8 @@
 <style>
   :root { --bg: rgba(12, 18, 28, 0.92); --line: rgba(120, 200, 255, 0.18); --text: #dbe8f5; --dim: #8fa3b8; --accent: #4fd1ff; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; color: var(--text); background: #0b1018; user-select: none; }
-  #gl { position: absolute; inset: 0 0 0 300px; width: calc(100% - 300px); height: 100%; display: block; cursor: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; color: var(--text); background: transparent; user-select: none; }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: none; }
   #panel { position: absolute; left: 0; top: 0; bottom: 0; width: 300px; background: var(--bg); border-right: 1px solid var(--line); padding: 18px 16px; overflow-y: auto; }
   h1 { margin: 0 0 4px; font-size: 20px; font-weight: 600; letter-spacing: 0.02em; }
   .sub { color: var(--dim); margin-bottom: 14px; }
@@ -29,10 +29,10 @@
   .keys b { color: var(--text); font-weight: 600; }
   #brush { position: absolute; pointer-events: none; border: 1.5px solid rgba(255,255,255,0.85); border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,0.5); display: none; }
   #brush::after { content: ""; position: absolute; inset: 0; margin: auto; width: 3px; height: 3px; border-radius: 50%; background: #fff; }
-  #status { position: absolute; left: 316px; bottom: 12px; color: var(--dim); font-size: 12px; pointer-events: none; }
+  #status { position: absolute; left: 316px; text-shadow: 0 1px 3px #000; bottom: 12px; color: var(--dim); font-size: 12px; pointer-events: none; }
   #toast { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); padding: 8px 14px; border-radius: 6px; background: rgba(10,14,22,0.92); border: 1px solid var(--line); opacity: 0; transition: opacity .2s; pointer-events: none; }
   #toast.on { opacity: 1; }
-  #loading { position: absolute; inset: 0 0 0 300px; display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 15px; pointer-events: none; }
+  #loading { position: absolute; inset: 0 0 0 300px; text-shadow: 0 1px 3px #000; display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 15px; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -60,7 +60,8 @@
   <span class="label">View</span>
   <label class="check"><input type="checkbox" id="showBody" checked> Body</label>
   <label class="check"><input type="checkbox" id="showHead" checked> Face</label>
-  <label class="check"><input type="checkbox" id="live" checked> Preview on my character</label>
+  <label class="check"><input type="checkbox" id="live" checked> Paint on my character live</label>
+  <label class="check"><input type="checkbox" id="ghost"> Show the paint model</label>
 
   <span class="label">Edit</span>
   <div class="buttons"><button class="btn" id="undo">Undo</button><button class="btn" id="redo">Redo</button></div>
@@ -69,7 +70,7 @@
   <div class="buttons" style="margin-top:18px"><button class="btn" id="close">Close</button><button class="btn primary" id="save">Save</button></div>
 
   <div class="keys">
-    <b>Left drag</b> paint · <b>Right drag</b> turn · <b>Middle drag</b> move · <b>Wheel</b> zoom<br>
+    <b>Left drag</b> paint · <b>Right drag</b> turn around · <b>Wheel</b> zoom<br>
     <b>B</b> brush · <b>E</b> eraser · <b>1</b> / <b>2</b> layer · <b>[</b> <b>]</b> size · <b>X</b> symmetry<br>
     <b>Ctrl+Z</b> undo · <b>Ctrl+Y</b> redo · <b>F</b> frame
   </div>
@@ -180,6 +181,114 @@ function parseMmb(buf) {
   });
 }
 
+// Skinning of a Snowdrop .MMB's LOD0 and the file skeleton (port of tools/re/mmb.py, docs/re/mmb_format.md
+// "Skinning"), for next to parseMmb in paint.html.
+// Returns { skeleton: [{ name, parent (-1 none), matrix, world }], meshes: [{ name, influences (K),
+//   boneIndices (Uint16Array N*K, into the skeleton), weights (Float32Array N*K, summing to 1),
+//   bones (mesh bone -> skeleton), inverseBind (Float32Array 16 per mesh bone) }] }.
+// Matrices: 16 floats, row vectors (translation in [12..14]), metres, Y up. matrix = bind pose local to the parent,
+// world = matrix x parent's world; inverseBind = inverse of the bone's world. Skinned position:
+// sum over k of w_k * (v x inverseBind[b] x pose world[b]). Unskinned meshes: influences 0, null arrays.
+function parseMmbSkin(buf) {
+  const SIZE = { 0x06: 12, 0x08: 8, 0x0B: 8, 0x0E: 4, 0x0F: 4, 0x13: 4, 0x3C: 8, 0x3D: 4 };
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let o = 0;
+  const u8 = () => dv.getUint8(o++);
+  const u16 = () => { const v = dv.getUint16(o, true); o += 2; return v; };
+  const u32 = () => { const v = dv.getUint32(o, true); o += 4; return v; };
+  const f32s = (n) => { const a = new Float32Array(n); for (let i = 0; i < n; i++) a[i] = dv.getFloat32(o + 4 * i, true); o += 4 * n; return a; };
+  const skip = (n) => { o += n; };
+  const name = () => { const n = u16(); let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(buf[o + i]); o += n; return s; };
+  const mul = (a, b) => { // row vectors: a then b
+    const r = new Float32Array(16);
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { let s = 0; for (let k = 0; k < 4; k++) s += a[i * 4 + k] * b[k * 4 + j]; r[i * 4 + j] = s; }
+    return r;
+  };
+  if (buf[0] !== 0x4D || buf[1] !== 0x4D || buf[2] !== 0x42) throw new Error('not an MMB file');
+  const ver = buf[3]; o = 4;
+  u32();
+  if (ver > 0xE) u32();
+  const skeleton = [];
+  for (let n = u32(), i = 0; i < n; i++) {
+    const b = { name: name(), matrix: f32s(16) };
+    const p = u16(); b.parent = p === 0xFFFF ? -1 : p;
+    b.world = b.parent >= 0 ? mul(b.matrix, skeleton[b.parent].world) : b.matrix;
+    skeleton.push(b);
+  }
+  const count = u32();
+  const heads = [];
+  for (let k = 0; k < count; k++) {
+    const m = { name: name() };
+    skip(4 * 12);
+    if (ver < 0xC) u8();
+    if (ver > 9) u8();
+    m.attributes = [];
+    for (let n = u16(), i = 0; i < n; i++) m.attributes.push([u16(), u8(), u8()]);
+    const nb = u16();
+    m.bones = new Uint16Array(nb); m.inverseBind = new Float32Array(16 * nb);
+    for (let i = 0; i < nb; i++) { m.inverseBind.set(f32s(16), 16 * i); m.bones[i] = u16(); }
+    if (ver > 0xC && nb) u16();
+    const packed = ver > 0xD ? u8() : 0;
+    const nl = u8(); u32();
+    m.lods = [];
+    for (let i = 0; i < nl; i++) {
+      const l = [u32()];
+      if (ver < 0xC) u32();
+      for (let j = 0; j < 7; j++) l.push(u32());
+      if (ver > 10) l.push(u32());
+      if (ver > 0xD && packed) skip(28);
+      m.lods.push(l);
+    }
+    skip(4 * u8());
+    if (ver > 0xF) skip(4 * u8());
+    u32();
+    skip(4 * u8());
+    m.stride0 = u16(); m.stride1 = u16();
+    skip(16);
+    if (ver > 0x10) u32();
+    heads.push(m);
+  }
+  const sets = (m, semantic) => { // every set of an attribute: { stream, off, fmt }
+    const off = [0, 0], out = [];
+    for (const [fmt, sem, fl] of m.attributes) {
+      const stream = fl & 0x80 ? 1 : 0;
+      if (sem === semantic) out.push({ stream, off: off[stream], fmt });
+      if (!(fmt in SIZE)) throw new Error(`${m.name}: attribute format ${fmt} of unknown size`);
+      off[stream] += SIZE[fmt];
+    }
+    return out;
+  };
+  const meshes = heads.map((m) => {
+    const L = m.lods[0];
+    const nv = L[0], at = L[6];
+    if (at + L[7] > buf.byteLength) throw new Error(`${m.name}: data past the end of the file`);
+    const starts = [at, at + L[4] - L[3]], strides = [m.stride0, m.stride1];
+    const ws = sets(m, 2), bs = sets(m, 3);
+    const out = { name: m.name, influences: 0, boneIndices: null, weights: null, bones: m.bones, inverseBind: m.inverseBind };
+    if (!ws.length) return out;
+    const K = 4 * ws.length;
+    if (bs.length !== ws.length) throw new Error(`${m.name}: ${ws.length} weight sets, ${bs.length} bone index sets`);
+    const weights = new Float32Array(nv * K), boneIndices = new Uint16Array(nv * K);
+    ws.forEach((a, s) => {
+      if (a.fmt !== 0x0B && a.fmt !== 0x0E) throw new Error(`${m.name}: weight format ${a.fmt}`);
+      for (let i = 0; i < nv; i++) {
+        const p = starts[a.stream] + a.off + i * strides[a.stream];
+        for (let c = 0; c < 4; c++) weights[i * K + 4 * s + c] = a.fmt === 0x0B ? dv.getInt16(p + 2 * c, true) / 32767 : buf[p + c] / 255;
+      }
+    });
+    bs.forEach((a, s) => {
+      if (a.fmt !== 0x0F && a.fmt !== 0x3C) throw new Error(`${m.name}: bone index format ${a.fmt}`);
+      for (let i = 0; i < nv; i++) {
+        const p = starts[a.stream] + a.off + i * strides[a.stream];
+        for (let c = 0; c < 4; c++) boneIndices[i * K + 4 * s + c] = m.bones[a.fmt === 0x3C ? dv.getUint16(p + 2 * c, true) : buf[p + c]];
+      }
+    });
+    return Object.assign(out, { influences: K, boneIndices, weights });
+  });
+  return { skeleton, meshes };
+}
+
+
 function base64ToBytes(b64) {
   const bin = atob(b64); const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -201,7 +310,7 @@ function shader(type, src) {
 function program(vs, fs) {
   const p = gl.createProgram();
   gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs));
-  gl.bindAttribLocation(p, 0, 'aPos'); gl.bindAttribLocation(p, 1, 'aNrm'); gl.bindAttribLocation(p, 2, 'aUv');
+  gl.bindAttribLocation(p, 0, 'aPos'); gl.bindAttribLocation(p, 1, 'aNrm'); gl.bindAttribLocation(p, 2, 'aUv'); gl.bindAttribLocation(p, 3, 'aMirP'); gl.bindAttribLocation(p, 4, 'aMirN');
   gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
   const u = {};
@@ -216,7 +325,7 @@ out vec3 vN; out vec2 vUv; out vec3 vP;
 void main() { vN = aNrm; vUv = aUv; vP = aPos; gl_Position = uVP * vec4(aPos, 1.0); }`, `#version 300 es
 precision highp float;
 in vec3 vN; in vec2 vUv; in vec3 vP;
-uniform sampler2D uMask; uniform vec3 uSkin; uniform vec3 uCol0; uniform vec3 uCol1; uniform vec3 uEye;
+uniform sampler2D uMask; uniform vec3 uSkin; uniform vec3 uCol0; uniform vec3 uCol1; uniform vec3 uEye; uniform float uAlpha;
 out vec4 o;
 void main() {
   vec3 n = normalize(vN);
@@ -227,7 +336,7 @@ void main() {
   vec2 m = texture(uMask, vUv).rg;
   vec3 c = mix(uSkin, uCol0, m.r);
   c = mix(c, uCol1, m.g);
-  o = vec4(pow(c * d, vec3(1.0 / 2.2)), 1.0);
+  o = vec4(pow(c * d, vec3(1.0 / 2.2)), 1.0) * uAlpha;
 }`);
 
 const depthProg = program(`#version 300 es
@@ -238,13 +347,13 @@ precision highp float; out vec4 o; void main() { o = vec4(1.0); }`);
 // A brush stamp, written in texture space: each texel's surface point projected to the screen, inside the
 // brush circle and visible from the camera (depth) and facing it; the mirrored point (x -> -x) as well.
 const stampProg = program(`#version 300 es
-in vec3 aPos; in vec3 aNrm; in vec2 aUv;
-out vec3 vP; out vec3 vN;
-void main() { vP = aPos; vN = aNrm; gl_Position = vec4(aUv * 2.0 - 1.0, 0.0, 1.0); }`, `#version 300 es
+in vec3 aPos; in vec3 aNrm; in vec2 aUv; in vec3 aMirP; in vec3 aMirN;
+out vec3 vP; out vec3 vN; out vec3 vMP; out vec3 vMN;
+void main() { vP = aPos; vN = aNrm; vMP = aMirP; vMN = aMirN; gl_Position = vec4(aUv * 2.0 - 1.0, 0.0, 1.0); }`, `#version 300 es
 precision highp float;
-in vec3 vP; in vec3 vN;
+in vec3 vP; in vec3 vN; in vec3 vMP; in vec3 vMN;
 uniform mat4 uVP; uniform vec2 uView; uniform vec2 uCenter; uniform float uRadius; uniform float uHard; uniform float uStrength;
-uniform int uMirror; uniform int uErase; uniform int uLayer; uniform sampler2D uDepth; uniform vec3 uEye;
+uniform int uMirror; uniform int uErase; uniform int uLayer; uniform sampler2D uDepth; uniform vec3 uEye; uniform int uReversed;
 out vec4 o;
 float stamp(vec3 p, vec3 n) {
   vec4 c = uVP * vec4(p, 1.0);
@@ -255,14 +364,15 @@ float stamp(vec3 p, vec3 n) {
   if (d >= 1.0) return 0.0;
   if (dot(normalize(n), normalize(uEye - p)) < 0.05) return 0.0;
   float scene = texture(uDepth, ndc.xy * 0.5 + 0.5).r;
-  if (ndc.z * 0.5 + 0.5 > scene + 0.0015) return 0.0;
+  float z = ndc.z * 0.5 + 0.5;
+  if (uReversed == 1 ? z < scene - 0.00002 : z > scene + 0.0015) return 0.0;
   float edge = mix(0.0, 0.98, uHard);
   float f = d <= edge ? 1.0 : 1.0 - smoothstep(edge, 1.0, d);
   return f * uStrength;
 }
 void main() {
   float a = stamp(vP, vN);
-  if (uMirror == 1) a = max(a, stamp(vec3(-vP.x, vP.yz), vec3(-vN.x, vN.yz)));
+  if (uMirror == 1) a = max(a, stamp(vMP, vMN));
   if (a <= 0.0) discard;
   if (uErase == 1) o = uLayer == 0 ? vec4(1.0 - a, 1.0, 1.0, 1.0) : vec4(1.0, 1.0 - a, 1.0, 1.0);
   else o = uLayer == 0 ? vec4(a, 0.0, 0.0, 0.0) : vec4(0.0, a, 0.0, 0.0);
@@ -328,19 +438,63 @@ function smoothNormals(pos, idx) {
   return n;
 }
 
-function upload(part, mesh) {
+// Each vertex's mirror (the nearest vertex to (-x, y, z) in the bind pose), for the symmetric brush.
+function mirrorIndices(pos) {
+  const n = pos.length / 3, cell = 0.01, grid = new Map();
+  const key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  for (let i = 0; i < n; i++) { const k = key(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]); (grid.get(k) || grid.set(k, []).get(k)).push(i); }
+  const out = new Uint32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = -pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    const cx = Math.floor(x / cell), cy = Math.floor(y / cell), cz = Math.floor(z / cell);
+    let best = i, bd = Infinity;
+    for (let r = 1; r <= 3 && bd === Infinity; r++)
+      for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++)
+        for (const j of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) || []) {
+          const d = (pos[j * 3] - x) ** 2 + (pos[j * 3 + 1] - y) ** 2 + (pos[j * 3 + 2] - z) ** 2;
+          if (d < bd) { bd = d; best = j; }
+        }
+    out[i] = best;
+  }
+  return out;
+}
+
+function upload(part, mesh, skin, skeleton) {
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
-  const attrib = (loc, data, size) => {
-    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  const attrib = (loc, data, size, usage) => {
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, usage || gl.STATIC_DRAW);
     gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+    return b;
   };
-  attrib(0, mesh.positions, 3);
-  attrib(1, smoothNormals(mesh.positions, mesh.indices), 3);
-  attrib(2, mesh.uv, 2);
+  const normals = smoothNormals(mesh.positions, mesh.indices);
+  part.mirror = mirrorIndices(mesh.positions);
+  const n = mesh.positions.length / 3;
+  part.bind = { positions: mesh.positions, normals };
+  part.skinned = { positions: new Float32Array(mesh.positions), normals: new Float32Array(normals) };
+  part.mirrored = { positions: new Float32Array(n * 3), normals: new Float32Array(n * 3) };
+  for (let i = 0; i < n; i++) {
+    const j = part.mirror[i];
+    part.mirrored.positions.set([-mesh.positions[j * 3], mesh.positions[j * 3 + 1], mesh.positions[j * 3 + 2]], i * 3);
+    part.mirrored.normals.set([-normals[j * 3], normals[j * 3 + 1], normals[j * 3 + 2]], i * 3);
+  }
+  part.buffers = {
+    pos: attrib(0, part.skinned.positions, 3, gl.DYNAMIC_DRAW),
+    nrm: attrib(1, part.skinned.normals, 3, gl.DYNAMIC_DRAW),
+    uv: attrib(2, mesh.uv, 2),
+    mirP: attrib(3, part.mirrored.positions, 3, gl.DYNAMIC_DRAW),
+    mirN: attrib(4, part.mirrored.normals, 3, gl.DYNAMIC_DRAW),
+  };
   const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
-  part.vao = vao; part.count = mesh.indices.length; part.positions = mesh.positions;
+  part.vao = vao; part.count = mesh.indices.length; part.positions = part.skinned.positions;
+  // Skinning: per file bone its inverse bind (from the mesh's bone list) and the skeleton.
+  if (skin && skin.influences) {
+    part.skin = skin;
+    part.skeleton = skeleton;
+    part.inverseBind = new Map();
+    for (let i = 0; i < skin.bones.length; i++) part.inverseBind.set(skin.bones[i], skin.inverseBind.subarray(i * 16, i * 16 + 16));
+  }
 
   // Coverage in texture space, read back once.
   const cover = texture(SIZE, SIZE, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
@@ -356,6 +510,90 @@ function upload(part, mesh) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Our character as the game draws it: the meshes skinned with its drawn bones, the game's camera
+// (Native paint.bones / paint.pose, game/paint_pose.h). Matrices: row vectors, translation in [12..14].
+// ---------------------------------------------------------------------------------------------
+const game = { on: false, names: [], indices: null, asked: [], askedAt: new Map(), slot: new Map(), view: null, proj: null, reversed: false, waiting: false, lastPose: 0 };
+function mulRow(a, b) {
+  const r = new Float32Array(16);
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { let v = 0; for (let k = 0; k < 4; k++) v += a[i * 4 + k] * b[k * 4 + j]; r[i * 4 + j] = v; }
+  return r;
+}
+// Every part's skeleton names in one list, asked to the game once the parts are read.
+function askBones() {
+  const names = [];
+  game.slot.clear();
+  // Only the bones the skin uses, and their parents (a bone the game lacks follows its parent).
+  for (const part of Object.values(parts)) {
+    if (!part.skin) continue;
+    for (const b of part.skin.bones) for (let i = b; i >= 0; i = part.skeleton[i].parent) {
+      const name = part.skeleton[i].name;
+      if (game.slot.has(name)) break;
+      game.slot.set(name, names.length); names.push(name);
+    }
+  }
+  if (!names.length) return;
+  game.names = names; game.indices = null;
+  send('bones', names);
+}
+// Pose world matrices for a part's skeleton: the game's bone when it has it, else the bind local under the
+// parent's pose (bones the game's skeleton lacks follow their parent).
+function poseWorlds(part, drawn) {
+  const out = new Array(part.skeleton.length);
+  part.skeleton.forEach((b, i) => {
+    const slot = game.slot.get(b.name);
+    const k = slot === undefined ? undefined : game.askedAt.get(game.indices[slot]);
+    if (k !== undefined) out[i] = drawn[k];
+    else out[i] = b.parent >= 0 ? mulRow(b.matrix, out[b.parent]) : b.matrix;
+  });
+  return out;
+}
+function skinPart(part, worlds) {
+  if (!part.skin) return;
+  const { influences: K, boneIndices, weights } = part.skin;
+  const bp = part.bind.positions, bn = part.bind.normals, sp = part.skinned.positions, sn = part.skinned.normals;
+  const mats = new Map();
+  const matOf = (b) => { let m = mats.get(b); if (!m) { m = mulRow(part.inverseBind.get(b) || part.skeleton[b].world, worlds[b]); mats.set(b, m); } return m; };
+  const n = bp.length / 3;
+  for (let i = 0; i < n; i++) {
+    const x = bp[i * 3], y = bp[i * 3 + 1], z = bp[i * 3 + 2], nx = bn[i * 3], ny = bn[i * 3 + 1], nz = bn[i * 3 + 2];
+    let px = 0, py = 0, pz = 0, qx = 0, qy = 0, qz = 0;
+    for (let k = 0; k < K; k++) {
+      const w = weights[i * K + k];
+      if (w <= 0) continue;
+      const m = matOf(boneIndices[i * K + k]);
+      px += w * (x * m[0] + y * m[4] + z * m[8] + m[12]); py += w * (x * m[1] + y * m[5] + z * m[9] + m[13]); pz += w * (x * m[2] + y * m[6] + z * m[10] + m[14]);
+      qx += w * (nx * m[0] + ny * m[4] + nz * m[8]); qy += w * (nx * m[1] + ny * m[5] + nz * m[9]); qz += w * (nx * m[2] + ny * m[6] + nz * m[10]);
+    }
+    const l = Math.hypot(qx, qy, qz) || 1;
+    sp[i * 3] = px; sp[i * 3 + 1] = py; sp[i * 3 + 2] = pz; sn[i * 3] = qx / l; sn[i * 3 + 1] = qy / l; sn[i * 3 + 2] = qz / l;
+  }
+  const mp = part.mirrored.positions, mn = part.mirrored.normals, mirror = part.mirror;
+  for (let i = 0; i < n; i++) { const j = mirror[i] * 3; mp[i * 3] = sp[j]; mp[i * 3 + 1] = sp[j + 1]; mp[i * 3 + 2] = sp[j + 2]; mn[i * 3] = sn[j]; mn[i * 3 + 1] = sn[j + 1]; mn[i * 3 + 2] = sn[j + 2]; }
+  for (const [buf, data] of [[part.buffers.pos, sp], [part.buffers.nrm, sn], [part.buffers.mirP, mp], [part.buffers.mirN, mn]]) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+  }
+}
+function askPose() {
+  if (!game.indices || game.waiting) return;
+  game.waiting = true; game.lastPose = performance.now();
+  send('pose', game.asked);
+}
+function onPose(text) {
+  game.waiting = false;
+  if (typeof text !== 'string' || text.startsWith('error')) return;
+  const f = new Float32Array(text.split(',').map(Number));
+  if (f.length !== 32 + 16 * game.asked.length) return;
+  game.view = f.subarray(0, 16); game.proj = f.subarray(16, 32);
+  game.reversed = game.proj[14] > 0;
+  const drawn = game.asked.map((_, k) => f.subarray(32 + k * 16, 48 + k * 16));
+  for (const part of Object.values(parts)) if (part.ready && part.skin) skinPart(part, poseWorlds(part, drawn));
+  if (!game.on) { game.on = true; $('loading').style.display = 'none'; document.body.classList.add('overlay'); }
+  redraw();
+}
+setInterval(() => { if (game.waiting && performance.now() - game.lastPose > 500) game.waiting = false; askPose(); }, 30);
+
+// ---------------------------------------------------------------------------------------------
 // Camera: orbit around the character
 // ---------------------------------------------------------------------------------------------
 const cam = { yaw: 0, pitch: 0.05, dist: 3.2, target: [0, 1.3, 0], fov: 35 * Math.PI / 180 };
@@ -367,6 +605,12 @@ function mul(a, b) {
 }
 function updateCamera() {
   const w = canvas.width, h = canvas.height;
+  if (game.on && game.view) {
+    viewProj = mulRow(game.view, game.proj); // row vectors: the same floats as WebGL's column-major M * v
+    const v = game.view; // eye = -t R^T
+    eye = [0, 1, 2].map((i) => -(v[12] * v[i * 4] + v[13] * v[i * 4 + 1] + v[14] * v[i * 4 + 2]));
+    return;
+  }
   const cp = Math.cos(cam.pitch);
   eye = [cam.target[0] + cam.dist * cp * Math.sin(cam.yaw), cam.target[1] + cam.dist * Math.sin(cam.pitch), cam.target[2] + cam.dist * cp * Math.cos(cam.yaw)];
   const f = norm(sub(cam.target, eye)), s = norm(cross(f, [0, 1, 0])), u = cross(s, f);
@@ -416,7 +660,7 @@ function drawDepth() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, depthFb);
   gl.viewport(0, 0, w, h);
   gl.colorMask(false, false, false, false);
-  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(game.on && game.reversed ? gl.GREATER : gl.LESS); gl.clearDepth(game.on && game.reversed ? 0 : 1); gl.clear(gl.DEPTH_BUFFER_BIT); gl.clearDepth(1);
   gl.useProgram(depthProg.p); gl.uniformMatrix4fv(depthProg.u.uVP, false, viewProj);
   for (const part of Object.values(parts)) if (part.ready && part.visible) { gl.bindVertexArray(part.vao); gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_INT, 0); }
   gl.colorMask(true, true, true, true);
@@ -427,18 +671,25 @@ function draw() {
   resize(); updateCamera();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, canvas.width, canvas.height);
-  gl.clearColor(0.043, 0.063, 0.094, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+  const ghost = game.on ? ($('ghost').checked ? 0.45 : 0) : 1;
+  if (game.on) gl.clearColor(0, 0, 0, 0); else gl.clearColor(0.043, 0.063, 0.094, 1);
+  gl.clearDepth(game.on && game.reversed ? 0 : 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.clearDepth(1);
+  if (!ghost) return;
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(game.on && game.reversed ? gl.GREATER : gl.LESS); gl.disable(gl.CULL_FACE);
+  if (ghost < 1) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); } else gl.disable(gl.BLEND);
   gl.useProgram(displayProg.p);
   const u = displayProg.u;
   gl.uniformMatrix4fv(u.uVP, false, viewProj);
   gl.uniform3fv(u.uSkin, colors.skin); gl.uniform3fv(u.uCol0, colors.c0); gl.uniform3fv(u.uCol1, colors.c1); gl.uniform3fv(u.uEye, eye);
+  gl.uniform1f(u.uAlpha, ghost);
   gl.uniform1i(u.uMask, 0); gl.activeTexture(gl.TEXTURE0);
   for (const part of Object.values(parts)) {
     if (!part.ready || !part.visible) continue;
     gl.bindTexture(gl.TEXTURE_2D, part.mask);
     gl.bindVertexArray(part.vao); gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_INT, 0);
   }
+  gl.disable(gl.BLEND); gl.depthFunc(gl.LESS);
 }
 let drawQueued = false;
 function redraw() { if (!drawQueued) { drawQueued = true; requestAnimationFrame(() => { drawQueued = false; draw(); }); } }
@@ -459,7 +710,7 @@ function stampAt(x, y) {
   gl.uniform1f(u.uRadius, brush.size * dpr);
   gl.uniform1f(u.uHard, brush.hard); gl.uniform1f(u.uStrength, brush.strength);
   gl.uniform1i(u.uMirror, brush.mirror ? 1 : 0); gl.uniform1i(u.uErase, brush.tool === 'erase' ? 1 : 0); gl.uniform1i(u.uLayer, brush.layer);
-  gl.uniform3fv(u.uEye, eye);
+  gl.uniform3fv(u.uEye, eye); gl.uniform1i(u.uReversed, game.on && game.reversed ? 1 : 0);
   gl.uniform1i(u.uDepth, 0); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, depthTex);
   gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
   gl.enable(gl.BLEND); gl.blendEquation(brush.tool === 'erase' ? gl.MIN : gl.MAX);
@@ -513,13 +764,13 @@ function clearMasks(layerOnly) {
 // ---------------------------------------------------------------------------------------------
 const exportCanvas = document.createElement('canvas'); exportCanvas.width = SIZE; exportCanvas.height = SIZE;
 const exportCtx = exportCanvas.getContext('2d');
-function exportPart(part) {
+function exportPart(part, fast) {
   const px = readMask(part);
   let any = false;
   for (let i = 0; i < SIZE * SIZE; i++) if (px[i * 4] > 2 || px[i * 4 + 1] > 2) { any = true; break; }
   if (!any) return null;
   const filled = part.coverage.slice();
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < (fast ? 0 : 4); pass++) {
     const next = filled.slice();
     for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
       const i = y * SIZE + x;
@@ -547,8 +798,22 @@ function exportAll(only) {
   return out;
 }
 
+// While a stroke goes on: the masks sent every 300 ms without the seam dilation (fast), the full one at its end.
+let lastLive = 0;
+function livePreview() {
+  if (!$('live').checked || !game.on || !dirty.size || performance.now() - lastLive < 300) return;
+  lastLive = performance.now();
+  const changed = new Set(dirty); dirty.clear();
+  const out = {};
+  for (const n of changed) if (parts[n].ready) out[n] = exportPart(parts[n], true);
+  send('preview', out);
+  for (const n of changed) finalDirty.add(n);
+}
+const finalDirty = new Set();
 let previewTimer = 0;
 function schedulePreview() {
+  for (const n of finalDirty) dirty.add(n);
+  finalDirty.clear();
   if (!$('live').checked) return;
   clearTimeout(previewTimer);
   previewTimer = setTimeout(() => {
@@ -578,11 +843,15 @@ function loadMask(part, png) {
 // Input
 // ---------------------------------------------------------------------------------------------
 let mode = null, last = null, stroke = null;
+// The game's portrait camera around the character (zoom 0 body .. 1 face, orbit radians).
+const view = { zoom: 0, orbit: 0 };
+let cameraTimer = 0;
+function sendCamera() { if (cameraTimer) return; cameraTimer = setTimeout(() => { cameraTimer = 0; send('camera', view); }, 30); }
 const brushEl = $('brush');
 function showBrush(x, y) {
   const r = brush.size;
   brushEl.style.display = 'block';
-  brushEl.style.left = (x + 300 - r) + 'px'; brushEl.style.top = (y - r) + 'px';
+  brushEl.style.left = (x - r) + 'px'; brushEl.style.top = (y - r) + 'px';
   brushEl.style.width = brushEl.style.height = (2 * r) + 'px';
   brushEl.style.borderColor = brush.tool === 'erase' ? 'rgba(255,120,120,0.9)' : 'rgba(255,255,255,0.85)';
 }
@@ -592,7 +861,7 @@ canvas.addEventListener('pointerdown', (e) => {
   last = [e.offsetX, e.offsetY];
   if (e.button === 0 && !e.altKey) {
     mode = 'paint';
-    pushUndo(); drawDepth();
+    pushUndo(); updateCamera(); drawDepth();
     stroke = [e.offsetX, e.offsetY];
     stampAt(e.offsetX, e.offsetY); redraw();
   } else if (e.button === 2 || (e.button === 0 && e.altKey)) mode = e.shiftKey ? 'pan' : 'orbit';
@@ -610,9 +879,12 @@ canvas.addEventListener('pointermove', (e) => {
     const dist = Math.hypot(e.offsetX - sx, e.offsetY - sy);
     if (dist < step) return;
     const n = Math.floor(dist / step);
+    if (game.on) { updateCamera(); drawDepth(); }
     for (let i = 1; i <= n; i++) stampAt(sx + (e.offsetX - sx) * i / n, sy + (e.offsetY - sy) * i / n);
     stroke = [e.offsetX, e.offsetY];
-    redraw();
+    redraw(); livePreview();
+  } else if (mode === 'orbit' && game.on) {
+    view.orbit -= dx * 0.008; sendCamera();
   } else if (mode === 'orbit') {
     cam.yaw -= dx * 0.008; cam.pitch = Math.max(-1.4, Math.min(1.4, cam.pitch + dy * 0.006)); redraw();
   } else if (mode === 'pan') {
@@ -627,6 +899,7 @@ canvas.addEventListener('pointerleave', () => { brushEl.style.display = 'none'; 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (e.ctrlKey) { setSize(brush.size * (e.deltaY > 0 ? 0.9 : 1.1)); showBrush(e.offsetX, e.offsetY); return; }
+  if (game.on) { view.zoom = Math.max(0, Math.min(1, view.zoom + (e.deltaY > 0 ? -0.08 : 0.08))); sendCamera(); return; }
   cam.dist = Math.max(0.25, Math.min(12, cam.dist * (e.deltaY > 0 ? 1.12 : 0.89))); redraw();
 }, { passive: false });
 
@@ -642,6 +915,7 @@ $('strength').addEventListener('input', (e) => { brush.strength = e.target.value
 $('mirror').addEventListener('change', (e) => { brush.mirror = e.target.checked; });
 $('showBody').addEventListener('change', (e) => { parts.body.visible = e.target.checked; redraw(); });
 $('showHead').addEventListener('change', (e) => { parts.head.visible = e.target.checked; redraw(); });
+$('ghost').addEventListener('change', redraw);
 $('live').addEventListener('change', (e) => { if (e.target.checked) { for (const n of Object.keys(parts)) dirty.add(n); schedulePreview(); } else send('previewOff'); });
 $('undo').addEventListener('click', undo);
 $('redo').addEventListener('click', redo);
@@ -661,7 +935,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === '[') setSize(brush.size * 0.85);
   else if (k === ']') setSize(brush.size * 1.18);
   else if (k === 'x') { brush.mirror = !brush.mirror; $('mirror').checked = brush.mirror; }
-  else if (k === 'f') { frameAll(); redraw(); }
+  else if (k === 'f') { if (game.on) { view.zoom = 0; view.orbit = 0; sendCamera(); } else { frameAll(); redraw(); } }
   else if (k === 'escape') send('close');
 });
 window.addEventListener('resize', redraw);
@@ -690,9 +964,13 @@ window.addEventListener('rp:paintModel', (e) => {
   if (!part) return;
   try {
     if (!d.mmb || d.mmb.startsWith('error')) throw new Error(d.mmb || 'nothing');
-    const mesh = parseMmb(base64ToBytes(d.mmb)).find((m) => m.name === part.mesh);
+    const bytes = base64ToBytes(d.mmb);
+    const mesh = parseMmb(bytes).find((m) => m.name === part.mesh);
     if (!mesh) throw new Error(`no mesh ${part.mesh}`);
-    upload(part, mesh);
+    let skin = null, skeleton = null;
+    try { const s = parseMmbSkin(bytes); skeleton = s.skeleton; skin = s.meshes.find((m) => m.name === part.mesh); } catch (err) { toast(`The ${d.part} skinning was not read: ${err.message}`); }
+    upload(part, mesh, skin, skeleton);
+    askBones();
     $('status').textContent = `${d.part}: ${mesh.positions.length / 3} vertices`;
   } catch (err) {
     toast(`The ${d.part} model was not read: ${err.message}`);
@@ -700,6 +978,14 @@ window.addEventListener('rp:paintModel', (e) => {
   if (Object.values(parts).some((p) => p.ready)) { $('loading').style.display = 'none'; frameAll(); }
   redraw();
 });
+window.addEventListener('rp:paintBones', (e) => {
+  const d = detail(e) || {};
+  game.indices = Array.isArray(d.indices) && d.indices.length === game.names.length ? d.indices : null;
+  game.asked = game.indices ? [...new Set(game.indices.filter((i) => i >= 0))] : [];
+  game.askedAt = new Map(game.asked.map((g, k) => [g, k]));
+  if (game.indices) $('status').textContent = `${game.asked.length} of ${game.names.length} bones found in your character`;
+});
+window.addEventListener('rp:paintPose', (e) => { const d = detail(e) || {}; onPose(d.pose); });
 window.addEventListener('rp:paintSaved', (e) => {
   const r = detail(e) || {};
   $('save').disabled = false;
