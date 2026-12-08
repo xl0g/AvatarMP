@@ -111,6 +111,83 @@ namespace AvatarMP::Game {
             }
         }
 
+        // A boot that stops moving (docs/re/boot_flow.md): the same stage and job for 20 s, before the world
+        // started, traced with what it may wait on, then every 30 s. The stage holds its jobs at +0x10
+        // (count +0x18, current +0x20); the profile manager (fe+0x330) has two storages at +0x10 and +0x18,
+        // their pending operations at +0xF8 (non-zero: busy, as AutoselectProfiles waits, 2026-12-08).
+        struct BootPoint {
+            uintptr_t stage = 0, job = 0;
+            uint32_t index = 0, count = 0;
+            int pending[2] {-1, -1};
+            bool notice = false;
+        };
+
+        bool ReadBootPoint(const Frontend &f, BootPoint *out) {
+            __try {
+                const uintptr_t stages = *reinterpret_cast<const uintptr_t *>(f.game + 0xD8);
+                const uintptr_t stage  = stages ? *reinterpret_cast<const uintptr_t *>(stages) : 0;
+                if (!stage) {
+                    return false;
+                }
+                out->stage = f.stageVtable;
+                const uintptr_t jobs = *reinterpret_cast<const uintptr_t *>(stage + 0x10);
+                out->count = *reinterpret_cast<const uint32_t *>(stage + 0x18);
+                out->index = *reinterpret_cast<const uint32_t *>(stage + 0x20);
+                if (jobs && out->index < out->count && out->count < 256) {
+                    const uintptr_t job = *reinterpret_cast<const uintptr_t *>(jobs + out->index * 8ull);
+                    out->job            = job ? *reinterpret_cast<const uintptr_t *>(job) : 0;
+                }
+                out->notice = f.flags && (*reinterpret_cast<const uint32_t *>(f.flags) & 0x1);
+                for (int k = 0; k < 2; ++k) {
+                    const uintptr_t storage = *reinterpret_cast<const uintptr_t *>(f.pm + 0x10 + k * 8);
+                    out->pending[k]         = storage ? *reinterpret_cast<const int *>(storage + 0xF8) : -1;
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void WatchBoot(const Frontend &f, bool worldStarted) {
+            static BootPoint last;
+            static ULONGLONG since = 0, reported = 0;
+            static bool done = false;
+            if (done) {
+                return;
+            }
+            if (worldStarted) {
+                done = true;
+                if (reported) {
+                    Core::Trace("boot watch: the world started after all");
+                }
+                return;
+            }
+            BootPoint now;
+            if (!ReadBootPoint(f, &now)) {
+                return;
+            }
+            const ULONGLONG tick = GetTickCount64();
+            if (now.stage != last.stage || now.index != last.index || now.job != last.job || !since) {
+                if (reported) {
+                    Core::Trace("boot watch: moving again (stage +0x%llX, job %u/%u)", static_cast<unsigned long long>(now.stage ? now.stage - gBase : 0), now.index, now.count);
+                }
+                last     = now;
+                since    = tick;
+                reported = 0;
+                return;
+            }
+            if (tick - since < 20000 || (reported && tick - reported < 30000)) {
+                return;
+            }
+            reported = tick;
+            Core::Trace("boot watch: STUCK %llu s on stage +0x%llX, job %u/%u (vtable +0x%llX); profiles %u, selected %u, local mode %d; "
+                        "profile storages pending %d / %d (non-zero: busy); save sync writes seen %d, sync settled %s; notice accepted %s",
+                (tick - since) / 1000, static_cast<unsigned long long>(now.stage ? now.stage - gBase : 0), now.index, now.count,
+                static_cast<unsigned long long>(now.job ? now.job - gBase : 0), f.profiles, f.selected, f.localMode, now.pending[0], now.pending[1],
+                Core::BaselineSaveSyncs(), Core::BaselineSaveSettled() ? "yes" : "no", now.notice ? "yes" : "no");
+        }
+
         std::atomic_bool gInGameStage {false};
         std::atomic_bool gWorldStarted {false};
 
@@ -123,6 +200,7 @@ namespace AvatarMP::Game {
             if (f.stageVtable == gBase + kLocalStageRva || f.stageVtable == gBase + kInGameStageRva) {
                 gWorldStarted = true;
             }
+            WatchBoot(f, gWorldStarted);
             static ULONGLONG lastTrace = 0;
             const ULONGLONG now        = GetTickCount64();
             if (now - lastTrace >= 1000) {

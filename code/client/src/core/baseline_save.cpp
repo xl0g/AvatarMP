@@ -171,6 +171,7 @@ namespace AvatarMP::Core {
         std::vector<fs::path> gRoots;
         std::string gWanted;
         std::atomic_bool gSettled {false};
+        std::atomic_int gSyncs {0};
     } // namespace
 
     void InstallBaselineSave() {
@@ -190,6 +191,7 @@ namespace AvatarMP::Core {
             for (int i = 0; i < 120; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 if (const int installed = InstallInto(roots, wanted, true, false); installed > 0) {
+                    ++gSyncs;
                     Trace("baseline save: a slot was written over %.1f s into the start (the save sync): put back", (i + 1) * 0.5);
                     if (!gSettled) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -203,6 +205,10 @@ namespace AvatarMP::Core {
                 }
             }
         }).detach();
+    }
+
+    int BaselineSaveSyncs() {
+        return gSyncs;
     }
 
     bool BaselineSaveSettled() {
