@@ -539,7 +539,7 @@ namespace AvatarMP::Game {
 
     namespace {
         // Formats (the STF header's low 10 bits, docs/re/asset_streaming.md 2b): BC1 (colour, masks), BC7 (normals).
-        constexpr uint32_t kStfBc1 = 284, kStfBc1Mask = 285, kStfBc7 = 331;
+        constexpr uint32_t kStfBc1 = 284, kStfBc1Mask = 285, kStfBc5 = 327, kStfBc7 = 331;
 
         // A half float of a value in 0..1 (0 and normal numbers only).
         uint16_t FloatToHalf(float v) {
@@ -672,7 +672,7 @@ namespace AvatarMP::Game {
             }
             uint64_t bits = 0;
             std::memcpy(&bits, &data[4], 8);
-            ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF), (bits & 0x3FF) == kStfBc7 ? 16u : 8u);
+            ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF), ((bits & 0x3FF) == kStfBc7 || (bits & 0x3FF) == kStfBc5) ? 16u : 8u);
             _InterlockedDecrement(reinterpret_cast<volatile long *>(object + 8)); // our reference from the cache
             if (!resource) {
                 if (error) *error = "the texture's GPU resource not found";
@@ -738,10 +738,38 @@ namespace AvatarMP::Game {
         }
         uint64_t bits = 0;
         std::memcpy(&bits, &data[4], 8);
-        ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF), (bits & 0x3FF) == kStfBc7 ? 16u : 8u);
+        ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF), ((bits & 0x3FF) == kStfBc7 || (bits & 0x3FF) == kStfBc5) ? 16u : 8u);
         _InterlockedDecrement(reinterpret_cast<volatile long *>(object + 8));
         if (!resource) {
             if (error) *error = "served; the loaded texture's GPU resource not found";
+            return false;
+        }
+        const bool uploaded = UploadStf(resource, data, error);
+        reinterpret_cast<IUnknown *>(resource)->Release();
+        return uploaded;
+    }
+
+    bool UploadLoadedTexture(const std::string &gamePath, const std::vector<uint8_t> &data, std::string *error) {
+        if (data.size() < 0x4C + 19 || std::memcmp(data.data(), "STF", 3) != 0) {
+            if (error) *error = "not an STF texture";
+            return false;
+        }
+        if (!TextureGet_original) {
+            if (error) *error = "no texture loader";
+            return false;
+        }
+        int64_t object = 0;
+        TextureGet_original(&object, gamePath.c_str(), 0, 0);
+        if (!object) {
+            if (error) *error = "not loaded";
+            return false;
+        }
+        uint64_t bits = 0;
+        std::memcpy(&bits, &data[4], 8);
+        ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), static_cast<uint32_t>((bits >> 10) & 0x7FFF), ((bits & 0x3FF) == kStfBc7 || (bits & 0x3FF) == kStfBc5) ? 16u : 8u);
+        _InterlockedDecrement(reinterpret_cast<volatile long *>(object + 8));
+        if (!resource) {
+            if (error) *error = "the loaded texture's GPU resource not found";
             return false;
         }
         const bool uploaded = UploadStf(resource, data, error);

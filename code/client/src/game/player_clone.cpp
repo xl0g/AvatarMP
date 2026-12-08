@@ -14,6 +14,7 @@
 #include "wallet.h"
 #include "map_teleport.h"
 #include "warpaint.h"
+#include "paint_pose.h"
 #include "inventory_watch.h"
 #include "server_world.h"
 #include "guest_movement.h"
@@ -1327,6 +1328,7 @@ namespace AvatarMP::Game {
                 ReadLocalRider(agent);
                 SetLocalCharacter(agent);
                 SetClientPlayer(agent);
+                PaintPoseAfterUpdate(agent);
             }
             else if (kind == 0 && IsLocalMount(agent)) {
                 ReadLocalMount(self, agent);

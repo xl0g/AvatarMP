@@ -37,6 +37,7 @@ set(AVATARMP_GAME_FILES
     src/game/map_teleport.cpp
     src/game/warpaint.cpp
     src/game/script_calls.cpp
+    src/game/paint_pose.cpp
     src/game/state_probe.cpp
 )
 add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})

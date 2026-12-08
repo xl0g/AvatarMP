@@ -17,7 +17,10 @@ namespace AvatarMP::Game {
 
     // A canvas: side² texels of 2 bytes (R layer, G layer), side a power of two from 4 to 1024. Main
     // thread. Empty canvas: the game's own mask back.
-    bool SetItemPaint(const uint8_t *guid, PaintPart part, const std::vector<uint8_t> &rg, int side, std::string *error);
+    // live: while painting. The first call puts a new path on the item and re-equips its wearers; the next ones
+    // write the same texture on the GPU in place (no re-equip, the paint shows on the frame). A canvas of a
+    // size other than 1024 goes through a new path as without live.
+    bool SetItemPaint(const uint8_t *guid, PaintPart part, const std::vector<uint8_t> &rg, int side, std::string *error, bool live = false);
     // Every mask of ours taken back (module unload, disconnect). Main thread.
     void RestoreAllPaint();
     // Game's server thread: the wearers of the items whose masks changed wear them again.

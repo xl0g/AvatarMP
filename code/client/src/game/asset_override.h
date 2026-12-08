@@ -29,6 +29,8 @@ namespace AvatarMP::Game {
     // A texture file of ours (an absolute or game-relative path) served for a game texture (its full path) and
     // written into the loaded one now, if it is loaded.
     bool ShowTexture(const std::string &gamePath, const std::string &file, std::string *error);
+    // An STF written into the loaded texture of that path, from memory (no file: the game may hold the one it read open).
+    bool UploadLoadedTexture(const std::string &gamePath, const std::vector<uint8_t> &stf, std::string *error);
     // The next `requests` DirectStorage reads traced (caller, file, offset, size, name).
     void SetDirectStorageLog(int requests);
     // The files LoadFile reads whose path contains `match` written to AvatarMP/asset_dump (empty: off).

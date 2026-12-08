@@ -23,6 +23,7 @@
 #include "game/teleport.h"
 #include "game/map_teleport.h"
 #include "game/warpaint.h"
+#include "game/paint_pose.h"
 #include "game/appearance.h"
 #include "game/local_player.h"
 
@@ -1611,6 +1612,12 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             }
             else if (cmd == "mapfind") {
                 Out("  %s", Game::FindMapComponent().c_str());
+            }
+            else if (cmd == "paint" && words.size() > 2 && words[1] == "pose") {
+                // paint pose <bone>: that bone's drawn matrix and our entity (game/paint_pose.h)
+                Game::DescribePaintPose(words[2]);
+                Sleep(100);
+                Out("  %s", Game::DescribePaintPose(words[2]).c_str());
             }
             else if (cmd == "paint" && words.size() > 3) {
                 // paint <item name> <body|head|arms> <r|g|rg|none|stripes|checker|clear>: a test mask of ours on

@@ -34,6 +34,7 @@ namespace AvatarMP::Game {
             const char *original = nullptr;
             int generation       = 0;
             std::string file;
+            std::string name; // the path on the item now
         };
 
         std::mutex gMutex;
@@ -217,7 +218,7 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
-    bool SetItemPaint(const uint8_t *guid, PaintPart part, const std::vector<uint8_t> &rg, int side, std::string *error) {
+    bool SetItemPaint(const uint8_t *guid, PaintPart part, const std::vector<uint8_t> &rg, int side, std::string *error, bool live) {
         std::string ignored;
         error                 = error ? error : &ignored;
         const uintptr_t type  = FindClientItemType(guid);
@@ -248,12 +249,39 @@ namespace AvatarMP::Game {
             }
             const std::vector<uint8_t> stf = Encode(rg, side);
             Changed &changed = gChanged[key];
+            // Painting: the texture already on the item rewritten where the GPU holds it.
+            if (live && !changed.name.empty()) {
+                std::string why;
+                if (UploadLoadedTexture(changed.name, stf, &why)) {
+                    return true;
+                }
+                static uint32_t failed = 0;
+                if (failed++ % 20 == 0) {
+                    Core::Trace("warpaint: live write of %s refused (%s), a new path instead", changed.name.c_str(), why.c_str());
+                }
+            }
             if (!changed.original) {
                 changed.original = *slot;
             }
             // A new name every time: the game keeps textures by path.
-            const std::string name = "amp/paint/" + Hex(guid, 16) + "_" + std::to_string(static_cast<uint32_t>(part)) + "_" + std::to_string(++changed.generation) + ".dds";
-            const std::string file = Core::gProjectPath + "\\paint\\" + Hex(guid, 16) + "_" + std::to_string(static_cast<uint32_t>(part)) + "_" + std::to_string(changed.generation % 4) + ".stf";
+            // Names unique to this load of the module too (the game keeps the old ones cached and their files open).
+            static const std::string run = [] {
+                char text[16];
+                std::snprintf(text, sizeof(text), "%08lx", static_cast<unsigned long>(GetTickCount()));
+                WIN32_FIND_DATAA found;
+                const std::string folder = Core::gProjectPath + "\\paint\\";
+                HANDLE search = FindFirstFileA((folder + "*_*_*.stf").c_str(), &found);
+                if (search != INVALID_HANDLE_VALUE) {
+                    do {
+                        DeleteFileA((folder + found.cFileName).c_str()); // the ones the game still holds stay
+                    } while (FindNextFileA(search, &found));
+                    FindClose(search);
+                }
+                return std::string(text);
+            }();
+            const std::string stem = Hex(guid, 16) + "_" + std::to_string(static_cast<uint32_t>(part)) + "_" + run + "_" + std::to_string(++changed.generation);
+            const std::string name = "amp/paint/" + stem + ".dds";
+            const std::string file = Core::gProjectPath + "\\paint\\" + stem + ".stf";
             FILE *out              = std::fopen(file.c_str(), "wb");
             if (!out || std::fwrite(stf.data(), 1, stf.size(), out) != stf.size()) {
                 if (out) {
@@ -276,7 +304,11 @@ namespace AvatarMP::Game {
                 *error = "path not written";
                 return false;
             }
+            if (!changed.file.empty()) {
+                std::remove(changed.file.c_str()); // fails while the game holds it open: the folder is emptied at start
+            }
             changed.file = file;
+            changed.name = name;
         }
         std::array<uint8_t, 16> g;
         std::memcpy(g.data(), guid, 16);

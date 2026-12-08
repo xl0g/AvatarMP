@@ -4,6 +4,7 @@
 
 #include "appearance.h"
 #include "asset_override.h"
+#include "paint_pose.h"
 #include "warpaint.h"
 
 #include "core/project_path.h"
@@ -152,6 +153,43 @@ namespace AvatarMP::Game {
             return false;
         }
 
+        // ["C_head", ...] -> [15, ...] (-1: not in our skeleton).
+        std::string PaintBones(const std::string &arg) {
+            const auto in = nlohmann::json::parse(arg, nullptr, false);
+            if (!in.is_array()) {
+                return "error: expected an array of bone names";
+            }
+            std::vector<std::string> names;
+            for (const auto &name : in) {
+                names.push_back(name.is_string() ? name.get<std::string>() : std::string());
+            }
+            return nlohmann::json(PaintBoneIndices(names)).dump();
+        }
+
+        // [15, ...] -> "view(16),projection(16),bone matrices(16 each)" as comma separated floats, world space.
+        std::string PaintPoseCall(const std::string &arg) {
+            const auto in = nlohmann::json::parse(arg, nullptr, false);
+            if (!in.is_array()) {
+                return "error: expected an array of bone indices";
+            }
+            std::vector<int> bones;
+            for (const auto &bone : in) {
+                bones.push_back(bone.is_number_integer() ? bone.get<int>() : -1);
+            }
+            std::vector<float> pose;
+            if (!PaintPose(bones, pose)) {
+                return "error: no pose yet";
+            }
+            std::string out;
+            out.reserve(pose.size() * 10);
+            char number[32];
+            for (size_t i = 0; i < pose.size(); ++i) {
+                std::snprintf(number, sizeof(number), i ? ",%.6g" : "%.6g", pose[i]);
+                out += number;
+            }
+            return out;
+        }
+
         std::string PaintSet(const std::string &arg) {
             const auto in = nlohmann::json::parse(arg, nullptr, false);
             if (!in.is_object() || !in.contains("item") || !in["item"].is_string()) {
@@ -175,7 +213,7 @@ namespace AvatarMP::Game {
                     return "error: " + error;
                 }
             }
-            if (!SetItemPaint(guid, which, rg, side, &error)) {
+            if (!SetItemPaint(guid, which, rg, side, &error, in.value("live", false))) {
                 return "error: " + error;
             }
             return "ok";
@@ -186,6 +224,12 @@ namespace AvatarMP::Game {
         try {
             if (name == "paint.set") {
                 return PaintSet(arg);
+            }
+            if (name == "paint.bones") {
+                return PaintBones(arg);
+            }
+            if (name == "paint.pose") {
+                return PaintPoseCall(arg);
             }
             if (name == "paint.model") {
                 return PaintModel(arg);
