@@ -92,6 +92,168 @@ namespace AvatarMP::Core::LiveConsole {
         }
     } // namespace
 
+
+    namespace {
+        // watch: who writes a range. A guard page on it; each write into the range is recorded with its
+        // caller chain, the guard put back after the instruction (single step). Plain data only (handler).
+        struct WatchHit {
+            uintptr_t frames[5];
+            uint32_t count;
+            uint32_t thread;
+        };
+        struct WatchState {
+            volatile LONG active;
+            uintptr_t lo, hi, page;
+            DWORD protect;
+            ULONGLONG until, removeAt;
+            PVOID handler;
+            volatile LONG lock;
+            WatchHit hits[48];
+            uint32_t hitCount;
+            uint32_t faults, writes, dropped;
+        };
+        WatchState gWatch {};
+
+        void WatchRecord(const CONTEXT *context) {
+            CONTEXT c = *context;
+            uintptr_t frames[5] {};
+            for (int i = 0; i < 5; ++i) {
+                frames[i] = c.Rip;
+                DWORD64 imageBase = 0;
+                PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
+                if (!fn) {
+                    c.Rip = *reinterpret_cast<const DWORD64 *>(c.Rsp);
+                    c.Rsp += 8;
+                }
+                else {
+                    PVOID handlerData   = nullptr;
+                    DWORD64 establisher = 0;
+                    RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, fn, &c, &handlerData, &establisher, nullptr);
+                }
+                if (!c.Rip) {
+                    break;
+                }
+            }
+            while (InterlockedExchange(&gWatch.lock, 1)) {
+            }
+            ++gWatch.writes;
+            uint32_t i = 0;
+            for (; i < gWatch.hitCount; ++i) {
+                if (std::memcmp(gWatch.hits[i].frames, frames, sizeof(frames)) == 0) {
+                    break;
+                }
+            }
+            if (i < gWatch.hitCount) {
+                ++gWatch.hits[i].count;
+            }
+            else if (gWatch.hitCount < 48) {
+                std::memcpy(gWatch.hits[i].frames, frames, sizeof(frames));
+                gWatch.hits[i].count  = 1;
+                gWatch.hits[i].thread = GetCurrentThreadId();
+                ++gWatch.hitCount;
+            }
+            else {
+                ++gWatch.dropped;
+            }
+            InterlockedExchange(&gWatch.lock, 0);
+        }
+
+        // One shot per arming (no single step: under Wine it ended in an access violation); the main thread
+        // arms the guard again each poll, so writes are sampled about once a frame.
+        LONG CALLBACK WatchHandler(PEXCEPTION_POINTERS info) {
+            if (info->ExceptionRecord->ExceptionCode != STATUS_GUARD_PAGE_VIOLATION) {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            const uintptr_t at = static_cast<uintptr_t>(info->ExceptionRecord->ExceptionInformation[1]);
+            if (!gWatch.page || (at & ~uintptr_t(0xFFF)) != gWatch.page) {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            ++gWatch.faults;
+            __try {
+                if (gWatch.active && info->ExceptionRecord->ExceptionInformation[0] == 1 && at >= gWatch.lo && at < gWatch.hi) {
+                    WatchRecord(info->ContextRecord);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+
+        void WatchStop() {
+            if (!gWatch.active) {
+                return;
+            }
+            InterlockedExchange(&gWatch.active, 0);
+            DWORD old = 0;
+            VirtualProtect(reinterpret_cast<void *>(gWatch.page), 0x1000, gWatch.protect, &old);
+            gWatch.removeAt = GetTickCount64() + 1000;
+        }
+
+        // Main thread, every poll: the watch ended after its time, its handler removed a second later.
+        void WatchPoll() {
+            const ULONGLONG now = GetTickCount64();
+            if (gWatch.active && now >= gWatch.until) {
+                WatchStop();
+                Core::Trace("watch: ended, %u faults, %u writes in range, %u callers", gWatch.faults, gWatch.writes, gWatch.hitCount);
+            }
+            else if (gWatch.active) {
+                MEMORY_BASIC_INFORMATION mbi {};
+                if (VirtualQuery(reinterpret_cast<void *>(gWatch.page), &mbi, sizeof(mbi)) == sizeof(mbi) && !(mbi.Protect & PAGE_GUARD)) {
+                    DWORD old = 0;
+                    VirtualProtect(reinterpret_cast<void *>(gWatch.page), 0x1000, gWatch.protect | PAGE_GUARD, &old);
+                }
+            }
+            // Callers found so far, to the trace as they come (kept if the game goes down).
+            static uint32_t traced = 0;
+            if (traced > gWatch.hitCount) {
+                traced = 0;
+            }
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            for (; traced < gWatch.hitCount; ++traced) {
+                const auto &h = gWatch.hits[traced];
+                auto rel = [&](uintptr_t f) { return static_cast<unsigned long long>(f >= base && f < base + 0x20000000 ? f - base + 0x140000000ull : f); };
+                Core::Trace("watch: writer tid %u: %llX < %llX < %llX < %llX < %llX", h.thread, rel(h.frames[0]), rel(h.frames[1]), rel(h.frames[2]), rel(h.frames[3]), rel(h.frames[4]));
+            }
+            if (!gWatch.active && gWatch.handler && now >= gWatch.removeAt) {
+                RemoveVectoredExceptionHandler(gWatch.handler);
+                gWatch.handler = nullptr;
+                gWatch.page    = 0;
+            }
+        }
+
+        bool WatchStart(uintptr_t at, size_t length, ULONGLONG ms, std::string &error) {
+            if (gWatch.active || gWatch.handler) {
+                error = "a watch is running or ending";
+                return false;
+            }
+            const uintptr_t page = at & ~uintptr_t(0xFFF);
+            if (((at + length - 1) & ~uintptr_t(0xFFF)) != page) {
+                error = "the range crosses a page";
+                return false;
+            }
+            MEMORY_BASIC_INFORMATION mbi {};
+            if (VirtualQuery(reinterpret_cast<void *>(at), &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+                error = "not committed memory";
+                return false;
+            }
+            gWatch.hitCount = gWatch.faults = gWatch.writes = gWatch.dropped = 0;
+            gWatch.lo = at;
+            gWatch.hi = at + length;
+            gWatch.page    = page;
+            gWatch.protect = mbi.Protect;
+            gWatch.until   = GetTickCount64() + ms;
+            gWatch.handler = AddVectoredExceptionHandler(1, WatchHandler);
+            InterlockedExchange(&gWatch.active, 1);
+            DWORD old = 0;
+            if (!VirtualProtect(reinterpret_cast<void *>(page), 0x1000, mbi.Protect | PAGE_GUARD, &old)) {
+                WatchStop();
+                error = "protect failed";
+                return false;
+            }
+            return true;
+        }
+    } // namespace
+
     namespace {
         // Addresses written as the game's preferred image addresses (0x14xxxxxxx, as Ghidra and the
         // docs give them) are moved to where the game is loaded.
@@ -1669,6 +1831,40 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             else if (cmd == "tpm") {
                 Out("  %s", Game::RequestMapTeleport().c_str());
             }
+            else if (cmd == "watch") {
+                // watch <expr> [length 0x40] [ms 3000]: who writes there (guard page, callers); watch: the result
+                if (words.size() > 1) {
+                    uint64_t at = 0, length = 0x40, ms = 3000;
+                    if (!eval(1, &at) || (words.size() > 2 && !eval(2, &length)) || (words.size() > 3 && !eval(3, &ms))) {
+                        return fail();
+                    }
+                    std::string error;
+                    if (!WatchStart(at, static_cast<size_t>(length), std::min<uint64_t>(ms, 10000), error)) {
+                        Out("  error: %s", error.c_str());
+                    }
+                    else {
+                        Out("  watching %016llX +0x%llX for %llu ms", static_cast<unsigned long long>(at), static_cast<unsigned long long>(length), static_cast<unsigned long long>(ms));
+                    }
+                }
+                else {
+                    const uintptr_t base = TheConsole().base;
+                    Out("  %s: %u faults, %u writes in range, %u callers, %u dropped", gWatch.active ? "running" : "ended", gWatch.faults, gWatch.writes, gWatch.hitCount, gWatch.dropped);
+                    for (uint32_t i = 0; i < gWatch.hitCount; ++i) {
+                        std::string chain;
+                        for (const uintptr_t f : gWatch.hits[i].frames) {
+                            char text[32];
+                            if (f >= base && f < base + 0x20000000) {
+                                std::snprintf(text, sizeof(text), " %llX", static_cast<unsigned long long>(f - base + kPreferredBase));
+                            }
+                            else {
+                                std::snprintf(text, sizeof(text), " (%llX)", static_cast<unsigned long long>(f));
+                            }
+                            chain += text;
+                        }
+                        Out("  x%u tid %u:%s", gWatch.hits[i].count, gWatch.hits[i].thread, chain.c_str());
+                    }
+                }
+            }
             else if (cmd == "findnear" && words.size() > 1) {
                 // findnear <a> <b> <radius>: aligned floats f[0] within radius of a and f[1] or f[2] within radius of
                 // b, kept with their values (up to 3000000); findnear again: those whose values moved since
@@ -1697,6 +1893,28 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                         }
                     }
                     Out("  %d new of %zu", shown, candidates.size());
+                }
+                else if (words[1] == "and") {
+                    // findnear and: the candidates of the last scan also in the kept ones (moved with what you follow)
+                    std::vector<uintptr_t> old;
+                    for (const auto &c : before) {
+                        old.push_back(c.at);
+                    }
+                    std::sort(old.begin(), old.end());
+                    std::vector<Candidate> both;
+                    for (const auto &c : candidates) {
+                        if (std::binary_search(old.begin(), old.end(), c.at)) {
+                            both.push_back(c);
+                        }
+                    }
+                    candidates = both;
+                    int shown = 0;
+                    for (const auto &c : candidates) {
+                        if (++shown <= 120) {
+                            Out("  %016llX %.3f %.3f %.3f", static_cast<unsigned long long>(c.at), c.v[0], c.v[1], c.v[2]);
+                        }
+                    }
+                    Out("  %zu in both", candidates.size());
                 }
                 else if (words[1] == "again") {
                     int shown = 0;
@@ -2013,6 +2231,7 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
 
     void Poll() {
         auto &c = TheConsole();
+        WatchPoll();
         if (!c.base) {
             c.base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         }
