@@ -721,7 +721,13 @@ namespace AvatarMP::Game {
                 // Upper: its child offset turned onto H->K.
                 const int parent  = gEvalTargetParents[limb.upper];
                 const Quat parentWorld = parent >= 0 ? gTargetWorld[parent] : Quat {0, 0, 0, 1};
-                const Quat oldUpper = gTargetWorld[limb.upper], oldLower = gTargetWorld[limb.lower], endWorld = gTargetWorld[limb.end];
+                const Quat oldUpper = gTargetWorld[limb.upper], oldLower = gTargetWorld[limb.lower];
+                Quat endWorld = gTargetWorld[limb.end];
+                if (gIkKeepRoll.load() && !limb.foot && static_cast<size_t>(limb.sEnd) < gSourceWorld.size() && static_cast<size_t>(limb.end) < gEvalCorrections.size()) {
+                    // The hand as the Na'vi's, rest difference out (its re-aim at the middle finger turned it 14 degrees).
+                    endWorld = Normalized(Mul(gSourceWorld[limb.sEnd], gEvalCorrections[limb.end]));
+                    gTargetWorld[limb.end] = endWorld;
+                }
                 float cur[3], want[3];
                 Quat upper, lower;
                 const bool keepRoll = gIkKeepRoll.load() && static_cast<size_t>(std::max(limb.sUpper, limb.sLower)) < gSourceWorld.size()
