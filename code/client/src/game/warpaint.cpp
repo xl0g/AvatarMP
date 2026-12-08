@@ -270,6 +270,43 @@ namespace AvatarMP::Game {
             }
             return s;
         }
+
+        // The game's own path of an item's texture, kept for the process (an environment variable holding the
+        // game's string pointer): a reload of this module loses gChanged while the item may still hold a path
+        // of ours, and that path, taken as the original, came back as a missing texture (2026-12-08).
+        bool IsOurs(const char *path) {
+            __try {
+                return path && std::strncmp(path, "amp/", 4) == 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+        const char *GameOriginal(const uint8_t *guid, PaintPart part, const char *now) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "AVATARMP_PAINT_%s_%u", Hex(guid, 16).c_str(), static_cast<uint32_t>(part));
+            char value[32] {};
+            if (GetEnvironmentVariableA(name, value, sizeof(value))) {
+                return reinterpret_cast<const char *>(std::strtoull(value, nullptr, 16));
+            }
+            if (!IsOurs(now)) {
+                std::snprintf(value, sizeof(value), "%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(now)));
+                SetEnvironmentVariableA(name, value);
+                return now;
+            }
+            // Lost (changed by a module from before this record): no paint, the game's empty mask.
+            static const char *none = [] {
+                static const char kNone[] = "snowdrop/baked/sd_gn_default_black_d.dds";
+                char *copy = static_cast<char *>(HeapAlloc(GetProcessHeap(), 0, sizeof(kNone)));
+                if (copy) {
+                    std::memcpy(copy, kNone, sizeof(kNone));
+                }
+                return copy;
+            }();
+            Core::Trace("warpaint: %s part %u: the game's path lost, no paint instead", Hex(guid, 16).c_str(), static_cast<uint32_t>(part));
+            return none;
+        }
+
     } // namespace
 
     bool SetItemPaint(const uint8_t *guid, PaintPart part, const std::vector<uint8_t> &rg, int side, std::string *error, bool live) {
@@ -287,10 +324,16 @@ namespace AvatarMP::Game {
 
         if (rg.empty()) {
             if (found == gChanged.end()) {
-                return true;
+                // Ours from a module before this one: the game's back.
+                if (!IsOurs(*slot)) {
+                    return true;
+                }
+                WritePath(slot, GameOriginal(guid, part, *slot));
             }
-            WritePath(slot, found->second.original);
-            gChanged.erase(found);
+            else {
+                WritePath(slot, found->second.original);
+                gChanged.erase(found);
+            }
         }
         else {
             if (side < 4 || side > kSide || (side & (side - 1)) || rg.size() != static_cast<size_t>(side) * side * 2) {
@@ -315,7 +358,7 @@ namespace AvatarMP::Game {
             }
             const std::vector<uint8_t> stf = Encode(rg, side);
             if (!changed.original) {
-                changed.original = *slot;
+                changed.original = GameOriginal(guid, part, *slot);
             }
             // A new name every time: the game keeps textures by path.
             // Names unique to this load of the module too (the game keeps the old ones cached and their files open).
