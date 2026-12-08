@@ -138,7 +138,7 @@ every mesh's LOD0 has the export's vertex and triangle counts, the same vertex o
   Strides add up on all 9 meshes. [verified for 0x0B, 0x0E, 0x0F, 0x13, 0x3C, 0x3D; 0x06, 0x08 from the
   writer]
 - Skinning in stream 0 varies: Body = 2 x 0x0B (semantic 2) + 2 x 0x0F (semantic 3), 32 bytes; head =
-  3 x 0x0E + 3 x 0x3C, 44 bytes; Tailhair 2 x 0x0B + 2 x 0x3C, 40 bytes. Weights/indices not decoded here.
+  3 x 0x0E + 3 x 0x3C, 44 bytes; Tailhair 2 x 0x0B + 2 x 0x3C, 40 bytes. Decoded in "Skinning" below.
 - Position 0x0B: int16 x, y, z, w; position = xyz / 32768 * w (w = 4 on every vertex of these files). The
   export divides by 32767 (0.003 % larger); the game's 32768 is kept. Metres, Y up. [verified]
 - UV 0x13: int16 u, v divided by the uv set's f32 in the header's third u8-counted list (`list3`, one per
@@ -149,9 +149,42 @@ every mesh's LOD0 has the export's vertex and triangle counts, the same vertex o
 - To Cast space: `cast = 100 * (z, -x, y)`, triangle (a, b, c) -> (c, b, a). [verified]
 
 Still unknown: the first u8-counted list (`list1`, one f32 per uv set: 2.52 body, 0.87 / 4.22 hair, maybe a
-texel density); `list2` (one u32, not a sensible f32); the skin weight encodings; uv sets other than 0
+texel density); `list2` (one u32, not a sensible f32); uv sets other than 0
 (read the same way, not compared); formats besides those above (the parser stops with an error on any
 other).
+
+## Skinning (tools/re/mmb.py) [verified 2026-12-08]
+
+Same files and Cast exports as above; `--check` compares every vertex's set of (bone name, weight) and the
+skeleton. `parse()` returns per mesh `bone_indices` (N, K) into the file skeleton and `weights` (N, K), and
+`skeleton` = [{name, parent, matrix, world}].
+
+- Semantic 2 = weights, semantic 3 = bone indices; set n (flags low bits) = influences 4n..4n+3, weight set n
+  goes with index set n. K = 4 x sets: Body, Tailhair, eyeshell, eyelashes, eyeEdge 8; head 12; teeth, eyes 4.
+  [verified]
+- Weights: 0x0B = 4 x int16 / 32767, 0x0E = 4 x u8 / 255. The raw values sum to exactly 32767 / 255 on every
+  vertex of all 9 meshes; equal to the export's weights (diff 0). Unused slots: weight 0 (their index is
+  often 0, sometimes not: ignore it). [verified]
+- Indices: 0x0F = 4 x u8, 0x3C = 4 x u16 (8 bytes: the strides add up only so), both into the **mesh's** bone
+  list (header: 64-byte matrix + u16), whose u16 is the file skeleton index: `file = mesh_bones[local][1]`.
+  Body: 254 mesh bones, local 0 = file 4 (C_pelvis). [verified: every influence of the u8 meshes, and the first
+  4 of the u16 meshes, equal the export by name]
+- Influences 5.. of the u16 meshes (Tailhair 126 vertices, head 9605): the export differs, and its index sets
+  are exactly what a read of set n at byte 4n (not 8n) gives: its slots 4-5 repeat slots 2-3, the same bone
+  twice in a vertex (126 / 9603 vertices; ours: none). Ours is the layout the stride requires; the export is
+  taken as wrong there. `--check` counts these vertices apart. [inferred: not confirmed in game]
+- Skeleton (file header bones, same names, order and parents as the export): the 16 floats are the bone's
+  bind pose **local to its parent**, row vectors (translation in the last row, metres, Y up);
+  world = local @ parent's world. Composed worlds equal the export's `wp` (0.0001 cm) and `wr` (2e-5).
+  [verified]
+- The mesh bone list's matrix is the inverse of that bone's world bind (`inverse_bind @ world = I` within
+  4e-5, every bone of every mesh). Skinned vertex (row vectors): `sum_k w_k * (v, 1) @ inverse_bind[local_k]
+  @ pose_world[file_k]`. [verified for the bind matrices; posing itself not tried]
+- The u16 after the mesh bone list (`bone_x`: Body 3, Tailhair 374, head 18, the others 0): unknown.
+- The "Skinned meshes" section's clothes (u8 indices "into the file's bone list") were not rechecked against
+  the mesh list remap.
+- A JS port, `parseMmbSkin(buf)` (same structure, flat arrays; not in the repository yet), gives the same as the
+  Python on both files.
 
 ## Next
 
