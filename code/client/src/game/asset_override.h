@@ -3,6 +3,8 @@
 #include <string>
 #include <vector>
 
+struct ID3D12Resource;
+
 namespace AvatarMP::Game {
     // The game's assets served from files of ours (docs/re/asset_streaming.md), as the Snowdrop mod
     // loaders do with loose files in the game folder, but from any path and without touching it:
@@ -31,6 +33,9 @@ namespace AvatarMP::Game {
     bool ShowTexture(const std::string &gamePath, const std::string &file, std::string *error);
     // An STF written into the loaded texture of that path, from memory (no file: the game may hold the one it read open).
     bool UploadLoadedTexture(const std::string &gamePath, const std::vector<uint8_t> &stf, std::string *error);
+    // The GPU texture of that loaded path (width, block bytes 8 or 16), with a reference of ours; null when not
+    // loaded. Main thread (the game's texture cache).
+    ID3D12Resource *LoadedTextureResource(const std::string &gamePath, uint32_t width, uint32_t blockBytes);
     // The next `requests` DirectStorage reads traced (caller, file, offset, size, name).
     void SetDirectStorageLog(int requests);
     // The files LoadFile reads whose path contains `match` written to AvatarMP/asset_dump (empty: off).

@@ -460,7 +460,7 @@ function openPaint(saved) {
     Web.on(view, "camera", (payload) => safely("paint camera", payload, (c) => {
         const distance = Math.max(0.25, Math.min(6, Number(c.distance) || 4));
         const look = Math.max(0.1, Math.min(3.2, Number(c.look) || 1.45));
-        Camera.portrait(true, { distance, height: look + 0.06 * distance, look, side: 0.33 * distance, orbit: Number(c.orbit) || 0 });
+        Camera.portrait(true, { distance, height: look + 0.06 * distance, look, side: 0.08 * distance, orbit: Number(c.orbit) || 0 });
     }));
     // The paint's colour: four [r, g, b] on the worn slot 24 item, here only until saved.
     Web.on(view, "paintColor", (payload) => safely("paint colour", payload, ({ colors }) => {

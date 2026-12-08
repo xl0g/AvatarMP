@@ -681,7 +681,8 @@ function draw() {
   resize(); updateCamera();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, canvas.width, canvas.height);
-  const strokeShown = game.on && !$('ghost').checked && (mode === 'paint' || performance.now() < strokeShownUntil);
+  // The stroke drawn here at once over the character showed the skin through the clothes (no game depth here): off.
+  const strokeShown = false;
   const ghost = game.on ? ($('ghost').checked ? 0.45 : strokeShown ? 1 : 0) : 1;
   if (game.on) gl.clearColor(0, 0, 0, 0); else gl.clearColor(0.043, 0.063, 0.094, 1);
   gl.clearDepth(game.on && game.reversed ? 0 : 1);

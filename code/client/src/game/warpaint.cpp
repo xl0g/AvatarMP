@@ -4,6 +4,9 @@
 
 #include "appearance.h"
 #include "asset_override.h"
+#include "texture_gpu.h"
+
+#include <unknwn.h>
 #include "customization.h"
 #include "player_clone.h"
 
@@ -12,6 +15,8 @@
 #include "core/trace.h"
 
 #include <algorithm>
+#include <condition_variable>
+#include <thread>
 #include <cerrno>
 #include <array>
 #include <cstdio>
@@ -37,6 +42,54 @@ namespace AvatarMP::Game {
             std::string file;
             std::string name; // the path on the item now
         };
+
+        // Live writes off the game's thread: the latest canvas per texture encoded and written to the GPU by a
+        // worker, which ends after half a second without work (so that a reload of this module finds none).
+        struct LiveJob {
+            std::vector<uint8_t> rg;
+            int side = 0;
+        };
+        std::mutex gLiveMutex;
+        std::condition_variable gLiveWake;
+        std::map<ID3D12Resource *, LiveJob> gLiveJobs; // each holds a reference of ours on the resource
+        bool gLiveRunning = false;
+        std::vector<uint8_t> Encode(const std::vector<uint8_t> &rg, int side);
+        void LiveWorker() {
+            std::unique_lock lock(gLiveMutex);
+            for (;;) {
+                if (gLiveJobs.empty() && !gLiveWake.wait_for(lock, std::chrono::milliseconds(500), [] { return !gLiveJobs.empty(); })) {
+                    gLiveRunning = false;
+                    return;
+                }
+                auto job = gLiveJobs.begin();
+                ID3D12Resource *resource = job->first;
+                LiveJob work = std::move(job->second);
+                gLiveJobs.erase(job);
+                lock.unlock();
+                std::string why;
+                if (!UploadStf(resource, Encode(work.rg, work.side), &why)) {
+                    Core::Trace("warpaint: live write failed (%s)", why.c_str());
+                }
+                reinterpret_cast<IUnknown *>(resource)->Release();
+                lock.lock();
+            }
+        }
+        void QueueLive(ID3D12Resource *resource, std::vector<uint8_t> rg, int side) {
+            std::lock_guard lock(gLiveMutex);
+            auto found = gLiveJobs.find(resource);
+            if (found != gLiveJobs.end()) {
+                reinterpret_cast<IUnknown *>(resource)->Release(); // the queued one holds a reference already
+                found->second = {std::move(rg), side};
+            }
+            else {
+                gLiveJobs[resource] = {std::move(rg), side};
+            }
+            if (!gLiveRunning) {
+                gLiveRunning = true;
+                std::thread(LiveWorker).detach();
+            }
+            gLiveWake.notify_one();
+        }
 
         std::mutex gMutex;
         std::map<std::pair<std::string, uint32_t>, Changed> gChanged; // (guid bytes, part)
@@ -248,19 +301,19 @@ namespace AvatarMP::Game {
             if (!LoadTemplate(error)) {
                 return false;
             }
-            const std::vector<uint8_t> stf = Encode(rg, side);
             Changed &changed = gChanged[key];
-            // Painting: the texture already on the item rewritten where the GPU holds it.
+            // Painting: the texture already on the item rewritten where the GPU holds it, encoded off this thread.
             if (live && !changed.name.empty()) {
-                std::string why;
-                if (UploadLoadedTexture(changed.name, stf, &why)) {
+                if (ID3D12Resource *resource = LoadedTextureResource(changed.name, kSide, 16)) {
+                    QueueLive(resource, rg, side);
                     return true;
                 }
                 static uint32_t failed = 0;
                 if (failed++ % 20 == 0) {
-                    Core::Trace("warpaint: live write of %s refused (%s), a new path instead", changed.name.c_str(), why.c_str());
+                    Core::Trace("warpaint: %s not loaded on the GPU, a new path instead", changed.name.c_str());
                 }
             }
+            const std::vector<uint8_t> stf = Encode(rg, side);
             if (!changed.original) {
                 changed.original = *slot;
             }

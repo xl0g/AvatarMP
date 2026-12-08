@@ -777,6 +777,20 @@ namespace AvatarMP::Game {
         return uploaded;
     }
 
+    ID3D12Resource *LoadedTextureResource(const std::string &gamePath, uint32_t width, uint32_t blockBytes) {
+        if (!TextureGet_original) {
+            return nullptr;
+        }
+        int64_t object = 0;
+        TextureGet_original(&object, gamePath.c_str(), 0, 0);
+        if (!object) {
+            return nullptr;
+        }
+        ID3D12Resource *resource = FindTextureResource(static_cast<uintptr_t>(object), width, blockBytes);
+        _InterlockedDecrement(reinterpret_cast<volatile long *>(object + 8));
+        return resource;
+    }
+
     void SetDirectStorageLog(int requests) {
         gDsLog = requests;
     }
