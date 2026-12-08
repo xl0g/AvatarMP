@@ -2,6 +2,8 @@
 
 #include "wallet.h"
 
+#include "patterns.h"
+
 #include "core/crash.h"
 #include "core/trace.h"
 
@@ -225,6 +227,75 @@ namespace AvatarMP::Game {
                 gChanges.push_back(std::move(c));
             }
         }
+    }
+
+    namespace {
+        // The ammo component's reserve setter (appearance.cpp ResolveAmmo, docs/re/ammo.md): it writes
+        // the wallet amount of a key; tried on every wallet key.
+        using GetWallet_t  = int(__fastcall *)(uintptr_t, uintptr_t);
+        using SetReserve_t = void(__fastcall *)(uintptr_t, int, uintptr_t);
+        GetWallet_t gGetWallet   = nullptr;
+        SetReserve_t gSetReserve = nullptr;
+
+        void ResolveSetter() {
+            static bool resolved = false;
+            if (resolved) {
+                return;
+            }
+            resolved             = true;
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            const auto site      = FindPattern("48 8B 9B 48 02 00 00 48 8B D6 48 8B CB E8 ? ? ? ? 4C 8B C6 48 8B CB 8D 14 28 E8");
+            if (site == base + 0xAE9AD7) {
+                gGetWallet  = reinterpret_cast<GetWallet_t>(site + 0x12 + *reinterpret_cast<const int32_t *>(site + 0x0E));
+                gSetReserve = reinterpret_cast<SetReserve_t>(site + 0x20 + *reinterpret_cast<const int32_t *>(site + 0x1C));
+            }
+            Core::Trace("wallet: setter %p, getter %p", reinterpret_cast<void *>(gSetReserve), reinterpret_cast<void *>(gGetWallet));
+        }
+
+        bool CallSet(uintptr_t agent, const uint8_t *key, int amount) {
+            __try {
+                const uintptr_t ammo  = *reinterpret_cast<const uintptr_t *>(agent + 0x248);
+                const uintptr_t store = *reinterpret_cast<const uintptr_t *>(agent + kAgentWallet);
+                if (!ammo || !store) {
+                    return false;
+                }
+                const uint8_t quiet                        = *reinterpret_cast<const uint8_t *>(store + 0x20);
+                *reinterpret_cast<uint8_t *>(store + 0x20) = 1; // no save write
+                gSetReserve(ammo, amount, reinterpret_cast<uintptr_t>(key));
+                *reinterpret_cast<uint8_t *>(store + 0x20) = quiet;
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+    } // namespace
+
+    int64_t SetWalletAmount(uintptr_t agent, const std::string &item, int64_t amount) {
+        BuildNames();
+        ResolveSetter();
+        Key key {};
+        {
+            std::lock_guard lock(gNamesMutex);
+            const auto it = gKeys.find(item);
+            if (it == gKeys.end()) {
+                return -1;
+            }
+            key = it->second;
+        }
+        if (!gSetReserve || amount < 0 || amount > 0x7FFFFFFF || !CallSet(agent, key.data(), static_cast<int>(amount))) {
+            return -1;
+        }
+        for (const auto &[k, now] : Snapshot(agent)) {
+            if (k == key) {
+                // Our own write: the baseline follows, it is not a change of the player's.
+                if (agent == gAgent) {
+                    gLast[k] = now;
+                }
+                return now;
+            }
+        }
+        return 0;
     }
 
     std::vector<WalletAmount> LastWallet() {

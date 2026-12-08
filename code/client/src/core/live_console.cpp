@@ -1556,6 +1556,10 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 }
                 Out("  %d shown", shown);
             }
+            else if (cmd == "walletset" && words.size() > 2) {
+                // s walletset <item> <amount>: our character's wallet amount of that item (game/wallet.h)
+                Out("  %s now %lld", words[1].c_str(), static_cast<long long>(Game::SetWalletAmount(ServerAgentOfLocal(), words[1], std::atoll(words[2].c_str()))));
+            }
             else if (cmd == "invcall" && words.size() > 1) {
                 // invcall <op>: what Inventory.call(op) answers the scripts (game/inventory_watch.h)
                 Out("  %s", Game::InventoryCall(words[1], "").c_str());

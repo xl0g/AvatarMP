@@ -27,6 +27,9 @@ namespace AvatarMP::Game {
     std::vector<WalletChange> TakeWalletChanges();
     // Any thread: the amounts as the tick last read them.
     std::vector<WalletAmount> LastWallet();
+    // Game's server thread: that item's wallet amount set (the game's save untouched). The new amount, or
+    // -1 when it could not.
+    int64_t SetWalletAmount(uintptr_t agent, const std::string &item, int64_t amount);
     // Whether that item's count lives in the wallet (its marker item's adds and removes are not counts).
     bool IsWalletItem(const std::string &item);
 } // namespace AvatarMP::Game
