@@ -92,6 +92,9 @@ namespace AvatarMP::Game {
         }
 
         std::mutex gMutex;
+        // Names never used twice in a load of this module (a part restored and painted again started its own count
+        // over, and its first name was a file the game still held open: sharing violation).
+        uint32_t gNameCount = 0;
         std::map<std::pair<std::string, uint32_t>, Changed> gChanged; // (guid bytes, part)
         std::vector<std::array<uint8_t, 16>> gReequip;
         std::vector<uint8_t> gHeader, gTail;
@@ -376,7 +379,7 @@ namespace AvatarMP::Game {
                 }
                 return std::string(text);
             }();
-            const std::string stem = Hex(guid, 16) + "_" + std::to_string(static_cast<uint32_t>(part)) + "_" + run + "_" + std::to_string(++changed.generation);
+            const std::string stem = Hex(guid, 16) + "_" + std::to_string(static_cast<uint32_t>(part)) + "_" + run + "_" + std::to_string(++gNameCount);
             const std::string name = "amp/paint/" + stem + ".dds";
             const std::string file = Core::gProjectPath + "\\paint\\" + stem + ".stf";
             FILE *out              = std::fopen(file.c_str(), "wb");
