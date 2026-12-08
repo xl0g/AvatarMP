@@ -189,7 +189,12 @@ namespace AvatarMP::Game {
             std::lock_guard lock(gChangesMutex);
             gLastNamed.swap(named);
         }
-        if (localAgent != gAgent || current.empty()) {
+        // A new character: its first 10 s are its baseline (the game fills the wallet after the spawn).
+        static ULONGLONG agentAt = 0;
+        if (localAgent != gAgent || current.empty() || now - agentAt < 10000) {
+            if (localAgent != gAgent) {
+                agentAt = now;
+            }
             gAgent = localAgent;
             gLast  = std::move(current);
             return;

@@ -6,8 +6,9 @@
 //             kept and logged with their reason, at most a few a minute
 //   uses    - eating, crafting, cooking take from the server's count; using more than the server knows
 //             is logged as a mismatch (and refused once the game's counts follow the server's)
-// The first time an account is seen, the game's counts of the tracked wallet items are taken as its
-// starting stock. "/give <item> [count]": admins only (inventory.json beside the server: {"admins": [...]}).
+// The first time an account is seen, what the game says it owns (wallet counts and pouch items) is
+// taken as its starting stock. "/give <item> [count]": admins only (inventory.json beside the server:
+// {"admins": [...]}).
 
 const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
 const fs = process.getBuiltinModule("node:fs");
@@ -69,8 +70,8 @@ const payloadOf = (payload) => (typeof payload === "string" ? JSON.parse(payload
 function items(account) {
     return selectItems.all(account).map((r) => ({ item: r.item, count: r.count }));
 }
-function sendItems(player) {
-    if (player.accountId) send(player, "inv:items", { items: items(player.accountId) });
+function sendItems(player, hello) {
+    if (player.accountId) send(player, "inv:items", { items: items(player.accountId), hello: !!hello });
 }
 function countOf(account, item) {
     const row = selectCount.get(account, item);
@@ -130,18 +131,19 @@ Events.onClient("inv:hello", (player, payload) => {
     try {
         data = payloadOf(payload);
     } catch {}
-    // First time: the game's counts of the tracked wallet items are the starting stock.
+    // First time: what the game says we own (wallet counts and pouch items) is the starting stock.
     const known = selectAccount.get(account);
-    if ((!known || !known.imported) && data.wallet && typeof data.wallet === "object" && Object.keys(data.wallet).length) {
+    const stock = data.stock || data.wallet;
+    if ((!known || !known.imported) && stock && typeof stock === "object" && Object.keys(stock).length) {
         let n = 0;
-        for (const [item, amount] of Object.entries(data.wallet)) {
+        for (const [item, amount] of Object.entries(stock)) {
             const count = Math.floor(Number(amount) || 0);
             if (isItemName(item) && TRACKED.test(item) && count > 0) n += add(account, item, Math.min(count, MAX_STACK)) ? 1 : 0;
         }
         markImported.run(account);
         console.log(`[INVENTORY] ${account}: first visit, ${n} item kinds taken from the game as starting stock`);
     }
-    sendItems(player);
+    sendItems(player, true);
 });
 
 Events.onClient("inv:events", (player, payload) => {

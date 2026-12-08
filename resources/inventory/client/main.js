@@ -40,8 +40,9 @@ function open() {
 }
 
 Events.on("inv:items", (payload) => {
-    answered = true;
-    items = parsed(payload).items || [];
+    const data = parsed(payload);
+    if (data.hello) answered = true;
+    items = data.items || [];
     show();
 });
 
@@ -84,14 +85,14 @@ if (hasCall) {
     console.log("[INVENTORY] no Inventory native in this client: nothing reported");
 }
 
-// Hello: the list back, and the game's wallet (the starting stock of a first visit). Asked until the
-// server answers (it drops what comes before our player exists) and the wallet is read.
+// Hello: the list back, and what the game says we own (the starting stock of a first visit). Asked until
+// the server answers (it drops what comes before our player exists) and the stock is read.
 let answered = false;
 let asked = 0;
 function hello() {
-    const wallet = hasCall ? Inventory.call("wallet") || {} : {};
-    if (hasCall && !Object.keys(wallet).length && asked < 6) return false; // the wallet not read yet
-    Events.emitServer("inv:hello", { wallet });
+    const stock = hasCall ? Inventory.call("stock") || {} : {};
+    if (hasCall && !Object.keys(stock).length && asked < 6) return false; // not read yet
+    Events.emitServer("inv:hello", { stock });
     return true;
 }
 const ask = setInterval(() => {

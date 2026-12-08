@@ -182,11 +182,76 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    namespace {
+        // The pouches' items: pouch object *(inventory+0x28+pouch*8), +0x08 handle array, +0x10 count;
+        // handle +0x28 item, item +0x08 type (measured 2026-12-08).
+        constexpr uint32_t kCountedPouches[] = {0, 1, 2, 3, 12}; // materials, food materials, ammo materials, food, quick consume
+        std::mutex gPouchMutex;
+        std::map<std::string, int64_t> gPouchItems; // as last read (under gPouchMutex)
+
+        uint32_t ReadPouchTypes(uintptr_t inventory, uint32_t pouch, uintptr_t *types, uint32_t max) {
+            uint32_t n = 0;
+            __try {
+                const uintptr_t object = *reinterpret_cast<const uintptr_t *>(inventory + 0x28 + pouch * 8);
+                if (!object) {
+                    return 0;
+                }
+                const uintptr_t array = *reinterpret_cast<const uintptr_t *>(object + 0x08);
+                const uint32_t count  = *reinterpret_cast<const uint32_t *>(object + 0x10);
+                for (uint32_t i = 0; array && i < count && i < 4096 && n < max; ++i) {
+                    const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(array + i * 8);
+                    const uintptr_t item   = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
+                    const uintptr_t type   = item ? *reinterpret_cast<const uintptr_t *>(item + 0x08) : 0;
+                    if (type) {
+                        types[n++] = type;
+                    }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+            return n;
+        }
+
+        bool TypeName(uintptr_t type, char *out, size_t size) {
+            __try {
+                const char *name = *reinterpret_cast<const uint8_t *>(type + 0xA7) ? *reinterpret_cast<const char *const *>(type + 0x98) : reinterpret_cast<const char *>(type + 0x98);
+                size_t i         = 0;
+                for (; name && i + 1 < size && name[i]; ++i) {
+                    out[i] = name[i];
+                }
+                out[i] = 0;
+                return i > 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
     void InventoryWatchServerTick(uintptr_t localAgent) {
         uintptr_t inventory = 0;
         if (ReadInventory(localAgent, &inventory)) {
             gLocalInventory = inventory;
         }
+        static ULONGLONG readAt = 0;
+        const ULONGLONG now     = GetTickCount64();
+        if (!inventory || now - readAt < 1000) {
+            return;
+        }
+        readAt = now;
+        std::map<std::string, int64_t> found;
+        static uintptr_t types[4096];
+        char name[96];
+        for (const uint32_t pouch : kCountedPouches) {
+            const uint32_t n = ReadPouchTypes(inventory, pouch, types, 4096);
+            for (uint32_t i = 0; i < n; ++i) {
+                if (TypeName(types[i], name, sizeof(name)) && !IsWalletItem(name)) {
+                    ++found[name];
+                }
+            }
+        }
+        std::lock_guard lock(gPouchMutex);
+        gPouchItems.swap(found);
     }
 
     std::vector<InventoryEvent> TakeInventoryEvents() {
@@ -227,10 +292,22 @@ namespace AvatarMP::Game {
             }
             return out + "]";
         }
-        if (op == "wallet") {
+        if (op == "wallet" || op == "stock") {
+            // wallet: the wallet's counts; stock: those and the pouches' items (one each), what we own
+            std::map<std::string, int64_t> all;
+            for (const auto &w : LastWallet()) {
+                all[w.item] += w.amount;
+            }
+            if (op == "stock") {
+                std::lock_guard lock(gPouchMutex);
+                for (const auto &[item, count] : gPouchItems) {
+                    all[item] += count;
+                }
+            }
             out = "{";
             bool first = true;
-            for (const auto &w : LastWallet()) {
+            for (const auto &[item, amount] : all) {
+                const WalletAmount w {item, amount};
                 out += first ? "\"" : ",\"";
                 first = false;
                 AppendEscaped(out, w.item);
