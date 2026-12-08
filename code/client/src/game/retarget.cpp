@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <intrin.h>
 #include <unordered_map>
 #include <utility>
 #include <cstdio>
@@ -532,6 +533,16 @@ namespace AvatarMP::Game {
         // its marker; the Na'vi's marker (turns, root motion) is drawn over its whole model, so the
         // human's takes it and the Na'vi's other trees get it in front (play_as_human.md 11.5).
         int gEvalTargetMarker = -1, gEvalSourceMarker = -1;
+        int gEvalSourceWeaponHand = -1, gEvalTargetWeaponHand = -1; // R_handWeapon in each skeleton
+        // Worked out after each update from the drawn snapshots (WeaponPlaceFromDrawn): the Na'vi's weapon hand
+        // in its model, and where the weapon's grip goes (the Na'vi hand's rotation at the human's hand).
+        struct WeaponPlace {
+            float naviModel[16];
+            float place[16];
+            bool valid;
+        };
+        WeaponPlace gWeaponPlace {};
+        std::mutex gWeaponPlaceMutex;
         std::vector<int> gEvalSourceWeaponBones; // the Na'vi's weapon bones (moved away while followed)
         std::vector<int> gEvalSourceRootOf; // by source bone: its root ancestor
         int gEvalSourceFeet[2] = {-1, -1}, gEvalSourcePelvis = -1;
@@ -1012,7 +1023,7 @@ namespace AvatarMP::Game {
         // Na'vi's pose (sending these bones away moved it; their drawn matrices did not, play_as_human.md 11.9).
         int PlaceCarriers(const std::pair<int, int> *carriers, size_t carrierCount, float *rotations, uint32_t rotationCount, float *translations, uint32_t translationCount, size_t naviBones,
             size_t humanBones);
-        bool PlaceWeaponOnHuman(uintptr_t instance) {
+        [[maybe_unused]] bool PlaceWeaponOnHuman(uintptr_t instance) {
             float *rotations = nullptr, *translations = nullptr;
             uint32_t rotationCount = 0, translationCount = 0;
             const size_t naviBones = gSourceSnapshot.size() / 16, humanBones = gTargetSnapshot.size() / 16;
@@ -1111,8 +1122,8 @@ namespace AvatarMP::Game {
                 // The Na'vi's weapon bones sent 100 m under the ground: hiding the Na'vi does not hide
                 // the weapon it carries, which hung at the human's shoulder or across its legs depending
                 // on the heading (its weapon bones turn with the world, 86 degrees from 0 to 170).
-                if (gWeaponOnHuman.load() && gFollowSource.load() && PlaceWeaponOnHuman(instance)) {
-                    // The weapon is held by the human's hands (the Na'vi's carrier bones put on the human's).
+                if (gWeaponOnHuman.load() && gFollowSource.load()) {
+                    // The weapon is put in the human's hand where it is attached (WeaponAttachHook).
                 }
                 else if (gHideSourceWeapon.load() && gFollowSource.load()) {
                     float *weaponTranslations = nullptr;
@@ -1316,6 +1327,421 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    namespace {
+        // The weapon's place, each update (0x14413EAE0, docs/re/weapon_attach.md): (attach, its owner's
+        // animation instance, the owner's entity matrix). The game puts the weapon entity at the owner's
+        // weapon hand transform (instance+0x14C0, model space) times the entity matrix. For the hidden
+        // Na'vi's weapon, the human's hand and entity are used instead.
+        constexpr uintptr_t kWeaponAttachRva = 0x413EAE0;
+        constexpr uint8_t kWeaponAttachStart[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x57, 0x48, 0x81, 0xEC, 0xD0, 0x00, 0x00, 0x00};
+        constexpr uintptr_t kHandTransformToRowsRva = 0x180E500; // (transform*, float[16] out)
+        constexpr uintptr_t kSetEntityMatrixRva     = 0x2E021C0; // (entity, const float[16])
+        using WeaponAttach_t = void(__fastcall *)(uintptr_t, uintptr_t, const float *);
+        WeaponAttach_t WeaponAttach_original = nullptr;
+        std::atomic<float> gWeaponOnHumanScale {0.72f};
+
+        bool AttachOnHuman(uintptr_t attach, uintptr_t humanAgent, uintptr_t humanInstance) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            __try {
+                if (*reinterpret_cast<const int *>(attach + 8) < 0) {
+                    return false;
+                }
+                const uintptr_t weapon = *reinterpret_cast<const uintptr_t *>(attach);
+                if (!weapon) {
+                    return false;
+                }
+                float hand[16] {}, entity[16] {}, world[16] {};
+                reinterpret_cast<float *(__fastcall *)(uintptr_t, float *)>(base + kHandTransformToRowsRva)(humanInstance + 0x14C0, hand);
+                std::memcpy(entity, reinterpret_cast<const void *>(humanAgent + 0x40), sizeof(entity));
+                const float scale = gWeaponOnHumanScale.load();
+                for (int k = 0; k < 12; ++k) {
+                    if (k % 4 != 3) {
+                        hand[k] *= scale; // the weapon's axes: a Na'vi weapon at human size
+                    }
+                }
+                for (int r = 0; r < 4; ++r) {
+                    for (int c = 0; c < 4; ++c) {
+                        world[r * 4 + c] = hand[r * 4] * entity[c] + hand[r * 4 + 1] * entity[4 + c] + hand[r * 4 + 2] * entity[8 + c] + hand[r * 4 + 3] * entity[12 + c];
+                    }
+                }
+                reinterpret_cast<void(__fastcall *)(uintptr_t, const float *)>(base + kSetEntityMatrixRva)(weapon, world);
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        void Mul4(const float *a, const float *b, float *out);
+        bool InvertAffine(const float *m, float *out);
+        bool ReadEntity(uintptr_t agent, float *out) {
+            __try {
+                std::memcpy(out, reinterpret_cast<const void *>(agent + 0x40), sizeof(float) * 16);
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        // Main thread, after the Na'vi's update (gEvalMutex held): the drawn matrices are in the sector frame,
+        // the entity matrices in the world; the marker bone is the entity's place in the sector frame.
+        void WeaponPlaceFromDrawn(uintptr_t navi, uintptr_t human) {
+            const int nh = gEvalSourceWeaponHand, th = gEvalTargetWeaponHand, nm = gEvalSourceMarker, tm = gEvalTargetMarker;
+            const size_t nCount = gSourceSnapshot.size() / 16, tCount = gTargetSnapshot.size() / 16;
+            float naviEntity[16], humanEntity[16];
+            if (!navi || !human || nh < 0 || th < 0 || nm < 0 || tm < 0 || static_cast<size_t>(std::max(nh, nm)) >= nCount || static_cast<size_t>(std::max(th, tm)) >= tCount
+                || !ReadEntity(navi, naviEntity) || !ReadEntity(human, humanEntity)) {
+                return;
+            }
+            const float *nHand = gSourceSnapshot.data() + nh * 16, *nMarker = gSourceSnapshot.data() + nm * 16;
+            const float *tHand = gTargetSnapshot.data() + th * 16, *tMarker = gTargetSnapshot.data() + tm * 16;
+            float sectorEntity[16], inverse[16];
+            std::memcpy(sectorEntity, naviEntity, sizeof(sectorEntity));
+            sectorEntity[12] = nMarker[12], sectorEntity[13] = nMarker[13], sectorEntity[14] = nMarker[14];
+            if (!InvertAffine(sectorEntity, inverse)) {
+                return;
+            }
+            // Both in the drawn (sector) frame: the weapon's skeleton is drawn on the Na'vi's hand there, the
+            // entity matrix the game gives it is the identity, and ours is applied on top (measured 2026-12-08).
+            WeaponPlace next {};
+            std::memcpy(next.naviModel, nHand, sizeof(next.naviModel));
+            std::memcpy(next.place, nHand, sizeof(next.place));
+            for (int c = 0; c < 3; ++c) {
+                next.place[12 + c] = tHand[12 + c] + (humanEntity[12 + c] - tMarker[12 + c]) - (naviEntity[12 + c] - nMarker[12 + c]);
+            }
+            next.valid = true;
+            std::lock_guard lock(gWeaponPlaceMutex);
+            gWeaponPlace = next;
+        }
+
+        // Diagnostic: who places an entity at the Na'vi's weapon hand (the set-entity-matrix function,
+        // 0x142E021C0, hooked while gWeaponProbe is on): its caller and the entity, traced every 5 s.
+        using SetEntityMatrix_t = void(__fastcall *)(uintptr_t, const float *);
+        SetEntityMatrix_t SetEntityMatrix_original = nullptr;
+        std::atomic<bool> gWeaponProbe {false};
+        float gProbeHand[3] {};
+        std::atomic<bool> gProbeHandSet {false};
+        struct ProbeHit {
+            uintptr_t caller, entity;
+            uint32_t count;
+        };
+        ProbeHit gProbeHits[8] {};
+        std::mutex gProbeMutex;
+
+        // Set during the Na'vi weapon's update when it is held by the human (WeaponUpdateHook): the weapon's
+        // matrix, set at its end, is moved from the Na'vi's weapon hand onto the human's.
+        thread_local bool tWeaponOnHuman = false;
+        thread_local bool tWeaponMeasure = false; // the Na'vi shown: its weapon's matrix measured against its hand
+        // Test (console: wf <traced address> ...): this matrix given to the shown Na'vi's weapon instead, when
+        // its last float (the 17th) is 1.
+        float gWeaponTest[17] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        bool CorrectWeaponMatrix(const float *m, float *out);
+        void MeasureWeaponMatrix(const float *m);
+
+        void __fastcall SetEntityMatrixHook(uintptr_t entity, const float *m) {
+            if (tWeaponMeasure && reinterpret_cast<uintptr_t>(_ReturnAddress()) == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x401DB3F) {
+                MeasureWeaponMatrix(m);
+                if (gWeaponTest[16] == 1.0f) {
+                    SetEntityMatrix_original(entity, gWeaponTest);
+                    return;
+                }
+            }
+            if (tWeaponOnHuman && reinterpret_cast<uintptr_t>(_ReturnAddress()) == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x401DB3F) {
+                float moved[16];
+                if (CorrectWeaponMatrix(m, moved)) {
+                    SetEntityMatrix_original(entity, moved);
+                    return;
+                }
+            }
+            if (gWeaponProbe.load(std::memory_order_relaxed) && gProbeHandSet.load(std::memory_order_relaxed)) {
+                const float dx = m[12] - gProbeHand[0], dy = m[13] - gProbeHand[1], dz = m[14] - gProbeHand[2];
+                if (dx * dx + dy * dy + dz * dz < 0.36f) {
+                    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+                    std::lock_guard lock(gProbeMutex);
+                    for (auto &h : gProbeHits) {
+                        if (h.caller == caller && h.entity == entity) {
+                            ++h.count;
+                            break;
+                        }
+                        if (!h.caller) {
+                            h = {caller, entity, 1};
+                            break;
+                        }
+                    }
+                }
+            }
+            SetEntityMatrix_original(entity, m);
+        }
+
+        // Main thread, after the Na'vi's update: its weapon hand in the world, and the probe's report.
+        void ProbeReadHand(uintptr_t agent, uintptr_t instance) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            __try {
+                float hand[16] {}, entity[16] {};
+                reinterpret_cast<float *(__fastcall *)(uintptr_t, float *)>(base + 0x180E500)(instance + 0x14C0, hand);
+                std::memcpy(entity, reinterpret_cast<const void *>(agent + 0x40), sizeof(entity));
+                for (int c = 0; c < 3; ++c) {
+                    gProbeHand[c] = hand[12] * entity[c] + hand[13] * entity[4 + c] + hand[14] * entity[8 + c] + entity[12 + c];
+                }
+                gProbeHandSet = true;
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+        void ProbeWeaponHand(uintptr_t agent, uintptr_t instance) {
+            if (!gWeaponProbe.load() || !agent || !instance) {
+                return;
+            }
+            ProbeReadHand(agent, instance);
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            static ULONGLONG at = 0;
+            const ULONGLONG now = GetTickCount64();
+            if (now - at > 5000) {
+                at = now;
+                std::lock_guard lock(gProbeMutex);
+                Core::Trace("retarget: probe: hand %.2f %.2f %.2f", gProbeHand[0], gProbeHand[1], gProbeHand[2]);
+                for (auto &h : gProbeHits) {
+                    if (h.caller) {
+                        Core::Trace("retarget: probe: entity %p placed there by %llX, %u times", reinterpret_cast<void *>(h.entity),
+                            static_cast<unsigned long long>(h.caller - base + 0x140000000ull), h.count);
+                    }
+                    h = {};
+                }
+            }
+        }
+
+        // The weapon's update (0x14401D400) asks its owner's animation instance here (0x143F966A0, its only
+        // caller) and places the weapon from that instance's weapon hand (+0x14C0) and world matrix. For the
+        // hidden Na'vi's weapon, the human's instance is given: the weapon follows the human's hand.
+        constexpr uintptr_t kWeaponOwnerInstanceRva    = 0x3F966A0;
+        constexpr uint8_t kWeaponOwnerInstanceStart[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x48, 0x8B, 0x09};
+        using WeaponOwnerInstance_t = uintptr_t(__fastcall *)(uintptr_t);
+        WeaponOwnerInstance_t WeaponOwnerInstance_original = nullptr;
+
+        uintptr_t __fastcall WeaponOwnerInstanceHook(uintptr_t weapon) {
+            const uintptr_t instance = WeaponOwnerInstance_original(weapon);
+            {
+                static ULONGLONG at = 0;
+                static uint32_t calls = 0;
+                ++calls;
+                const ULONGLONG now = GetTickCount64();
+                if (now - at > 5000) {
+                    at = now;
+                    Core::Trace("retarget: weapon owner instance: %u calls, last weapon %p gives %p (Na'vi %p, human %p)", calls, reinterpret_cast<void *>(weapon), reinterpret_cast<void *>(instance),
+                        reinterpret_cast<void *>(gSourceInstance), reinterpret_cast<void *>(gTargetInstance));
+                    calls = 0;
+                }
+            }
+            if (instance && gWeaponOnHuman.load() && instance == gSourceInstance && gTargetInstance && gFollowSource.load() && gFollowTarget.load()) {
+                static uint32_t logged = 0;
+                if (logged++ % 3600 == 0) {
+                    Core::Trace("retarget: the Na'vi's weapon %p placed on the human's hand", reinterpret_cast<void *>(weapon));
+                }
+                return gTargetInstance;
+            }
+            return instance;
+        }
+
+        void Mul4(const float *a, const float *b, float *out) { // row vectors: out = a * b
+            for (int r = 0; r < 4; ++r) {
+                for (int c = 0; c < 4; ++c) {
+                    out[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + a[r * 4 + 3] * b[12 + c];
+                }
+            }
+        }
+        bool InvertAffine(const float *m, float *out) { // rows 0..2 the axes, row 3 the position
+            const float a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+            const float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+            if (std::fabs(det) < 1e-8f) {
+                return false;
+            }
+            const float k = 1.0f / det;
+            const float r[9] = {(e * i - f * h) * k, (c * h - b * i) * k, (b * f - c * e) * k, (f * g - d * i) * k, (a * i - c * g) * k, (c * d - a * f) * k, (d * h - e * g) * k,
+                (b * g - a * h) * k, (a * e - b * d) * k};
+            out[0] = r[0], out[1] = r[1], out[2] = r[2], out[3] = 0;
+            out[4] = r[3], out[5] = r[4], out[6] = r[5], out[7] = 0;
+            out[8] = r[6], out[9] = r[7], out[10] = r[8], out[11] = 0;
+            const float *t = m + 12;
+            out[12] = -(t[0] * r[0] + t[1] * r[3] + t[2] * r[6]);
+            out[13] = -(t[0] * r[1] + t[1] * r[4] + t[2] * r[7]);
+            out[14] = -(t[0] * r[2] + t[1] * r[5] + t[2] * r[8]);
+            out[15] = 1;
+            return true;
+        }
+        // An agent's weapon hand in the world: its animation instance's hand transform (+0x14C0, model
+        // space) times its entity matrix (agent+0x40).
+        bool WeaponHandWorld(uintptr_t agent, uintptr_t instance, float *out) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            __try {
+                float hand[16] {}, entity[16] {};
+                reinterpret_cast<float *(__fastcall *)(uintptr_t, float *)>(base + 0x180E500)(instance + 0x14C0, hand);
+                std::memcpy(entity, reinterpret_cast<const void *>(agent + 0x40), sizeof(entity));
+                Mul4(hand, entity, out);
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        // m (the weapon's world, placed on the Na'vi's hand) moved to the human's hand, at human size:
+        // m * inverse(Na'vi hand) * scale * human hand.
+        // The weapon hand in the weapon entity's frame, measured while the Na'vi is shown: hand = K * entity.
+        float gWeaponK[16] {};
+        bool gWeaponKValid = false;
+        void MeasureWeaponMatrix(const float *m) {
+            WeaponPlace now {};
+            {
+                std::lock_guard lock(gWeaponPlaceMutex);
+                now = gWeaponPlace;
+            }
+            float naviEntity[16], hand[16], inverse[16], k[16];
+            const uintptr_t navi = gFollowSource.load();
+            if (!now.valid || !navi || !ReadEntity(navi, naviEntity) || !InvertAffine(m, inverse)) {
+                return;
+            }
+            Mul4(now.naviModel, naviEntity, hand);
+            Mul4(hand, inverse, k);
+            std::memcpy(gWeaponK, k, sizeof(k));
+            gWeaponKValid = true;
+            static ULONGLONG at = 0;
+            const ULONGLONG t = GetTickCount64();
+            if (t - at > 1000) {
+                at = t;
+                Core::Trace("retarget: weapon measure: given %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f", m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9],
+                    m[10], m[11], m[12], m[13], m[14], m[15]);
+                Core::Trace("retarget: weapon measure: entity %.2f %.2f %.2f; hand in entity rows %.2f %.2f %.2f | %.2f %.2f %.2f | %.2f %.2f %.2f | pos %.2f %.2f %.2f", m[12], m[13], m[14], k[0], k[1], k[2], k[4], k[5],
+                    k[6], k[8], k[9], k[10], k[12], k[13], k[14]);
+            }
+        }
+
+        bool CorrectWeaponMatrix(const float *m, float *out) {
+            WeaponPlace now {};
+            {
+                std::lock_guard lock(gWeaponPlaceMutex);
+                now = gWeaponPlace;
+            }
+            float inverse[16], scaled[16];
+            if (!now.valid || !InvertAffine(now.naviModel, inverse)) {
+                return false;
+            }
+            // The weapon's skeleton carries the Na'vi's weapon hand in its model (its grip drawn at
+            // hand-in-model times the entity matrix): entity = inverse(hand in model) * scale * place.
+            std::memcpy(scaled, now.place, sizeof(scaled));
+            const float scale = gWeaponOnHumanScale.load();
+            for (int k = 0; k < 12; ++k) {
+                if (k % 4 != 3) {
+                    scaled[k] *= scale;
+                }
+            }
+            Mul4(inverse, scaled, out);
+            {
+                static ULONGLONG at = 0;
+                const ULONGLONG t = GetTickCount64();
+                if (t - at > 3000) {
+                    at = t;
+                    Core::Trace("retarget: weapon on human: given %.2f %.2f %.2f, hand in model %.2f %.2f %.2f, place %.2f %.2f %.2f, entity %.2f %.2f %.2f", m[12], m[13], m[14], now.naviModel[12],
+                        now.naviModel[13], now.naviModel[14], now.place[12], now.place[13], now.place[14], out[12], out[13], out[14]);
+                }
+            }
+            return true;
+        }
+
+        // The held weapon's update (0x14401D400: weapon, ..., ...): *weapon is its owner agent, read for the
+        // owner's render visibility (hidden owner: hidden weapon) and the hand to place it on. For the hidden
+        // Na'vi's weapon, the human is its owner for the call.
+        constexpr uintptr_t kWeaponUpdateRva    = 0x401D400;
+        constexpr uint8_t kWeaponUpdateStart[] = {0x44, 0x88, 0x4C, 0x24, 0x20, 0x55, 0x56, 0x57, 0x48, 0x8D, 0xAC, 0x24, 0x60, 0xFF, 0xFF, 0xFF};
+        using WeaponUpdate_t = void(__fastcall *)(uintptr_t *, uintptr_t, uint32_t, uint8_t);
+        WeaponUpdate_t WeaponUpdate_original = nullptr;
+
+        uint8_t *NaviBodyFlags(uintptr_t agent) {
+            __try {
+                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
+                const uintptr_t rc     = holder ? *reinterpret_cast<const uintptr_t *>(holder + 8) : 0;
+                return rc ? reinterpret_cast<uint8_t *>(rc + 0x84) : nullptr;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return nullptr;
+            }
+        }
+
+        void __fastcall WeaponUpdateHook(uintptr_t *weapon, uintptr_t a2, uint32_t a3, uint8_t a4) {
+            const uintptr_t owner = weapon ? weapon[0] : 0;
+            const uintptr_t navi = gFollowSource.load(), human = gFollowTarget.load();
+            const bool swap = gWeaponOnHuman.load() && owner && owner == navi && human;
+            {
+                static ULONGLONG at = 0;
+                const ULONGLONG now = GetTickCount64();
+                if (owner && owner == navi && now - at > 5000) {
+                    at = now;
+                    Core::Trace("retarget: Na'vi weapon %p update: +0x90 %u, +0xC8 %p, +0xA0 %p, swap %d", reinterpret_cast<void *>(weapon), static_cast<unsigned>(reinterpret_cast<const uint8_t *>(weapon)[0x90]),
+                        reinterpret_cast<void *>(weapon[0x19]), reinterpret_cast<void *>(weapon[0x14]), swap ? 1 : 0);
+                }
+            }
+            if (swap) {
+                // The hidden Na'vi's body counted as shown for the call (render component flags +0x84, bit 2):
+                // the weapon is placed on its hand and shown, then moved onto the human's (SetEntityMatrixHook).
+                uint8_t *flags = NaviBodyFlags(owner);
+                const uint8_t saved = flags ? *flags : 0;
+                if (flags && (saved & 2)) {
+                    // Shown (side by side): left as the game places it, measured.
+                    tWeaponMeasure = true;
+                    WeaponUpdate_original(weapon, a2, a3, a4);
+                    tWeaponMeasure = false;
+                    return;
+                }
+                if (flags) {
+                    *flags = saved | 2;
+                }
+                tWeaponOnHuman = true;
+                WeaponUpdate_original(weapon, a2, a3, a4);
+                tWeaponOnHuman = false;
+                if (flags) {
+                    *flags = saved;
+                }
+                return;
+            }
+            WeaponUpdate_original(weapon, a2, a3, a4);
+        }
+
+        void __fastcall WeaponAttachHook(uintptr_t attach, uintptr_t instance, const float *entity) {
+            const uintptr_t human = gFollowTarget.load();
+            {
+                // Which owners come through (diagnostic, every 5 s).
+                static ULONGLONG at = 0;
+                static uint32_t calls = 0;
+                static uintptr_t seen[6] {};
+                ++calls;
+                for (auto &v : seen) {
+                    if (v == instance) {
+                        break;
+                    }
+                    if (!v) {
+                        v = instance;
+                        break;
+                    }
+                }
+                const ULONGLONG now = GetTickCount64();
+                if (now - at > 5000) {
+                    at = now;
+                    Core::Trace("retarget: weapon attach: %u calls; instances %p %p %p %p; Na'vi %p, human %p", calls, reinterpret_cast<void *>(seen[0]), reinterpret_cast<void *>(seen[1]),
+                        reinterpret_cast<void *>(seen[2]), reinterpret_cast<void *>(seen[3]), reinterpret_cast<void *>(gSourceInstance), reinterpret_cast<void *>(gTargetInstance));
+                    calls = 0;
+                    std::memset(seen, 0, sizeof(seen));
+                }
+            }
+            if (gWeaponOnHuman.load() && instance && instance == gSourceInstance && gTargetInstance && human && gFollowSource.load()
+                && AttachOnHuman(attach, human, gTargetInstance)) {
+                static uint32_t logged = 0;
+                if (logged++ % 1800 == 0) {
+                    Core::Trace("retarget: the Na'vi's weapon put in the human's hand (attach %p)", reinterpret_cast<void *>(attach));
+                }
+                return;
+            }
+            WeaponAttach_original(attach, instance, entity);
+        }
+    } // namespace
+
     bool InitRetarget() {
         const auto base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const auto target = base + kEvalRva;
@@ -1338,6 +1764,38 @@ namespace AvatarMP::Game {
             MH_EnableHook(reinterpret_cast<void *>(graphEval));
         }
         Core::Trace("retarget: graph evaluation at %p hooked: %s", reinterpret_cast<void *>(graphEval), graphStatus == MH_OK ? "yes" : "no");
+        const auto weaponAttach = base + kWeaponAttachRva;
+        if (std::memcmp(reinterpret_cast<const void *>(weaponAttach), kWeaponAttachStart, sizeof(kWeaponAttachStart)) == 0) {
+            const MH_STATUS weaponStatus = MH_CreateHook(reinterpret_cast<void *>(weaponAttach), reinterpret_cast<void *>(&WeaponAttachHook), reinterpret_cast<void **>(&WeaponAttach_original));
+            if (weaponStatus == MH_OK) {
+                MH_EnableHook(reinterpret_cast<void *>(weaponAttach));
+            }
+            Core::Trace("retarget: weapon attach at %p hooked: %s", reinterpret_cast<void *>(weaponAttach), weaponStatus == MH_OK ? "yes" : "no");
+            const auto update = base + kWeaponUpdateRva;
+            if (std::memcmp(reinterpret_cast<const void *>(update), kWeaponUpdateStart, sizeof(kWeaponUpdateStart)) == 0) {
+                const MH_STATUS updateStatus = MH_CreateHook(reinterpret_cast<void *>(update), reinterpret_cast<void *>(&WeaponUpdateHook), reinterpret_cast<void **>(&WeaponUpdate_original));
+                if (updateStatus == MH_OK) {
+                    MH_EnableHook(reinterpret_cast<void *>(update));
+                }
+                Core::Trace("retarget: weapon update at %p hooked: %s; test matrix at %p", reinterpret_cast<void *>(update), updateStatus == MH_OK ? "yes" : "no", static_cast<void *>(gWeaponTest));
+            }
+            const auto owner = base + kWeaponOwnerInstanceRva;
+            if (std::memcmp(reinterpret_cast<const void *>(owner), kWeaponOwnerInstanceStart, sizeof(kWeaponOwnerInstanceStart)) == 0) {
+                const MH_STATUS ownerStatus = MH_CreateHook(reinterpret_cast<void *>(owner), reinterpret_cast<void *>(&WeaponOwnerInstanceHook), reinterpret_cast<void **>(&WeaponOwnerInstance_original));
+                if (ownerStatus == MH_OK) {
+                    MH_EnableHook(reinterpret_cast<void *>(owner));
+                }
+                Core::Trace("retarget: weapon owner instance at %p hooked: %s", reinterpret_cast<void *>(owner), ownerStatus == MH_OK ? "yes" : "no");
+            }
+            const auto setMatrix = base + 0x2E021C0;
+            const MH_STATUS setStatus = MH_CreateHook(reinterpret_cast<void *>(setMatrix), reinterpret_cast<void *>(&SetEntityMatrixHook), reinterpret_cast<void **>(&SetEntityMatrix_original));
+            if (setStatus == MH_OK) {
+                MH_EnableHook(reinterpret_cast<void *>(setMatrix));
+            }
+        }
+        else {
+            Core::Trace("retarget: weapon attach does not start as expected: not hooked");
+        }
         return status == MH_OK && graphStatus == MH_OK;
     }
 
@@ -1681,6 +2139,9 @@ namespace AvatarMP::Game {
         else if (std::strcmp(name, "weaponhand") == 0) {
             gWeaponOnHuman = on;
         }
+        else if (std::strcmp(name, "weaponprobe") == 0) {
+            gWeaponProbe = on;
+        }
         Core::Trace("retarget: %s %s", name, on ? "on" : "off");
     }
 
@@ -2021,6 +2482,8 @@ namespace AvatarMP::Game {
             }
             gEvalCorrectionsReady = true;
             gEvalTargetMarker     = target ? BoneIndex(target, "Marker") : -1;
+            gEvalSourceWeaponHand = source ? BoneIndex(source, "R_handWeapon") : -1;
+            gEvalTargetWeaponHand = target ? BoneIndex(target, "R_handWeapon") : -1;
             gEvalSourcePelvis     = source ? BoneIndex(source, "C_pelvis") : -1;
             gEvalSourceFeet[0]    = source ? BoneIndex(source, "L_foot") : -1;
             gEvalSourceFeet[1]    = source ? BoneIndex(source, "R_foot") : -1;
@@ -2136,6 +2599,8 @@ namespace AvatarMP::Game {
             }
             if (agent && agent == gEvalSourceAgent) {
                 CopyDrawn(agent, gSourceSnapshot);
+                ProbeWeaponHand(agent, gSourceInstance);
+                WeaponPlaceFromDrawn(agent, gFollowTarget.load());
                 float place[3] {};
                 ReadPlace(agent, place, &gSourceSnapshotHeading);
                 // Moving its weapon bones' drawn matrices onto the human did not move its weapon (tried

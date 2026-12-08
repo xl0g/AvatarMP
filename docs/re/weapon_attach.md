@@ -41,3 +41,17 @@ Goal: the player's own weapon (with its mods) shown in the human NPC's hands whi
 
 Next: which bone the attach struct really uses (the name ids at `0x148e29ab8` / `0x148e29ac0`, old build,
 read by `0x14414dd60`), and where the weapon entity's visibility comes from when the owner is hidden.
+
+## Live, 2026-12-08 late: the held weapon's update
+
+- The per-frame update of a held weapon is `0x14401D400` (new build) `(weapon, ...)`: `*weapon` = owner agent;
+  owner render component visible (`rc+0x84` bit 2) or the weapon is hidden and the update stops; then the
+  weapon render component's matrix is set at `0x14401DB3A` (`SetEntityMatrix 0x142E021C0`, return `0x14401DB3F`).
+  Found with the SetEntityMatrix probe (`retarget switch weaponprobe on`). [live]
+- The matrix set there is the **identity** even while the weapon is drawn in the Na'vi's hands: the weapon is
+  placed by something else (attached to the owner's skeleton). Any other matrix (even a 0.3 m translation)
+  sent the weapon out of sight and the Na'vi's hands let go of it. [live]
+- Counting the hidden Na'vi's body as shown during that update (`retarget switch weaponhand on`, off by
+  default) shows the weapon while playing the human — at the Na'vi's hand (above the human's head).
+- Open: what attaches the weapon to the Na'vi's skeleton (not its drawn `R_handWeapon`, not the graph
+  output's carrier bones, not `instance+0x14C0` via `0x14413EAE0`, which is never called for it).
