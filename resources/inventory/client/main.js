@@ -1,7 +1,7 @@
 // Inventory example - client script.
-// The server owns the items (inv:items); this script shows them (F2 or "/inv") and sends harvests:
-// the game's own grant is stopped (Inventory.captureHarvest) and what it would have given goes to the
-// server, which checks it and adds it.
+// The game plays as usual; the server checks and keeps what matters. Each harvest the game gives is
+// reported (Inventory.captureHarvest) and the server checks it before keeping it (inv:items, shown with
+// F2 or "/inv").
 
 const PAGE_URL = "fw://resources/inventory/client/inventory.html";
 
@@ -67,8 +67,7 @@ Events.on("chatSend", (text) => {
     }
 });
 
-// Harvests: the game's grant stopped, what it would have given sent to the server (a client without
-// the native keeps the game's own inventory).
+// Harvests: reported to the server as the game gives them.
 if (typeof Inventory !== "undefined") {
     Inventory.captureHarvest(true);
     setInterval(() => {
@@ -76,7 +75,7 @@ if (typeof Inventory !== "undefined") {
         if (got && got.length) Events.emitServer("inv:harvest", { items: got.slice(0, 8) });
     }, 250);
 } else {
-    console.log("[INVENTORY] no Inventory native in this client: harvests stay in the game's inventory");
+    console.log("[INVENTORY] no Inventory native in this client: harvests not reported");
 }
 
 // The list, asked until the server answers (it drops what comes before our player exists).

@@ -287,8 +287,8 @@ namespace AvatarMP::Core::ScriptNatives {
 
         // --- Inventory (game/inventory_watch.h) ---
 
-        // Inventory.captureHarvest(on): what harvesting gives kept for scripts (Inventory.takeHarvests)
-        // instead of the game's inventory.
+        // Inventory.captureHarvest(on): what harvesting gives reported to scripts (Inventory.takeHarvests);
+        // the game keeps it as well.
         void CaptureHarvest(const v8::FunctionCallbackInfo<v8::Value> &args) {
             Game::SetHarvestCapture(args.Length() > 0 && args[0]->BooleanValue(args.GetIsolate()) ? 1 : 0);
         }

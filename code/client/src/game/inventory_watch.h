@@ -9,9 +9,9 @@ namespace AvatarMP::Game {
     // harvesting, looting, cooking and crafting give (docs/re/item_catalog.md section 4).
     bool InitInventoryWatch();
 
-    // Harvest capture: what harvesting gives (AddItem, reason 0x18) kept for the scripts instead of the
-    // game's inventory. mode 0: the game keeps it (default); 1: skipped, the add reported done; 2: skipped,
-    // the add reported failed. Any thread.
+    // Harvest reports: what harvesting gives (AddItem, reason 0x18) handed to the scripts too, for the
+    // server to check and keep. mode 0: off (default); 1: the game keeps it as well (Inventory.captureHarvest);
+    // 2: the game's add skipped (test). Any thread.
     struct HarvestedItem {
         std::string item;
         uint32_t count;

@@ -26,7 +26,7 @@ namespace AvatarMP::Game {
         std::atomic_int gTraced {0};
         std::atomic_int gAdds {0}, gRemoves {0}, gUndescribed {0};
 
-        // Harvest capture (SetHarvestCapture): what the game would add, kept for the script instead.
+        // Harvest reports (SetHarvestCapture): what harvesting gives, handed to the scripts too.
         constexpr uint32_t kReasonHarvest = 0x18;
         std::atomic_int gHarvestMode {0};
         std::mutex gHarvestMutex;
@@ -71,16 +71,17 @@ namespace AvatarMP::Game {
             // Described first: an item added to a stack it joins is gone afterwards.
             Seen seen {};
             const bool described = Describe(item, ctx, &seen);
-            if (described && seen.reason == kReasonHarvest && gHarvestMode.load() != 0) {
-                const int mode = gHarvestMode.load();
-                {
-                    std::lock_guard lock(gHarvestMutex);
-                    if (gHarvests.size() < 256) {
-                        gHarvests.push_back({seen.name, ItemCount(seen)});
-                    }
+            // Harvest reported to the scripts (mode 1: the game keeps it as well; mode 2: the game's add skipped).
+            const int mode = described && seen.reason == kReasonHarvest ? gHarvestMode.load() : 0;
+            if (mode != 0) {
+                std::lock_guard lock(gHarvestMutex);
+                if (gHarvests.size() < 256) {
+                    gHarvests.push_back({seen.name, ItemCount(seen)});
                 }
-                Core::Trace("inventory add: %s harvested, kept for the script (game add skipped, returns %d)", seen.name, mode == 1 ? 1 : 0);
-                return mode == 1 ? 1 : 0;
+            }
+            if (mode == 2) {
+                Core::Trace("inventory add: %s harvested, kept for the script only (game add skipped)", seen.name);
+                return 1;
             }
             const uint8_t result = AddItem_original(inventory, item, ctx);
             ++gAdds;

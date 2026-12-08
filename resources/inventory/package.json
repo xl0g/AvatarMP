@@ -1,7 +1,7 @@
 {
   "name": "inventory",
   "version": "0.1.0",
-  "description": "Example: a server-owned inventory; harvesting fills it instead of the game's",
+  "description": "Example: a server-owned inventory; the server checks and keeps every harvest",
   "mafiahub": {
     "server": "server/main.js",
     "client": "client/main.js",
