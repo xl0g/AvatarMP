@@ -322,6 +322,7 @@ namespace AvatarMP::Game {
         // the source holds its weapon. With its own, the NPC's rifle hung from the hip to the knee
         // (docs/re/play_as_human.md 11.4).
         std::vector<int> gEvalWeaponBones;
+        std::atomic<bool> gHideNpcWeapon {true};
         // Target bones with one more parent than in the source (the human's thumb hangs from a thumb
         // base, the Na'vi's from the hand): {bone, the extra parent}. The copied rotation is taken
         // back through that parent's own, so the bone points as the source's from the same grand-
@@ -1038,6 +1039,18 @@ namespace AvatarMP::Game {
         using GraphEval_t                   = char(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
         GraphEval_t GraphEval_original      = nullptr;
         void ApplyAfterGraph(uintptr_t instance);
+        // The human's outfit: an attached instance (the first child in *(human instance+0x2D0)) with its
+        // own skeleton (900 bones) sharing 19 upper-body bones with the body (C_spine_03 its root, spine,
+        // shoulders, upper arms, neck, head). It kept the NPC's own pose for them: the vest and shoulders
+        // stood off the retargeted body, more or less with the heading (2026-12-09). They are set from the
+        // human's drawn model each time the outfit is evaluated (retarget switch outfit on|off).
+        std::atomic<bool> gOutfitFollow {true};
+        uintptr_t gOutfitInstance = 0, gOutfitFor = 0;
+        std::vector<std::pair<int, int>> gOutfitPairs; // {outfit bone, human bone}, outfit parents first
+        std::vector<int> gOutfitParents;
+        std::vector<float> gTargetModel; // the human's model matrices (RebuildDrawn), 16 a bone
+        void FindOutfit(uintptr_t human);
+        void ApplyOutfit(uintptr_t instance);
 
         char __fastcall GraphEvalHook(uintptr_t graph, uintptr_t context, uintptr_t pose, uintptr_t a4, uintptr_t a5) {
             const char result = GraphEval_original(graph, context, pose, a4, a5);
@@ -1216,6 +1229,13 @@ namespace AvatarMP::Game {
         // so the target's twist and bend bones are worked out from the rotations it is given.
         void ApplyAfterGraph(uintptr_t instance) {
             std::lock_guard lock(gEvalMutex);
+            if (gOutfitFollow.load() && gTargetInstance && gOutfitFor != gTargetInstance) {
+                FindOutfit(gTargetInstance);
+            }
+            if (instance && instance == gOutfitInstance && gOutfitFollow.load()) {
+                ApplyOutfit(instance);
+                return;
+            }
             float *rotations = nullptr;
             uint32_t count   = 0;
             if (instance == gSourceInstance) {
@@ -1262,6 +1282,17 @@ namespace AvatarMP::Game {
                 uint32_t ownTranslationCount = 0;
                 TranslationsOf(instance, &ownTranslations, &ownTranslationCount);
                 const bool world = gRetargetMode >= 2 && gRetargetMode <= 5 && WorldRetarget(rotations, count, ownTranslations, ownTranslationCount);
+                // The NPC's own weapon hangs from its weapon bones, which follow the Na'vi's (placed for the
+                // Na'vi's weapon in hand): its rifle hung from the hip to the knee, at an angle that changed
+                // with the heading (2026-12-09). Sent 100 m under the ground (retarget switch npcweapon on|off).
+                if (gHideNpcWeapon.load() && ownTranslations) {
+                    for (const int bone : gEvalWeaponBones) {
+                        if (bone >= 0 && static_cast<uint32_t>(bone) < ownTranslationCount) {
+                            const float away[3] = {0.0f, -100.0f, 0.0f};
+                            VecToPose(away, ownTranslations + bone * 4);
+                        }
+                    }
+                }
                 for (const Pair &pair : gEvalPairs) {
                     if (world || (gRetargetMode >= 2 && gRetargetMode <= 5)) {
                         break; // world modes refused this frame: the target keeps its own pose
@@ -1680,6 +1711,108 @@ namespace AvatarMP::Game {
             out[14] = -(t[0] * r[2] + t[1] * r[5] + t[2] * r[8]);
             out[15] = 1;
             return true;
+        }
+
+        // {name id, bone} pairs of an instance's skeleton (*(instance+0x60)+0xD8, count u16 at +0xE0;
+        // the bone in the low 16 bits).
+        bool NameMap(uintptr_t instance, std::vector<std::pair<uint32_t, int>> &out) {
+            out.clear();
+            __try {
+                const uintptr_t rig = *reinterpret_cast<const uintptr_t *>(instance + 0x60);
+                const uint32_t *entries = *reinterpret_cast<const uint32_t *const *>(rig + 0xD8);
+                const uint32_t count = *reinterpret_cast<const uint16_t *>(rig + 0xE0);
+                if (!entries || !count || count > 4096) {
+                    return false;
+                }
+                for (uint32_t k = 0; k < count; ++k) {
+                    out.emplace_back(entries[k * 2], static_cast<int>(static_cast<int16_t>(entries[k * 2 + 1] & 0xFFFF)));
+                }
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+        uintptr_t FirstChild(uintptr_t human) {
+            __try {
+                const uintptr_t entries = *reinterpret_cast<const uintptr_t *>(human + 0x2D0);
+                const uint32_t count = *reinterpret_cast<const uint32_t *>(human + 0x2D8);
+                return entries && count ? *reinterpret_cast<const uintptr_t *>(entries + 8) : 0;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return 0;
+            }
+        }
+        void FindOutfit(uintptr_t human) {
+            gOutfitFor = human;
+            gOutfitInstance = 0;
+            gOutfitPairs.clear();
+            const uintptr_t child = FirstChild(human);
+            std::vector<std::pair<uint32_t, int>> hm, cm;
+            std::vector<int> parents;
+            if (!child || !NameMap(human, hm) || !NameMap(child, cm) || !ReadParents(child, parents)) {
+                Core::Trace("retarget: outfit of %p: none", reinterpret_cast<void *>(human));
+                return;
+            }
+            std::vector<int> humanOf(parents.size(), -1);
+            for (const auto &c : cm) {
+                for (const auto &h : hm) {
+                    if (h.first == c.first && c.second >= 0 && static_cast<size_t>(c.second) < humanOf.size()) {
+                        humanOf[c.second] = h.second;
+                    }
+                }
+            }
+            for (const int b : TopologicalOrder(parents)) {
+                if (humanOf[b] >= 0) {
+                    gOutfitPairs.emplace_back(b, humanOf[b]);
+                }
+            }
+            gOutfitParents = parents;
+            gOutfitInstance = child;
+            Core::Trace("retarget: outfit %p of %p: %zu bones, %zu shared with the body", reinterpret_cast<void *>(child), reinterpret_cast<void *>(human), parents.size(), gOutfitPairs.size());
+        }
+        void ApplyOutfit(uintptr_t instance) {
+            float *rotations = nullptr, *translations = nullptr;
+            uint32_t rc = 0, tc = 0;
+            const size_t humanBones = gTargetModel.size() / 16;
+            if (gOutfitPairs.empty() || !humanBones || !RotationsOf(instance, &rotations, &rc) || !TranslationsOf(instance, &translations, &tc)) {
+                return;
+            }
+            std::vector<int> humanOfOutfit(gOutfitParents.size(), -1);
+            for (const auto &pair : gOutfitPairs) {
+                humanOfOutfit[pair.first] = pair.second;
+            }
+            {
+                for (const auto &pair : gOutfitPairs) {
+                    const int c = pair.first, h = pair.second;
+                    if (static_cast<size_t>(h) >= humanBones || static_cast<uint32_t>(c) >= rc || static_cast<uint32_t>(c) >= tc) {
+                        continue;
+                    }
+                    float local[16];
+                    const int p = gOutfitParents[c];
+                    const int hp = p >= 0 ? humanOfOutfit[p] : -1;
+                    if (p < 0) {
+                        std::memcpy(local, gTargetModel.data() + h * 16, sizeof(local));
+                    }
+                    else if (hp >= 0 && static_cast<size_t>(hp) < humanBones) {
+                        float inverse[16];
+                        if (!InvertAffine(gTargetModel.data() + hp * 16, inverse)) {
+                            continue;
+                        }
+                        Mul4(gTargetModel.data() + h * 16, inverse, local);
+                    }
+                    else {
+                        continue; // under an outfit-only bone: left
+                    }
+                    Quat q = Normalized(FromRestRows(local));
+                    const Quat before = FromPose(rotations + c * 4);
+                    if (before.x * q.x + before.y * q.y + before.z * q.z + before.w * q.w < 0.0f) {
+                        q = {-q.x, -q.y, -q.z, -q.w};
+                    }
+                    ToPose(q, rotations + c * 4);
+                    VecToPose(local + 12, translations + c * 4);
+                }
+            }
         }
         // An agent's weapon hand in the world: its animation instance's hand transform (+0x14C0, model
         // space) times its entity matrix (agent+0x40).
@@ -2168,6 +2301,7 @@ namespace AvatarMP::Game {
                         }
                     }
                 }
+                gTargetModel = model;
                 float *out = const_cast<float *>(drawn);
                 for (uint32_t b = 0; b < finalCount; ++b) {
                     mul(model.data() + b * 16, entity, out + b * 16);
@@ -2315,6 +2449,12 @@ namespace AvatarMP::Game {
         }
         else if (std::strcmp(name, "aim") == 0) {
             gHoldAim = on;
+        }
+        else if (std::strcmp(name, "npcweapon") == 0) {
+            gHideNpcWeapon = !on;
+        }
+        else if (std::strcmp(name, "outfit") == 0) {
+            gOutfitFollow = on;
         }
         else if (std::strcmp(name, "bendfix") == 0) {
             gBendFix = on;
