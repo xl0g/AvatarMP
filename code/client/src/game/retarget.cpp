@@ -638,6 +638,7 @@ namespace AvatarMP::Game {
             return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
         }
 
+        std::atomic<bool> gIkKeepRoll {true}; // retarget switch ikroll on|off
         void SolveLimbs(float *rotations, uint32_t count, const float *targetTranslations) {
             // Target model positions from the world rotations just written (root at its own translation).
             gTargetPositions.assign(static_cast<size_t>(count) * 3, 0.0f);
@@ -722,14 +723,33 @@ namespace AvatarMP::Game {
                 const Quat parentWorld = parent >= 0 ? gTargetWorld[parent] : Quat {0, 0, 0, 1};
                 const Quat oldUpper = gTargetWorld[limb.upper], oldLower = gTargetWorld[limb.lower], endWorld = gTargetWorld[limb.end];
                 float cur[3], want[3];
-                Rotate(oldUpper, tl, cur);
-                sub(K, H, want);
-                const Quat upper = Normalized(Mul(FromTo(cur, want), oldUpper));
-                // Lower: its old local under the new upper, then its child offset turned onto K->T.
-                Quat lower = Normalized(Mul(upper, Mul(Conj(oldUpper), oldLower)));
-                Rotate(lower, te, cur);
-                sub(Tc, K, want);
-                lower = Normalized(Mul(FromTo(cur, want), lower));
+                Quat upper, lower;
+                const bool keepRoll = gIkKeepRoll.load() && static_cast<size_t>(std::max(limb.sUpper, limb.sLower)) < gSourceWorld.size()
+                    && static_cast<size_t>(std::max(limb.upper, limb.lower)) < gEvalCorrections.size();
+                if (keepRoll) {
+                    // Each segment starts from the Na'vi's own orientation of that bone (its roll about the
+                    // bone included, rest difference out) and takes the smallest turn onto the solved joint:
+                    // the roll inherited from the shoulder's re-aim turned the arms on themselves (twist
+                    // 9 degrees upper arm, 24 forearm, 55 at the upper arm's bend bone, 2026-12-09).
+                    const Quat wantUpper = Normalized(Mul(gSourceWorld[limb.sUpper], gEvalCorrections[limb.upper]));
+                    const Quat wantLower = Normalized(Mul(gSourceWorld[limb.sLower], gEvalCorrections[limb.lower]));
+                    Rotate(wantUpper, tl, cur);
+                    sub(K, H, want);
+                    upper = Normalized(Mul(FromTo(cur, want), wantUpper));
+                    Rotate(wantLower, te, cur);
+                    sub(Tc, K, want);
+                    lower = Normalized(Mul(FromTo(cur, want), wantLower));
+                }
+                else {
+                    Rotate(oldUpper, tl, cur);
+                    sub(K, H, want);
+                    upper = Normalized(Mul(FromTo(cur, want), oldUpper));
+                    // Lower: its old local under the new upper, then its child offset turned onto K->T.
+                    lower = Normalized(Mul(upper, Mul(Conj(oldUpper), oldLower)));
+                    Rotate(lower, te, cur);
+                    sub(Tc, K, want);
+                    lower = Normalized(Mul(FromTo(cur, want), lower));
+                }
                 gTargetWorld[limb.upper] = upper;
                 gTargetWorld[limb.lower] = lower;
                 // Locals, each in the hemisphere of the value written before.
@@ -1000,6 +1020,9 @@ namespace AvatarMP::Game {
         std::atomic<bool> gRebuildDrawn {true};  // retarget rebuild on|off
         std::atomic<bool> gNoNpcWeapon {false};   // retarget noweapon on|off (off: the NPC's weapon kept)
         std::atomic<bool> gHideSourceWeapon {true}; // the Na'vi's carried weapon sent away while followed
+        std::atomic<int> gWeaponBoneTest {-1};
+        std::atomic<float> gWeaponOnHumanScale {0.72f};
+        int gWeaponMainSource = -1; // the Na'vi's C_weaponAttachmentWorld      // test: this weapon bone (gEvalSourceWeaponBones index) lifted 0.5 m
         std::atomic<bool> gServerFollow {true};     // retarget server on|off: the human's server agent placed on us
         std::atomic<bool> gHoldAim {true};          // retarget aim on|off: the NPC's aim/look vectors held ahead
 
@@ -1108,6 +1131,80 @@ namespace AvatarMP::Game {
             return placedCount;
         }
 
+        // The player's weapon hangs from the Na'vi's C_weaponAttachmentWorld, a root bone of its graph output
+        // (lifting it lifted the weapon, the Na'vi's hands following by IK; no other weapon bone moved it).
+        // It is put where the human's chest carries it, relative to the chest as on the Na'vi and nearer by
+        // the human's scale, so the weapon (the player's own, with its mods) is drawn on the human.
+        // Rigid transforms, world = parent o local; the drawn matrices (sector frame) are last frame's.
+        struct Rigid {
+            Quat q;
+            float p[3];
+        };
+        Rigid Compose(const Rigid &parent, const Rigid &local) {
+            Rigid r {Normalized(Mul(parent.q, local.q)), {}};
+            float t[3];
+            Rotate(parent.q, local.p, t);
+            for (int c = 0; c < 3; ++c) {
+                r.p[c] = parent.p[c] + t[c];
+            }
+            return r;
+        }
+        Rigid Inverse(const Rigid &x) {
+            Rigid r {Conj(x.q), {}};
+            float t[3];
+            Rotate(r.q, x.p, t);
+            r.p[0] = -t[0], r.p[1] = -t[1], r.p[2] = -t[2];
+            return r;
+        }
+        Rigid FromDrawn(const float *m) {
+            return {Normalized(FromRestRows(m)), {m[12], m[13], m[14]}};
+        }
+        Rigid gWeaponLastLocal {};
+        bool gWeaponHasLast = false;
+        int gWeaponChestSource = -1, gWeaponChestTarget = -1;
+
+        bool PlaceWeaponMain(uintptr_t instance) {
+            const int wb = gWeaponMainSource, cs = gWeaponChestSource, ct = gWeaponChestTarget;
+            const size_t nCount = gSourceSnapshot.size() / 16, hCount = gTargetSnapshot.size() / 16;
+            float *rotations = nullptr, *translations = nullptr, *scales = nullptr;
+            uint32_t rc = 0, tc = 0, sc = 0;
+            if (wb < 0 || cs < 0 || ct < 0 || static_cast<size_t>(std::max(wb, cs)) >= nCount || static_cast<size_t>(ct) >= hCount || !RotationsOf(instance, &rotations, &rc)
+                || !TranslationsOf(instance, &translations, &tc) || static_cast<uint32_t>(wb) >= rc || static_cast<uint32_t>(wb) >= tc) {
+                return false;
+            }
+            __try {
+                Rigid now {Normalized(FromPose(rotations + wb * 4)), {}};
+                VecFromPose(translations + wb * 4, now.p);
+                // The root's frame in the sector: last frame's drawn bone over what its local was then.
+                const Rigid drawn = FromDrawn(gSourceSnapshot.data() + wb * 16);
+                const Rigid frame = Compose(drawn, Inverse(gWeaponHasLast ? gWeaponLastLocal : now));
+                const Rigid naviChest = FromDrawn(gSourceSnapshot.data() + cs * 16), humanChest = FromDrawn(gTargetSnapshot.data() + ct * 16);
+                Rigid rel = Compose(Inverse(naviChest), Compose(frame, now));
+                const float scale = gWeaponOnHumanScale.load();
+                rel.p[0] *= scale, rel.p[1] *= scale, rel.p[2] *= scale;
+                const Rigid wanted = Compose(Inverse(frame), Compose(humanChest, rel));
+                ToPose(wanted.q, rotations + wb * 4);
+                VecToPose(wanted.p, translations + wb * 4);
+                gWeaponLastLocal = wanted;
+                gWeaponHasLast   = true;
+                if (ScalesOf(instance, &scales, &sc) && static_cast<uint32_t>(wb) < sc) {
+                    float *sv = scales + wb * 4;
+                    sv[1] = sv[2] = sv[3] = scale;
+                }
+                static ULONGLONG at = 0;
+                const ULONGLONG t = GetTickCount64();
+                if (t - at > 3000) {
+                    at = t;
+                    Core::Trace("retarget: weapon root: local %.2f %.2f %.2f -> %.2f %.2f %.2f; drawn %.2f %.2f %.2f; chests %.2f %.2f %.2f / %.2f %.2f %.2f", now.p[0], now.p[1], now.p[2], wanted.p[0],
+                        wanted.p[1], wanted.p[2], drawn.p[0], drawn.p[1], drawn.p[2], naviChest.p[0], naviChest.p[1], naviChest.p[2], humanChest.p[0], humanChest.p[1], humanChest.p[2]);
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+            return true;
+        }
+
         // Right after the graph's evaluation into the instance's pose (0x1418CDDC0), before the
         // instance's post-processing (helper bones, IK): the source's pose kept, the target's written,
         // so the target's twist and bend bones are worked out from the rotations it is given.
@@ -1123,7 +1220,7 @@ namespace AvatarMP::Game {
                 // the weapon it carries, which hung at the human's shoulder or across its legs depending
                 // on the heading (its weapon bones turn with the world, 86 degrees from 0 to 170).
                 if (gWeaponOnHuman.load() && gFollowSource.load()) {
-                    // The weapon is put in the human's hand where it is attached (WeaponAttachHook).
+                    PlaceWeaponMain(instance);
                 }
                 else if (gHideSourceWeapon.load() && gFollowSource.load()) {
                     float *weaponTranslations = nullptr;
@@ -1135,6 +1232,17 @@ namespace AvatarMP::Game {
                                 VecToPose(away, weaponTranslations + bone * 4);
                             }
                         }
+                    }
+                }
+                if (const int test = gWeaponBoneTest.load(); test >= 0 && test < static_cast<int>(gEvalSourceWeaponBones.size())) {
+                    float *t = nullptr;
+                    uint32_t n = 0;
+                    const int bone = gEvalSourceWeaponBones[test];
+                    if (TranslationsOf(instance, &t, &n) && bone < static_cast<int>(n)) {
+                        float v[3];
+                        VecFromPose(t + bone * 4, v);
+                        v[1] += 0.3f;
+                        VecToPose(v, t + bone * 4);
                     }
                 }
                 if (gEvalSourceMarker >= 0 && static_cast<size_t>(gEvalSourceMarker * 4 + 3) < gSourceRotations.size()) {
@@ -1338,7 +1446,6 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kSetEntityMatrixRva     = 0x2E021C0; // (entity, const float[16])
         using WeaponAttach_t = void(__fastcall *)(uintptr_t, uintptr_t, const float *);
         WeaponAttach_t WeaponAttach_original = nullptr;
-        std::atomic<float> gWeaponOnHumanScale {0.72f};
 
         bool AttachOnHuman(uintptr_t attach, uintptr_t humanAgent, uintptr_t humanInstance) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -1693,9 +1800,7 @@ namespace AvatarMP::Game {
                 if (flags) {
                     *flags = saved | 2;
                 }
-                tWeaponOnHuman = true;
                 WeaponUpdate_original(weapon, a2, a3, a4);
-                tWeaponOnHuman = false;
                 if (flags) {
                     *flags = saved;
                 }
@@ -2133,6 +2238,12 @@ namespace AvatarMP::Game {
         else if (std::strcmp(name, "aim") == 0) {
             gHoldAim = on;
         }
+        else if (std::strcmp(name, "ikroll") == 0) {
+            gIkKeepRoll = on;
+        }
+        else if (std::strncmp(name, "wbone", 5) == 0) {
+            gWeaponBoneTest = on ? std::atoi(name + 5) : -1;
+        }
         else if (std::strcmp(name, "weaponaway") == 0) {
             gHideSourceWeapon = on;
         }
@@ -2375,6 +2486,10 @@ namespace AvatarMP::Game {
                     }
                 }
             }
+            gWeaponMainSource = source ? BoneIndex(source, "C_weaponAttachmentWorld") : -1;
+            gWeaponChestSource = source ? BoneIndex(source, "C_spine_04") : -1;
+            gWeaponChestTarget = target ? BoneIndex(target, "C_spine_04") : -1;
+            gWeaponHasLast     = false;
             gEvalWeaponCarriers.clear();
             if (target && source) {
                 for (const char *name : {"L_handWeapon", "R_handWeapon", "L_weaponAttachmentHand", "R_weaponAttachmentHand", "C_weaponAttachmentChest", "C_weaponMain",
