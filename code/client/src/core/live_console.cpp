@@ -22,6 +22,8 @@
 #include "game/native_mount.h"
 #include "game/teleport.h"
 #include "game/map_teleport.h"
+#include "game/warpaint.h"
+#include "game/appearance.h"
 #include "game/local_player.h"
 
 #include <algorithm>
@@ -1609,6 +1611,53 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             }
             else if (cmd == "mapfind") {
                 Out("  %s", Game::FindMapComponent().c_str());
+            }
+            else if (cmd == "paint" && words.size() > 3) {
+                // paint <item name> <body|head|arms> <r|g|rg|none|stripes|checker|clear>: a test mask of ours on
+                // that paint item (game/warpaint.h)
+                uint8_t guid[16];
+                bool known = false;
+                for (const auto &item : Game::GetCatalog()) {
+                    if (item.name == words[1]) {
+                        std::memcpy(guid, item.guid, 16);
+                        known = true;
+                        break;
+                    }
+                }
+                const Game::PaintPart part = words[2] == "head" ? Game::PaintPart::Head : words[2] == "arms" ? Game::PaintPart::Arms : Game::PaintPart::Body;
+                const std::string &what    = words[3];
+                constexpr int side         = 256;
+                std::vector<uint8_t> rg;
+                if (what != "clear") {
+                    rg.assign(side * side * 2, 0);
+                    for (int y = 0; y < side; ++y) {
+                        for (int x = 0; x < side; ++x) {
+                            uint8_t *t = &rg[(y * side + x) * 2];
+                            if (what == "r" || what == "rg") {
+                                t[0] = 255;
+                            }
+                            if (what == "g" || what == "rg") {
+                                t[1] = 255;
+                            }
+                            if (what == "stripes") {
+                                t[(y / 16) % 2] = 255;
+                            }
+                            if (what == "checker") {
+                                t[((x / 32) + (y / 32)) % 2] = 255;
+                            }
+                        }
+                    }
+                }
+                std::string why;
+                if (!known) {
+                    error = "unknown item (item_catalog.txt names)";
+                    return fail();
+                }
+                if (!Game::SetItemPaint(guid, part, rg, side, &why)) {
+                    error = why;
+                    return fail();
+                }
+                Out("  %s %s: %s", words[1].c_str(), words[2].c_str(), what.c_str());
             }
             else if (cmd == "tpm") {
                 Out("  %s", Game::RequestMapTeleport().c_str());
