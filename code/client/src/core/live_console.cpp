@@ -1739,9 +1739,10 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 Out("  %.2f %.2f %.2f", p[0], p[1], p[2]);
             }
             else if (cmd == "tp" && words.size() > 3) {
-                // s tp <x> <y> <z>: our character teleported there by the game (game/teleport.h, not instant)
+                // s tp <x> <y> <z> [heading rad]: our character teleported there by the game (game/teleport.h, not instant)
                 const float p[3] = {std::strtof(words[1].c_str(), nullptr), std::strtof(words[2].c_str(), nullptr), std::strtof(words[3].c_str(), nullptr)};
-                Out("  teleport %s", Game::RequestTeleport(ServerAgentOfLocal(), p, 0.0f, false) ? "requested" : "REFUSED");
+                const float heading = words.size() > 4 ? std::strtof(words[4].c_str(), nullptr) : 0.0f;
+                Out("  teleport %s", Game::RequestTeleport(ServerAgentOfLocal(), p, heading, false) ? "requested" : "REFUSED");
             }
             else if (cmd == "marker") {
                 // marker: the map's waypoint or last marker and the ground there (game/map_teleport.h)

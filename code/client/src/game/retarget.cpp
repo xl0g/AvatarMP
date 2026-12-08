@@ -2066,6 +2066,47 @@ namespace AvatarMP::Game {
         // a bone, 0x50 apart) and its entity matrix (agent+0x40): the NPC's look/aim, applied after the
         // pose on these matrices, turned its upper body toward its own target, more the farther the
         // heading was from 0 (play_as_human.md 11.6).
+        // Row-major rows (each row a rotated axis) of a rotation: the inverse of FromRestRows.
+        void RowsFromQuat(const Quat &q, float *r) {
+            const float x = q.x, y = q.y, z = q.z, w = q.w;
+            const float M[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)}, {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
+                {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)}};
+            for (int j = 0; j < 3; ++j) {
+                for (int i = 0; i < 3; ++i) {
+                    r[j * 4 + i] = M[i][j];
+                }
+            }
+        }
+        // The human's bend bones (upper arms, thighs) set from their main bone and their rest offset to it:
+        // the engine's own value for them turned the shoulders on themselves, differently with the heading
+        // (retarget switch bendfix on|off).
+        std::atomic<bool> gBendFix {true};
+        struct BendPair {
+            int bend, main;
+            Quat rest; // bend's model rest rotation relative to main's: bend = main * rest
+        };
+        std::vector<BendPair> gBendPairs;
+        uintptr_t gBendInstance = 0;
+        void PrepareBends(uintptr_t agent, uintptr_t instance) {
+            if (instance == gBendInstance) {
+                return;
+            }
+            gBendInstance = instance;
+            gBendPairs.clear();
+            Reference ref;
+            if (!ReadReference(instance, ref)) {
+                return;
+            }
+            for (const auto &names : {std::pair {"L_upperArm_bend01", "L_upperArm"}, std::pair {"R_upperArm_bend01", "R_upperArm"}, std::pair {"L_upperLeg_bend01", "L_upperLeg"},
+                     std::pair {"R_upperLeg_bend01", "R_upperLeg"}}) {
+                const int bend = BoneIndex(agent, names.first), main = BoneIndex(agent, names.second);
+                if (bend >= 0 && main >= 0 && static_cast<size_t>(std::max(bend, main)) < ref.model.size()) {
+                    gBendPairs.push_back({bend, main, Normalized(Mul(Conj(ref.model[main]), ref.model[bend]))});
+                }
+            }
+            Core::Trace("retarget: %zu bend bones set from their main bone", gBendPairs.size());
+        }
+
         void RebuildDrawn(uintptr_t agent, uintptr_t instance, const std::vector<int> &parents, const std::vector<int> &order) {
             const float *finalRows = nullptr, *drawn = nullptr;
             uint32_t finalCount = 0, drawnCount = 0;
@@ -2085,6 +2126,10 @@ namespace AvatarMP::Game {
             __try {
                 float entity[16];
                 std::memcpy(entity, reinterpret_cast<const void *>(agent + 0x40), sizeof(entity));
+                const bool bendFix = gBendFix.load();
+                if (bendFix) {
+                    PrepareBends(agent, instance);
+                }
                 for (const int b : order) {
                     float local[16];
                     std::memcpy(local, finalRows + b * 20, sizeof(local));
@@ -2094,6 +2139,33 @@ namespace AvatarMP::Game {
                     }
                     else {
                         mul(local, model.data() + p * 16, model.data() + b * 16);
+                    }
+                    if (!bendFix) {
+                        continue;
+                    }
+                    for (const BendPair &pair : gBendPairs) {
+                        if (pair.bend != b || pair.main < 0 || static_cast<uint32_t>(pair.main) >= finalCount) {
+                            continue;
+                        }
+                        // The main bone's model matrix (a sibling, maybe not built yet: same parent chain).
+                        float mainModel[16], mainLocal[16];
+                        std::memcpy(mainLocal, finalRows + pair.main * 20, sizeof(mainLocal));
+                        const int mp = parents[pair.main];
+                        if (mp < 0) {
+                            std::memcpy(mainModel, mainLocal, sizeof(mainModel));
+                        }
+                        else {
+                            mul(mainLocal, model.data() + mp * 16, mainModel);
+                        }
+                        float *m = model.data() + b * 16;
+                        const float scale = Length3(m);
+                        const Quat q = Normalized(Mul(Normalized(FromRestRows(mainModel)), pair.rest));
+                        RowsFromQuat(q, m);
+                        for (int k = 0; k < 12; ++k) {
+                            if (k % 4 != 3) {
+                                m[k] *= scale;
+                            }
+                        }
                     }
                 }
                 float *out = const_cast<float *>(drawn);
@@ -2243,6 +2315,9 @@ namespace AvatarMP::Game {
         }
         else if (std::strcmp(name, "aim") == 0) {
             gHoldAim = on;
+        }
+        else if (std::strcmp(name, "bendfix") == 0) {
+            gBendFix = on;
         }
         else if (std::strcmp(name, "ikroll") == 0) {
             gIkKeepRoll = on;
