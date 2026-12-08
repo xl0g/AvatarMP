@@ -11,13 +11,20 @@ let wornBefore = null;   // the Na'vi look to go back to when the creator closes
 let humanBefore = "";    // the human's parts worn when it opened ("" for the Na'vi)
 let naviPreviewed = false; // a Na'vi preview changed the look since
 
+// Ready: in the world, and the game's item catalog read (the game reads it up to 2 s after we are in
+// the world; a look worn before it named no item and left the character bare).
+function catalogLoaded() {
+    const catalog = Character.getCatalog();
+    return !!catalog && (Array.isArray(catalog) ? catalog.length > 0 : Object.keys(catalog).length > 0);
+}
+const ready = () => Character.isReady() && catalogLoaded();
 function whenReady(fn) {
-    if (Character.isReady()) {
+    if (ready()) {
         fn();
         return;
     }
     const timer = setInterval(() => {
-        if (Character.isReady()) {
+        if (ready()) {
             clearInterval(timer);
             fn();
         }
