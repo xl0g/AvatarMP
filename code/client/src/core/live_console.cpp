@@ -1908,8 +1908,14 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                         }
                     }
                     candidates = both;
+                    // findnear and m: only matrix translations (row 3 of a 4x4: 1 after it, 0 before it)
+                    const bool matrices = words.size() > 2 && words[2] == "m";
                     int shown = 0;
                     for (const auto &c : candidates) {
+                        float around[5] {};
+                        if (matrices && (!ReadFloats3(c.at - 4, around) || !ReadFloats3(c.at + 4, around + 2) || around[0] != 0.0f || around[4] != 1.0f)) {
+                            continue;
+                        }
                         if (++shown <= 120) {
                             Out("  %016llX %.3f %.3f %.3f", static_cast<unsigned long long>(c.at), c.v[0], c.v[1], c.v[2]);
                         }
