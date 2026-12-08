@@ -36,6 +36,7 @@ set(AVATARMP_GAME_FILES
     src/game/wallet.cpp
     src/game/map_teleport.cpp
     src/game/warpaint.cpp
+    src/game/script_calls.cpp
     src/game/state_probe.cpp
 )
 add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})
@@ -49,6 +50,7 @@ target_compile_definitions(AvatarMPGame PRIVATE MH_CreateHook=AvatarMPGame_MH_Cr
     MH_DisableHook=AvatarMPGame_MH_DisableHook MH_RemoveHook=AvatarMPGame_MH_RemoveHook)
 set_target_properties(AvatarMPGame PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 target_link_options(AvatarMPGame PRIVATE /SAFESEH:NO /MANIFEST:NO)
+target_link_libraries(AvatarMPGame PRIVATE windowscodecs ole32)
 
 set(AVATARMP_CLIENT_FILES
     src/main.cpp

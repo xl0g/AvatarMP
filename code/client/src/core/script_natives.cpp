@@ -13,6 +13,7 @@
 #include "game/local_player.h"
 #include "game/map_teleport.h"
 #include "game/player_clone.h"
+#include "game/script_calls.h"
 
 #include <nlohmann/json.hpp>
 
@@ -324,6 +325,24 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(v8::String::NewFromUtf8(isolate, Game::RequestMapTeleport().c_str()).ToLocalChecked());
         }
 
+        // Native.call(name, text) -> text: a call into the game module by name (game/script_calls.h), so that new
+        // calls come with a reload of that module, not a new core.
+        void NativeCall(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 1 || !args[0]->IsString()) {
+                Throw(isolate, "Native.call: expected (name, text)");
+                return;
+            }
+            const v8::String::Utf8Value name(isolate, args[0]);
+            std::string arg;
+            if (args.Length() > 1 && args[1]->IsString()) {
+                const v8::String::Utf8Value text(isolate, args[1]);
+                arg.assign(*text, text.length());
+            }
+            const std::string out = Game::ScriptCall(*name, arg);
+            args.GetReturnValue().Set(v8::String::NewFromUtf8(isolate, out.data(), v8::NewStringType::kNormal, static_cast<int>(out.size())).ToLocalChecked());
+        }
+
         // No C++ exception may leave a native: unwinding through V8 and the CEF pump that runs it left
         // CEF broken for the session (every later pump faulted at libcef+4bf1d88). A JS error instead.
         template <v8::FunctionCallback Native>
@@ -358,6 +377,7 @@ namespace AvatarMP::Core::ScriptNatives {
         Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});
         Object(isolate, context, "Inventory", {{"captureHarvest", Guarded<CaptureHarvest>}, {"takeHarvests", Guarded<TakeHarvests>}, {"call", Guarded<InventoryCallNative>}});
         Object(isolate, context, "WorldMap", {{"teleportToMarker", Guarded<TeleportToMarker>}});
+        Object(isolate, context, "Native", {{"call", Guarded<NativeCall>}});
         Trace("scripting: Character, Human, Camera, Hud, Inventory and WorldMap natives registered");
     }
 } // namespace AvatarMP::Core::ScriptNatives
