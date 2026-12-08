@@ -13,17 +13,26 @@ namespace AvatarMP::Game {
             uintptr_t end   = 0;
         };
 
-        // The game's code lives in a section named .xpdata (the protection renames sections).
+        // The game's code: the protection renames its sections on every build (.xpdata, then .rdata), so
+        // the executable section the image's code starts in (RVA 0x1000), else the largest executable one.
         Range CodeSection() {
             const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             const auto *nt  = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(base + reinterpret_cast<const IMAGE_DOS_HEADER *>(base)->e_lfanew);
             const auto *section = IMAGE_FIRST_SECTION(nt);
+            Range largest;
             for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-                if (std::memcmp(section->Name, ".xpdata", 7) == 0) {
-                    return {base + section->VirtualAddress, base + section->VirtualAddress + section->Misc.VirtualSize};
+                if (!(section->Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
+                    continue;
+                }
+                const Range range {base + section->VirtualAddress, base + section->VirtualAddress + section->Misc.VirtualSize};
+                if (section->VirtualAddress == 0x1000) {
+                    return range;
+                }
+                if (range.end - range.begin > largest.end - largest.begin) {
+                    largest = range;
                 }
             }
-            return {};
+            return largest;
         }
     } // namespace
 
