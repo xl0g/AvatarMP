@@ -69,8 +69,8 @@ Events.on("chatSend", (text) => {
 
 // Harvests: reported to the server as the game gives them.
 if (typeof Inventory !== "undefined") {
-    Inventory.captureHarvest(true);
     setInterval(() => {
+        Inventory.captureHarvest(true); // again each time: a reloaded game module starts with it off
         const got = Inventory.takeHarvests();
         if (got && got.length) Events.emitServer("inv:harvest", { items: got.slice(0, 8) });
     }, 250);
