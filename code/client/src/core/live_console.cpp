@@ -19,6 +19,8 @@
 #include "game/customization.h"
 #include "game/inventory_watch.h"
 #include "game/wallet.h"
+#include "game/native_mount.h"
+#include "game/teleport.h"
 
 #include <algorithm>
 #include <array>
@@ -130,6 +132,35 @@ namespace AvatarMP::Core::LiveConsole {
         }
 
         // --- Guarded memory and calls (no C++ objects in these frames: __try). ---
+        bool ReadFloats3(uintptr_t at, float *out) {
+            __try {
+                for (int k = 0; k < 3; ++k) {
+                    out[k] = reinterpret_cast<const float *>(at)[k];
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+        // Aligned floats in [from, end) with f[0] within r of a and f[gap] within r of b; up to max, *next where to go on.
+        size_t ScanNear(uintptr_t from, uintptr_t end, float a, float b, float r, int gap, uintptr_t *hits, size_t max, uintptr_t *next) {
+            size_t n = 0;
+            const float *f = reinterpret_cast<const float *>(from);
+            const size_t count = (end - from) / 4;
+            size_t i = 0;
+            __try {
+                for (; i + gap < count && n < max; ++i) {
+                    if (std::fabs(f[i] - a) < r && std::fabs(f[i + gap] - b) < r) {
+                        hits[n++] = reinterpret_cast<uintptr_t>(f + i);
+                    }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+            *next = reinterpret_cast<uintptr_t>(f + i);
+            return n;
+        }
         bool ReadRaw(uintptr_t at, void *out, size_t n) {
             __try {
                 std::memcpy(out, reinterpret_cast<const void *>(at), n);
@@ -1530,6 +1561,91 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  %016llX", static_cast<unsigned long long>(place));
                 }
                 Out("  %zu found", places.size());
+            }
+            else if (cmd == "pos") {
+                // s pos: our character's position
+                float p[3] {};
+                if (!Game::NativeMount::ReadPosition(ServerAgentOfLocal(), p)) {
+                    error = "no position";
+                    return fail();
+                }
+                Out("  %.2f %.2f %.2f", p[0], p[1], p[2]);
+            }
+            else if (cmd == "tp" && words.size() > 3) {
+                // s tp <x> <y> <z>: our character teleported there by the game (game/teleport.h, not instant)
+                const float p[3] = {std::strtof(words[1].c_str(), nullptr), std::strtof(words[2].c_str(), nullptr), std::strtof(words[3].c_str(), nullptr)};
+                Out("  teleport %s", Game::RequestTeleport(ServerAgentOfLocal(), p, 0.0f, false) ? "requested" : "REFUSED");
+            }
+            else if (cmd == "findnear" && words.size() > 1) {
+                // findnear <a> <b> <radius>: aligned floats f[0] within radius of a and f[1] or f[2] within radius of
+                // b, kept with their values (up to 3000000); findnear again: those whose values moved since
+                struct Candidate {
+                    uintptr_t at;
+                    float v[3];
+                };
+                static std::vector<Candidate> candidates;
+                static std::vector<Candidate> before;
+                if (words[1] == "keep") {
+                    // findnear keep: the candidates kept aside; findnear new: candidates of the last scan not among them
+                    before = candidates;
+                    Out("  %zu kept", before.size());
+                }
+                else if (words[1] == "new") {
+                    std::vector<uintptr_t> old;
+                    old.reserve(before.size());
+                    for (const auto &c : before) {
+                        old.push_back(c.at);
+                    }
+                    std::sort(old.begin(), old.end());
+                    int shown = 0;
+                    for (const auto &c : candidates) {
+                        if (!std::binary_search(old.begin(), old.end(), c.at) && ++shown <= 300) {
+                            Out("  %016llX %.2f %.2f %.2f", static_cast<unsigned long long>(c.at), c.v[0], c.v[1], c.v[2]);
+                        }
+                    }
+                    Out("  %d new of %zu", shown, candidates.size());
+                }
+                else if (words[1] == "again") {
+                    int shown = 0;
+                    for (const auto &c : candidates) {
+                        float v[3] {};
+                        if (!ReadFloats3(c.at, v)) {
+                            continue;
+                        }
+                        if ((std::fabs(v[0] - c.v[0]) > 1.0f || std::fabs(v[1] - c.v[1]) > 1.0f || std::fabs(v[2] - c.v[2]) > 1.0f) && ++shown <= 300) {
+                            Out("  %016llX %.2f %.2f %.2f (was %.2f %.2f %.2f)", static_cast<unsigned long long>(c.at), v[0], v[1], v[2], c.v[0], c.v[1], c.v[2]);
+                        }
+                    }
+                    Out("  %d moved of %zu", shown, candidates.size());
+                }
+                else if (words.size() > 3) {
+                    const float a = std::strtof(words[1].c_str(), nullptr), b = std::strtof(words[2].c_str(), nullptr);
+                    const float r = std::strtof(words[3].c_str(), nullptr);
+                    candidates.clear();
+                    for (int gap = 1; gap <= 2; ++gap) {
+                        uintptr_t at = 0x10000;
+                        MEMORY_BASIC_INFORMATION mbi {};
+                        while (candidates.size() < 3000000 && VirtualQuery(reinterpret_cast<void *>(at), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+                            const uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+                            if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mbi.Protect & PAGE_GUARD)) {
+                                uintptr_t hits[256];
+                                uintptr_t from = at;
+                                size_t n = 0;
+                                do {
+                                    n = ScanNear(from, end, a, b, r, gap, hits, 256, &from);
+                                    for (size_t k = 0; k < n; ++k) {
+                                        Candidate c {hits[k], {}};
+                                        if (ReadFloats3(hits[k], c.v)) {
+                                            candidates.push_back(c);
+                                        }
+                                    }
+                                } while (n == 256);
+                            }
+                            at = end;
+                        }
+                    }
+                    Out("  %zu candidates", candidates.size());
+                }
             }
             else if (cmd == "harvest") {
                 // harvest [0|1|2]: harvest capture (game/inventory_watch.h); harvests: what it kept

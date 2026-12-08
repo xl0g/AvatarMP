@@ -138,17 +138,19 @@ namespace AvatarMP::Game {
         return line;
     }
 
-    bool RequestTeleport(uintptr_t agent, const float position[3], float heading) {
+    bool RequestTeleport(uintptr_t agent, const float position[3], float heading, bool instant) {
         const uintptr_t tp = ControllerOf(agent);
         if (!tp) {
             return false;
         }
         // Instant first (read by state 2 only; the game never clears it): no client round trip.
-        __try {
-            *reinterpret_cast<uint8_t *>(tp + 0xD5) = 1;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
-            return false;
+        if (instant) {
+            __try {
+                *reinterpret_cast<uint8_t *>(tp + 0xD5) = 1;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
         }
         // TeleportRequest (0x50 B, world.md 2b): destination, delay 0 (straight to state 2), kind 1
         // (what Script:AgentTeleport passes), heading, override a running one, start time.

@@ -28,8 +28,11 @@ namespace AvatarMP::Game {
 
     // A native teleport of one of our characters (no game client) to pos/heading, instant: the
     // controller places the agent itself (agent vf+0x190) and goes back to idle on the next tick,
-    // without the client round trip. False when the controller refused (busy) or faulted.
-    bool RequestTeleport(uintptr_t agent, const float position[3], float heading);
+    // without the client round trip. Not instant (the local player's character, which has the game's
+    // client): the game's own teleport, world loaded around the target and the client answering. The
+    // instant flag stays set once written, so never instant on the local player. False when the
+    // controller refused (busy) or faulted.
+    bool RequestTeleport(uintptr_t agent, const float position[3], float heading, bool instant = true);
 
     // A controller held in state 2 by the world's area lists (they do not empty on our game server):
     // runs what state 2's instant branch runs (apply vf+0x38, finish vf+0x40, state 6), so it goes
