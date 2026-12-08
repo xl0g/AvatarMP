@@ -20,6 +20,8 @@ namespace AvatarMP::Game {
     // the top one). Main thread.
     bool GroundHeight(float x, float z, float *y, float hint);
 
+    // Which of the local entity's pointers leads to an object holding markers (a check after an update).
+    std::string FindMapComponent();
     // Main thread, every frame.
     void MapTeleportFrame();
     // Game's server thread, every tick, with our character's server agent: the teleports asked for.

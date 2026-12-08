@@ -22,6 +22,7 @@
 #include "game/native_mount.h"
 #include "game/teleport.h"
 #include "game/map_teleport.h"
+#include "game/local_player.h"
 
 #include <algorithm>
 #include <array>
@@ -1587,6 +1588,27 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 }
                 const bool hit = Game::GroundHeight(p[0], p[2], &ground, p[1]);
                 Out("  %s %.2f %.2f %.2f; ground %s %.2f", waypoint ? "waypoint" : "marker", p[0], p[1], p[2], hit ? "at" : "not found", ground);
+            }
+            else if (cmd == "ground") {
+                // ground [x z]: the ground under there (default: where our character is), and with "go" our character put on it
+                Game::LocalPlayerState me;
+                float x = 0.0f, z = 0.0f, y = 0.0f;
+                if (words.size() > 2 && words[1] != "go") {
+                    x = std::strtof(words[1].c_str(), nullptr);
+                    z = std::strtof(words[2].c_str(), nullptr);
+                }
+                else if (Game::ReadLocalPlayer(me)) {
+                    x = me.position[0];
+                    z = me.position[2];
+                }
+                if (!Game::GroundHeight(x, z, &y, NAN)) {
+                    error = "no ground found";
+                    return fail();
+                }
+                Out("  ground at %.2f %.2f %.2f", x, y, z);
+            }
+            else if (cmd == "mapfind") {
+                Out("  %s", Game::FindMapComponent().c_str());
             }
             else if (cmd == "tpm") {
                 Out("  %s", Game::RequestMapTeleport().c_str());

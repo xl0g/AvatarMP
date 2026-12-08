@@ -7,6 +7,7 @@
 #include "teleport.h"
 
 #include "core/crash.h"
+#include <MinHook.h>
 #include "core/trace.h"
 
 #include <atomic>
@@ -43,6 +44,67 @@ namespace AvatarMP::Game {
         bool gPending = false;
         float gPendingPos[3] {};
 
+        // What the player placed last, seen by hooks on the game's own setters (docs/re/map_marker.md):
+        // AddCustomMarker(mc, pos, icon, color) and SetWaypointPosition(mc, pos).
+        using AddMarker_t   = void(__fastcall *)(uintptr_t, const float *, uint8_t, uint8_t);
+        using SetWaypoint_t = void(__fastcall *)(uintptr_t, const float *);
+        AddMarker_t AddMarker_original     = nullptr;
+        SetWaypoint_t SetWaypoint_original = nullptr;
+        std::mutex gPlacedMutex;
+        bool gPlaced = false;
+        bool gPlacedWaypoint = false;
+        float gPlacedPos[3] {};
+
+        bool Copy3(const float *from, float *to) {
+            __try {
+                std::memcpy(to, from, 12);
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        void Placed(const float *pos, bool waypoint) {
+            float p[3] {};
+            if (!Copy3(pos, p)) {
+                return;
+            }
+            {
+                std::lock_guard lock(gPlacedMutex);
+                std::memcpy(gPlacedPos, p, 12);
+                gPlaced         = true;
+                gPlacedWaypoint = waypoint;
+            }
+            Core::Trace("map teleport: %s placed at %.1f %.1f %.1f", waypoint ? "waypoint" : "marker", p[0], p[1], p[2]);
+        }
+
+        void __fastcall AddMarkerHook(uintptr_t mc, const float *pos, uint8_t icon, uint8_t color) {
+            AddMarker_original(mc, pos, icon, color);
+            if (pos) {
+                Placed(pos, false);
+            }
+        }
+
+        void __fastcall SetWaypointHook(uintptr_t mc, const float *pos) {
+            SetWaypoint_original(mc, pos);
+            if (pos && pos[0] < 30000.0f) {
+                Placed(pos, true);
+            }
+        }
+
+        template <typename T>
+        void HookAt(const char *name, const char *pattern, uintptr_t rva, T detour, T *original) {
+            const uintptr_t found = FindPattern(pattern);
+            if (found != gBase + rva) {
+                Core::Trace("map teleport: %s at %p, expected %p: not hooked", name, reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + rva));
+                return;
+            }
+            const bool ok = MH_CreateHook(reinterpret_cast<void *>(found), reinterpret_cast<LPVOID>(detour), reinterpret_cast<void **>(original)) == MH_OK &&
+                            MH_EnableHook(reinterpret_cast<void *>(found)) == MH_OK;
+            Core::Trace("map teleport: %s at %p hooked: %s", name, reinterpret_cast<void *>(found), ok ? "yes" : "no");
+        }
+
         void Init() {
             if (gInitDone) {
                 return;
@@ -50,6 +112,8 @@ namespace AvatarMP::Game {
             gInitDone = true;
             gBase     = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             gRayCastDown = reinterpret_cast<RayCastDownFn>(FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40 F3 0F 10 02"));
+            HookAt("AddCustomMarker", "48 89 5C 24 20 55 56 57 48 83 EC 40 8B", 0x3D839A0, &AddMarkerHook, &AddMarker_original);
+            HookAt("SetWaypointPosition", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B 99 48", 0x3E7B430, &SetWaypointHook, &SetWaypoint_original);
             Core::Trace("map teleport: ray cast %p (expected %p)", reinterpret_cast<void *>(gRayCastDown), reinterpret_cast<void *>(gBase + 0x1D76510));
         }
 
@@ -111,6 +175,27 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The marker list's shape: entries of 0x28 bytes, the vtable 0x14590AD88 at +0x10 of each.
+        bool LooksLikeMarkers(uintptr_t object, uintptr_t markerVtable) {
+            __try {
+                const uintptr_t entries = *reinterpret_cast<const uintptr_t *>(object + kMapMarkers);
+                const uint32_t count    = *reinterpret_cast<const uint32_t *>(object + kMapMarkers + 0x08);
+                return entries && count >= 1 && count <= 50 && *reinterpret_cast<const uintptr_t *>(entries + 0x10) == markerVtable;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        uintptr_t PointerAt(uintptr_t at) {
+            __try {
+                return *reinterpret_cast<const uintptr_t *>(at);
+            }
+            __except (AVATARMP_EXCEPT) {
+                return 0;
+            }
+        }
+
         uintptr_t LocalEntity() {
             LocalPlayerState state;
             return ReadLocalPlayer(state) ? state.entity : 0;
@@ -123,7 +208,33 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    std::string FindMapComponent() {
+        Init();
+        const uintptr_t entity = LocalEntity();
+        std::string out;
+        char line[128];
+        for (uintptr_t off = 0; entity && off < 0x800; off += 8) {
+            const uintptr_t object = PointerAt(entity + off);
+            if (object > 0x10000 && LooksLikeMarkers(object, gBase + 0x590AD88)) {
+                std::snprintf(line, sizeof(line), "entity+0x%llX -> %p has markers\n", static_cast<unsigned long long>(off), reinterpret_cast<void *>(object));
+                out += line;
+            }
+        }
+        std::snprintf(line, sizeof(line), "entity %p scanned", reinterpret_cast<void *>(entity));
+        return out + line;
+    }
+
     bool ReadMapTarget(float out[3], bool *waypoint) {
+        {
+            std::lock_guard lock(gPlacedMutex);
+            if (gPlaced) {
+                std::memcpy(out, gPlacedPos, 12);
+                if (waypoint) {
+                    *waypoint = gPlacedWaypoint;
+                }
+                return true;
+            }
+        }
         const uintptr_t entity = LocalEntity();
         bool w = false;
         const bool ok = entity && ReadTarget(entity, out, &w);
@@ -138,22 +249,24 @@ namespace AvatarMP::Game {
         if (!gRayCastDown) {
             return false;
         }
-        // Down from high up, then again under every hit (canopies, roofs, caves): the surface nearest the
-        // hint, or the top one without a hint.
-        float from = kCastFrom, best = 0.0f, hit = 0.0f;
+        // Down from high up: the first surface not far above the hint (the map's height, rough and a bit low:
+        // a canopy or a roof well over it is passed through), else the top one. Never what lies under the
+        // ground (our own character, caves): picked as "nearest the hint", it put us in the ground.
+        float from = kCastFrom, hit = 0.0f, top = 0.0f;
         bool any = false;
         for (int i = 0; i < 12 && CastDown(x, from, z, &hit) && hit < from; ++i) {
-            if (!any || (std::isfinite(hint) && std::fabs(hit - hint) < std::fabs(best - hint))) {
-                best = hit;
+            if (!any) {
+                top = hit;
+                any = true;
             }
-            any  = true;
+            if (!std::isfinite(hint) || hit <= hint + 15.0f) {
+                *y = hit;
+                return true;
+            }
             from = hit - 1.0f;
-            if (!std::isfinite(hint)) {
-                break;
-            }
         }
         if (any) {
-            *y = best;
+            *y = top;
         }
         return any;
     }
@@ -167,6 +280,7 @@ namespace AvatarMP::Game {
     }
 
     void MapTeleportFrame() {
+        Init();
         const Phase phase = gPhase;
         if (phase == Phase::Idle) {
             return;
