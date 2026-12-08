@@ -368,6 +368,7 @@ namespace AvatarMP::Game {
                 const uintptr_t vtable = stage ? *reinterpret_cast<const uintptr_t *>(stage) : 0;
                 if (vtable == gBase + kMainMenuStageRva || vtable == gBase + kInGameStageRva || vtable == gBase + kLocalStageRva) {
                     gBootSkipped = true;
+                    Core::StopBaselineWatch();
                     Core::Trace("boot: reached the menu, boot skipping done");
                 }
             }

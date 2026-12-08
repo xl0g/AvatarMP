@@ -172,6 +172,7 @@ namespace AvatarMP::Core {
         std::string gWanted;
         std::atomic_bool gSettled {false};
         std::atomic_int gSyncs {0};
+        std::atomic_bool gWatchStopped {false};
     } // namespace
 
     void InstallBaselineSave() {
@@ -190,6 +191,13 @@ namespace AvatarMP::Core {
         std::thread([roots = gRoots, wanted = gWanted]() {
             for (int i = 0; i < 120; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                if (gWatchStopped) {
+                    if (!gSettled) {
+                        gSettled = true;
+                    }
+                    Trace("baseline save: no longer watched (the game read its profiles, %.1f s into the start)", (i + 1) * 0.5);
+                    return;
+                }
                 if (const int installed = InstallInto(roots, wanted, true, false); installed > 0) {
                     ++gSyncs;
                     Trace("baseline save: a slot was written over %.1f s into the start (the save sync): put back", (i + 1) * 0.5);
@@ -205,6 +213,10 @@ namespace AvatarMP::Core {
                 }
             }
         }).detach();
+    }
+
+    void StopBaselineWatch() {
+        gWatchStopped = true;
     }
 
     int BaselineSaveSyncs() {

@@ -17,6 +17,10 @@ namespace AvatarMP::Core {
     // waits for it before the menu, where the game reads its profiles (since the 2026-12-08 update the
     // menu came at 4.6 s and the sync at 7 s: put back after the read, the load stopped in state 11).
     bool BaselineSaveSettled();
+    // The game has read its profiles (the menu reached): the slots are no longer watched. A write after
+    // this is the game's own (its boot stores its profiles when no sync came), and a slot replaced under
+    // the game now made the load stop in persistence state 12 forever (19:21, 2026-12-08).
+    void StopBaselineWatch();
     // How many save sync writes were seen (and undone) this run.
     int BaselineSaveSyncs();
 } // namespace AvatarMP::Core
