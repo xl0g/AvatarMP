@@ -4,8 +4,11 @@
 //   rp:save    -> checked here, saved, worn by the client (rp:saved) and shown in the nametag
 //   later      -> worn on join (rp:apply); "/character" in the chat reopens the creator (rp:edit)
 //   rp:colors  -> every client: the custom colours of everyone online, on their carrier items
+//   rp:paint   <- a player's own warpaint (PNG masks, painted on the paint page), kept with the character
+//   rp:paints  -> every client: {carrier item: {part, hash}}; rp:paintGet/rp:paintData fetch a mask once
 
 const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+const { createHash } = process.getBuiltinModule("node:crypto");
 
 const db = new DatabaseSync("roleplay.db");
 db.exec(`CREATE TABLE IF NOT EXISTS characters (
@@ -116,13 +119,25 @@ function checkColors(colors) {
 // custom colours wears a "carrier" in that slot that no other player here wears, and every client gets
 // the table {carrier item: colours} (rp:colors) and writes it on its own game (Character.setItemColors).
 const COLOR_SLOTS = ["17", "19", "21"]; // eyes, hair, skin
+// Warpaint of a player's own: a mask lives on a paint item type, so it rides on a carrier too.
+const PAINT_SLOTS = { 22: "head", 23: "body" }; // face paint item, body paint item
 const range = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}${String(i + 1).padStart(3, "0")}`);
 const CARRIERS = {
     17: range("item_customization_player_eye_color_", 10),
     19: range("item_customization_player_hair_color_", 8)
         .concat(["rnf", "tmp", "vlt"].flatMap((r) => range("item_customization_player_hair_color_", 19).map((n) => `${n}_${r}`))),
     21: range("item_customization_player_skin_color_", 8),
+    22: range("item_customization_player_warpaint_face_", 22)
+        .concat(["mtx_pack002", "mtx_pack012", "mtx_pack030", "mtx_pack032", "mtx_pack034", "secops", "trailer", "zeswanomad"].map((n) => `item_customization_player_warpaint_face_${n}`)),
+    23: range("item_customization_player_warpaint_body_", 40)
+        .concat(["mtx_pack002", "mtx_pack012", "mtx_pack030", "mtx_pack032", "mtx_pack034", "secops", "zeswanomad"].map((n) => `item_customization_player_warpaint_body_${n}`)),
 };
+// Does this character want a carrier in that slot (a custom colour, or a painted mask)?
+function wantsCarrier(character, slot) {
+    const navi = character.navi || {};
+    if (character.species !== "navi") return false;
+    return slot in PAINT_SLOTS ? !!(navi.paint || {})[PAINT_SLOTS[slot]] : !!(navi.colors || {})[slot];
+}
 const online = new Map(); // key -> {player, character}
 const carriersOf = new Map(); // key -> {slot: carrier item}
 const keyOf = (player) => player.accountId || `id:${player.id}`;
@@ -130,14 +145,14 @@ const keyOf = (player) => player.accountId || `id:${player.id}`;
 // Carriers for everyone online: kept when still free, else the first item no other player wears.
 function assignCarriers() {
     const next = new Map();
-    for (const slot of COLOR_SLOTS) {
+    for (const slot of COLOR_SLOTS.concat(Object.keys(PAINT_SLOTS))) {
         const taken = new Set();
-        // Items players wear as they are (no custom colour there) stay theirs.
+        // Items players wear as they are (nothing of their own there) stay theirs.
         for (const { character } of online.values()) {
             const navi = character.navi || {};
-            if (character.species === "navi" && !(navi.colors || {})[slot] && navi.chosen && navi.chosen[slot]) taken.add(navi.chosen[slot]);
+            if (character.species === "navi" && !wantsCarrier(character, slot) && navi.chosen && navi.chosen[slot]) taken.add(navi.chosen[slot]);
         }
-        const wanting = [...online.entries()].filter(([, { character }]) => character.species === "navi" && ((character.navi || {}).colors || {})[slot]);
+        const wanting = [...online.entries()].filter(([, { character }]) => wantsCarrier(character, slot));
         // Previous carriers first, so a player keeps theirs.
         const order = wanting.sort(([a], [b]) => (carriersOf.get(a) || {})[slot] ? -1 : (carriersOf.get(b) || {})[slot] ? 1 : 0);
         for (const [key] of order) {
@@ -163,10 +178,37 @@ function colorTable() {
     for (const [key, carriers] of carriersOf) {
         const entry = online.get(key);
         if (!entry) continue;
-        for (const [slot, item] of Object.entries(carriers)) items[item] = entry.character.navi.colors[slot];
+        for (const [slot, item] of Object.entries(carriers)) {
+            if (COLOR_SLOTS.includes(slot)) items[item] = entry.character.navi.colors[slot];
+        }
     }
     return items;
 }
+
+// {carrier item: {part, hash}}: the masks themselves are fetched by hash (rp:paintGet), once per client.
+const masks = new Map(); // hash -> PNG base64
+const hashOf = (png) => createHash("sha1").update(png).digest("hex");
+function paintTable() {
+    const items = {};
+    masks.clear();
+    for (const [key, carriers] of carriersOf) {
+        const entry = online.get(key);
+        if (!entry) continue;
+        for (const [slot, item] of Object.entries(carriers)) {
+            const part = PAINT_SLOTS[slot];
+            const png = part && ((entry.character.navi || {}).paint || {})[part];
+            if (!png) continue;
+            const hash = hashOf(png);
+            masks.set(hash, png);
+            items[item] = { part, hash };
+        }
+    }
+    return items;
+}
+
+// A mask as a client sent it: PNG in base64, at most 1.5 MB (the client decodes and checks its size).
+const MAX_MASK = 2000000;
+const isMask = (v) => typeof v === "string" && v.length <= MAX_MASK && v.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/=]+$/.test(v);
 
 // The character as worn: its carriers in the place of its picks.
 function worn(key, character) {
@@ -179,7 +221,11 @@ function worn(key, character) {
 function shareColors(alsoApply) {
     const changed = assignCarriers();
     const table = colorTable();
-    for (const { player } of online.values()) send(player, "rp:colors", { items: table });
+    const paints = paintTable();
+    for (const { player } of online.values()) {
+        send(player, "rp:colors", { items: table });
+        send(player, "rp:paints", { items: paints });
+    }
     for (const key of new Set(changed.concat(alsoApply || []))) {
         const entry = online.get(key);
         if (entry) send(entry.player, "rp:apply", worn(key, entry.character));
@@ -223,6 +269,8 @@ Events.onClient("rp:save", (player, state) => {
         send(player, "rp:saved", { ok: false, text: error });
         return;
     }
+    const before = load(account);
+    if (character.species === "navi" && before && before.navi && before.navi.paint) character.navi.paint = before.navi.paint;
     const { identity } = character;
     upsertCharacter.run(account, identity.first, identity.last, identity.age, identity.clan, character.species,
         JSON.stringify(character.navi), JSON.stringify(character.human), Date.now());
@@ -232,6 +280,52 @@ Events.onClient("rp:save", (player, state) => {
     assignCarriers();
     send(player, "rp:saved", { ok: true, text: "Saved: welcome to Pandora.", character: worn(keyOf(player), character) });
     shareColors();
+});
+
+// A player's own warpaint: {head, body}, each a PNG mask (base64) or null to wear the game's.
+const updateNavi = db.prepare("UPDATE characters SET navi = ?, updated = ? WHERE account = ?");
+Events.onClient("rp:paint", (player, payload) => {
+    const account = player.accountId;
+    const character = load(account);
+    let paint;
+    try {
+        paint = typeof payload === "string" ? JSON.parse(payload) : payload;
+    } catch {
+        return;
+    }
+    if (!character || character.species !== "navi" || !paint || typeof paint !== "object") {
+        send(player, "rp:paintSaved", { ok: false, text: "A Na'vi character first." });
+        return;
+    }
+    const next = Object.assign({}, character.navi.paint || {});
+    for (const part of ["head", "body"]) {
+        if (!(part in paint)) continue;
+        if (paint[part] === null) delete next[part];
+        else if (isMask(paint[part])) next[part] = paint[part];
+        else {
+            send(player, "rp:paintSaved", { ok: false, text: `The ${part} mask is not a PNG (or over 1.5 MB).` });
+            return;
+        }
+    }
+    character.navi.paint = next;
+    updateNavi.run(JSON.stringify(character.navi), Date.now(), account);
+    online.set(keyOf(player), { player, character });
+    console.log(`[ROLEPLAY] ${account} painted: ${Object.keys(next).join(", ") || "none"}`);
+    send(player, "rp:paintSaved", { ok: true });
+    shareColors([keyOf(player)]);
+});
+Events.onClient("rp:paintMine", (player) => {
+    const character = load(player.accountId);
+    send(player, "rp:paintMine", (character && character.navi && character.navi.paint) || {});
+});
+Events.onClient("rp:paintGet", (player, payload) => {
+    let hash;
+    try {
+        hash = (typeof payload === "string" ? JSON.parse(payload) : payload).hash;
+    } catch {
+        return;
+    }
+    if (typeof hash === "string" && masks.has(hash)) send(player, "rp:paintData", { hash, png: masks.get(hash) });
 });
 
 Events.on("playerDisconnect", (player) => {

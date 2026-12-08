@@ -158,6 +158,61 @@ Events.on("rp:colors", (payload) => {
     whenReady(applyColorTable);
 });
 
+// --- Warpaint (server: rp:paints) ---
+// The table {carrier item: {part, hash}}; each mask fetched once (rp:paintGet -> rp:paintData) and drawn on that
+// item here (Native.call "paint.set", game/script_calls.h). Items dropped from it get the game's mask back.
+let paintTable = {};
+const paintCache = {};   // hash -> PNG base64
+const appliedPaint = {}; // item -> hash written
+const askedPaint = new Set();
+const hasNative = () => typeof Native !== "undefined";
+function setPaint(item, part, png) {
+    const out = Native.call("paint.set", JSON.stringify({ item, part, png }));
+    if (out !== "ok") console.log(`[ROLEPLAY] paint ${item} ${part}: ${out}`);
+    return out === "ok";
+}
+function applyPaintTable() {
+    if (!hasNative()) return;
+    for (const [item, { part, hash }] of Object.entries(paintTable)) {
+        if (appliedPaint[item] === hash) continue;
+        if (!(hash in paintCache)) {
+            if (!askedPaint.has(hash)) {
+                askedPaint.add(hash);
+                Events.emitServer("rp:paintGet", { hash });
+            }
+            continue;
+        }
+        if (setPaint(item, part, paintCache[hash])) appliedPaint[item] = hash;
+    }
+    for (const item of Object.keys(appliedPaint)) {
+        if (!(item in paintTable)) {
+            setPaint(item, "head", null);
+            setPaint(item, "body", null);
+            delete appliedPaint[item];
+        }
+    }
+}
+Events.on("rp:paints", (payload) => {
+    try {
+        paintTable = (parsed(payload) || {}).items || {};
+    } catch (e) {
+        console.log(`[ROLEPLAY] bad paint table: ${e}`);
+        return;
+    }
+    whenReady(applyPaintTable);
+});
+Events.on("rp:paintData", (payload) => {
+    try {
+        const { hash, png } = parsed(payload);
+        paintCache[hash] = png;
+        askedPaint.delete(hash);
+    } catch (e) {
+        console.log(`[ROLEPLAY] bad paint data: ${e}`);
+        return;
+    }
+    whenReady(applyPaintTable);
+});
+
 // Page events (callEvent) arrive parsed; accept JSON text too.
 const parsed = (payload) => (typeof payload === "string" ? JSON.parse(payload) : payload);
 
@@ -332,6 +387,102 @@ Events.on("rp:saved", (result) => {
 Events.on("chatSend", (text) => {
     if (typeof text === "string" && text.trim() === "/character") {
         Events.emitServer("rp:edit", {});
+        return false;
+    }
+});
+
+// --- The paint page ("/paint"): draw your own warpaint on a 3D model of your character ---
+// The page gets the game's meshes as this game reads them (Native.call "paint.model"), the paint colours
+// worn, and the masks saved; it previews on the paint items worn here, and saves to the server (rp:paint).
+const PAINT_URL = "fw://resources/roleplay/client/paint.html";
+let paintView = -1;
+const paintPreviewed = new Set(); // items whose masks the page changed here
+function paintItems() {
+    const chosen = (Character.getLook() || {}).chosen || {};
+    return { head: chosen["22"], body: chosen["23"] };
+}
+function endPaintPreview() {
+    for (const item of paintPreviewed) {
+        setPaint(item, "head", null);
+        setPaint(item, "body", null);
+        delete appliedPaint[item];
+    }
+    paintPreviewed.clear();
+    applyPaintTable();
+}
+function closePaint() {
+    endPaintPreview();
+    if (paintView >= 0) {
+        Web.destroyView(paintView);
+        paintView = -1;
+    }
+}
+function openPaint(saved) {
+    if (!hasNative()) {
+        console.log("[ROLEPLAY] painting needs a newer client (restart the game)");
+        return;
+    }
+    if (paintView >= 0) {
+        Web.focusView(paintView);
+        return;
+    }
+    paintView = Web.createView(PAINT_URL, { focus: true, visible: true });
+    const view = paintView;
+    Web.on(view, "ready", () => {
+        const look = Character.getLook() || {};
+        const chosen = look.chosen || {};
+        const first = (item, k) => {
+            const info = item ? Character.getItemColors(item) : null;
+            return info && info.colors ? info.colors[k] : null;
+        };
+        Web.emit(view, "rp:paintSetup", {
+            colors: { skin: first(chosen["21"], 0), c0: first(chosen["24"], 0), c1: first(chosen["24"], 2) },
+            saved: saved || {},
+        });
+        const sex = look.male === false ? ["female", "f"] : ["male", "m"];
+        const root = "blue/baked/characterart/player";
+        for (const [part, path] of [["body", `${root}/body/${sex[0]}/p_body_01_${sex[1]}/p_body_01_${sex[1]}.mmb`],
+                                    ["head", `${root}/head/${sex[0]}/p_head_01_${sex[1]}/p_head_01_${sex[1]}.mmb`]]) {
+            Web.emit(view, "rp:paintModel", { part, mmb: Native.call("paint.model", path) });
+        }
+    });
+    const safely = (what, payload, fn) => {
+        try {
+            fn(parsed(payload));
+        } catch (e) {
+            console.log(`[ROLEPLAY] bad ${what}: ${e}`);
+        }
+    };
+    Web.on(view, "preview", (payload) => safely("paint preview", payload, (masks) => {
+        const items = paintItems();
+        for (const part of ["head", "body"]) {
+            if (!(part in masks) || !items[part]) continue;
+            paintPreviewed.add(items[part]);
+            setPaint(items[part], part, masks[part]);
+        }
+    }));
+    Web.on(view, "previewOff", () => endPaintPreview());
+    Web.on(view, "save", (payload) => safely("paint save", payload, (masks) => {
+        Events.emitServer("rp:paint", { head: masks.head || null, body: masks.body || null });
+    }));
+    Web.on(view, "close", () => closePaint());
+}
+Events.on("rp:paintSaved", (payload) => {
+    const result = parsed(payload) || {};
+    if (paintView >= 0) Web.emit(paintView, "rp:paintSaved", result);
+});
+Events.on("rp:paintMine", (payload) => {
+    let saved = {};
+    try {
+        saved = parsed(payload) || {};
+    } catch (e) {
+        console.log(`[ROLEPLAY] bad saved paint: ${e}`);
+    }
+    whenReady(() => openPaint(saved));
+});
+Events.on("chatSend", (text) => {
+    if (typeof text === "string" && text.trim() === "/paint") {
+        Events.emitServer("rp:paintMine", {});
         return false;
     }
 });

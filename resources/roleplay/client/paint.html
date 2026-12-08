@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Warpaint</title>
+<style>
+  :root { --bg: rgba(12, 18, 28, 0.92); --line: rgba(120, 200, 255, 0.18); --text: #dbe8f5; --dim: #8fa3b8; --accent: #4fd1ff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; color: var(--text); background: #0b1018; user-select: none; }
+  #gl { position: absolute; inset: 0 0 0 300px; width: calc(100% - 300px); height: 100%; display: block; cursor: none; }
+  #panel { position: absolute; left: 0; top: 0; bottom: 0; width: 300px; background: var(--bg); border-right: 1px solid var(--line); padding: 18px 16px; overflow-y: auto; }
+  h1 { margin: 0 0 4px; font-size: 20px; font-weight: 600; letter-spacing: 0.02em; }
+  .sub { color: var(--dim); margin-bottom: 14px; }
+  .label { display: block; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; margin: 14px 0 6px; }
+  .seg { display: flex; gap: 6px; }
+  .seg button, .btn { flex: 1; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255,255,255,0.04); color: var(--text); font: inherit; cursor: pointer; }
+  .seg button.on { border-color: var(--accent); background: rgba(79, 209, 255, 0.16); }
+  .btn:hover, .seg button:hover { background: rgba(255,255,255,0.09); }
+  .btn.primary { background: #1f7fb0; border-color: #3aa8e0; }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+  .swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 6px; border: 1px solid rgba(255,255,255,0.3); }
+  .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .row span:first-child { width: 70px; color: var(--dim); }
+  .row input[type=range] { flex: 1; }
+  .row output { width: 36px; text-align: right; color: var(--dim); }
+  .check { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
+  .buttons { display: flex; gap: 6px; margin-top: 8px; }
+  .keys { color: var(--dim); font-size: 11.5px; margin-top: 16px; line-height: 1.6; }
+  .keys b { color: var(--text); font-weight: 600; }
+  #brush { position: absolute; pointer-events: none; border: 1.5px solid rgba(255,255,255,0.85); border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,0.5); display: none; }
+  #brush::after { content: ""; position: absolute; inset: 0; margin: auto; width: 3px; height: 3px; border-radius: 50%; background: #fff; }
+  #status { position: absolute; left: 316px; bottom: 12px; color: var(--dim); font-size: 12px; pointer-events: none; }
+  #toast { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); padding: 8px 14px; border-radius: 6px; background: rgba(10,14,22,0.92); border: 1px solid var(--line); opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.on { opacity: 1; }
+  #loading { position: absolute; inset: 0 0 0 300px; display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 15px; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="brush"></div>
+<div id="loading">Reading your character's model…</div>
+<div id="status"></div>
+<div id="toast"></div>
+<div id="panel">
+  <h1>Warpaint</h1>
+  <div class="sub">Paint on your character with a brush.</div>
+
+  <span class="label">Tool</span>
+  <div class="seg" id="tool"><button data-v="paint" class="on">Brush</button><button data-v="erase">Eraser</button></div>
+
+  <span class="label">Layer</span>
+  <div class="seg" id="layer"><button data-v="0" class="on"><span class="swatch" id="sw0"></span>Colour 1</button><button data-v="1"><span class="swatch" id="sw1"></span>Colour 2</button></div>
+
+  <span class="label">Brush</span>
+  <div class="row"><span>Size</span><input type="range" id="size" min="2" max="250" value="40"><output id="sizeOut">40</output></div>
+  <div class="row"><span>Hardness</span><input type="range" id="hard" min="0" max="100" value="60"><output id="hardOut">60</output></div>
+  <div class="row"><span>Strength</span><input type="range" id="strength" min="5" max="100" value="100"><output id="strengthOut">100</output></div>
+  <label class="check"><input type="checkbox" id="mirror" checked> Symmetry (left / right)</label>
+
+  <span class="label">View</span>
+  <label class="check"><input type="checkbox" id="showBody" checked> Body</label>
+  <label class="check"><input type="checkbox" id="showHead" checked> Face</label>
+  <label class="check"><input type="checkbox" id="live" checked> Preview on my character</label>
+
+  <span class="label">Edit</span>
+  <div class="buttons"><button class="btn" id="undo">Undo</button><button class="btn" id="redo">Redo</button></div>
+  <div class="buttons"><button class="btn" id="clearLayer">Clear layer</button><button class="btn" id="clearAll">Clear all</button></div>
+
+  <div class="buttons" style="margin-top:18px"><button class="btn" id="close">Close</button><button class="btn primary" id="save">Save</button></div>
+
+  <div class="keys">
+    <b>Left drag</b> paint · <b>Right drag</b> turn · <b>Middle drag</b> move · <b>Wheel</b> zoom<br>
+    <b>B</b> brush · <b>E</b> eraser · <b>1</b> / <b>2</b> layer · <b>[</b> <b>]</b> size · <b>X</b> symmetry<br>
+    <b>Ctrl+Z</b> undo · <b>Ctrl+Y</b> redo · <b>F</b> frame
+  </div>
+</div>
+
+<script>
+'use strict';
+// Bridge to resources/roleplay/client/main.js: page -> script callEvent(event, json); script -> page CustomEvents.
+function send(event, arg) {
+  if (typeof window.callEvent === 'function') window.callEvent(event, arg === undefined ? null : JSON.stringify(arg));
+}
+const $ = (id) => document.getElementById(id);
+function toast(text) { const t = $('toast'); t.textContent = text; t.classList.add('on'); clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('on'), 2600); }
+const detail = (e) => (typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail);
+
+// ---------------------------------------------------------------------------------------------
+// .mmb LOD0 geometry (docs/re/mmb_format.md, tools/re/mmb.py): positions (m, Y up), UV0, triangles.
+// ---------------------------------------------------------------------------------------------
+const FORMAT_SIZE = { 0x06: 12, 0x08: 8, 0x0B: 8, 0x0E: 4, 0x0F: 4, 0x13: 4, 0x3C: 8, 0x3D: 4 };
+function parseMmb(buf) {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let o = 0;
+  const u8 = () => dv.getUint8(o++);
+  const u16 = () => { const v = dv.getUint16(o, true); o += 2; return v; };
+  const u32 = () => { const v = dv.getUint32(o, true); o += 4; return v; };
+  const skip = (n) => { o += n; };
+  const name = () => { const n = u16(); let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(buf[o + i]); o += n; return s; };
+  if (buf[0] !== 0x4D || buf[1] !== 0x4D || buf[2] !== 0x42) throw new Error('not an MMB file');
+  const ver = buf[3]; o = 4;
+  u32();
+  if (ver > 0xE) u32();
+  const bones = u32();
+  for (let i = 0; i < bones; i++) { name(); skip(64); u16(); }
+  const count = u32();
+  const meshes = [];
+  for (let k = 0; k < count; k++) {
+    const m = { name: name() };
+    skip(4 * 12);
+    if (ver < 0xC) u8();
+    if (ver > 9) u8();
+    m.attributes = [];
+    for (let n = u16(), i = 0; i < n; i++) m.attributes.push([u16(), u8(), u8()]);
+    const nb = u16(); skip(nb * 0x42);
+    if (ver > 0xC && nb) u16();
+    const packed = ver > 0xD ? u8() : 0;
+    const nl = u8(); u32();
+    m.lods = [];
+    for (let i = 0; i < nl; i++) {
+      const l = [u32()];
+      if (ver < 0xC) u32();
+      for (let j = 0; j < 7; j++) l.push(u32());
+      if (ver > 10) l.push(u32());
+      if (ver > 0xD && packed) skip(28);
+      m.lods.push(l);
+    }
+    skip(4 * u8());
+    if (ver > 0xF) skip(4 * u8());
+    u32();
+    m.list3 = []; for (let n = u8(), i = 0; i < n; i++) m.list3.push(dv.getFloat32((o += 4) - 4, true));
+    m.stride0 = u16(); m.stride1 = u16();
+    m.x3 = u32();
+    skip(12);
+    if (ver > 0x10) u32();
+    meshes.push(m);
+  }
+  const attribute = (m, semantic) => {
+    const off = [0, 0];
+    for (const [fmt, sem, fl] of m.attributes) {
+      const stream = fl & 0x80 ? 1 : 0;
+      if (sem === semantic && (fl & 0x7F) === 0) return { stream, off: off[stream], fmt };
+      if (!(fmt in FORMAT_SIZE)) throw new Error(`${m.name}: attribute format ${fmt} of unknown size`);
+      off[stream] += FORMAT_SIZE[fmt];
+    }
+    return null;
+  };
+  return meshes.map((m) => {
+    const L = m.lods[0];
+    const nv = L[0], ni = L[1], bufOff = L[3], s1Off = L[4], idxOff = L[5], at = L[6];
+    if (at + L[7] > buf.byteLength) throw new Error(`${m.name}: data past the end of the file`);
+    const starts = [at, at + s1Off - bufOff], strides = [m.stride0, m.stride1];
+    const pos = new Float32Array(nv * 3), uv = new Float32Array(nv * 2);
+    const p = attribute(m, 0);
+    if (!p) throw new Error(`${m.name}: no position`);
+    if (p.fmt === 0x0B) {
+      const base = starts[p.stream] + p.off;
+      const scale = dv.getInt16(base + 6, true) || 1;
+      for (let i = 0; i < nv; i++) {
+        const a = base + i * strides[p.stream];
+        for (let c = 0; c < 3; c++) pos[i * 3 + c] = dv.getInt16(a + 2 * c, true) / 32768 * scale;
+      }
+    } else if (p.fmt === 0x06) {
+      for (let i = 0; i < nv; i++) for (let c = 0; c < 3; c++) pos[i * 3 + c] = dv.getFloat32(starts[p.stream] + p.off + i * strides[p.stream] + 4 * c, true);
+    } else throw new Error(`${m.name}: position format ${p.fmt}`);
+    const t = attribute(m, 7);
+    if (t && t.fmt === 0x13) {
+      const div = m.list3.length ? m.list3[0] : 32767;
+      for (let i = 0; i < nv; i++) {
+        const a = starts[t.stream] + t.off + i * strides[t.stream];
+        uv[i * 2] = dv.getInt16(a, true) / div; uv[i * 2 + 1] = dv.getInt16(a + 2, true) / div;
+      }
+    } else if (t && t.fmt === 0x08) {
+      for (let i = 0; i < nv; i++) { const a = starts[t.stream] + t.off + i * strides[t.stream]; uv[i * 2] = dv.getFloat32(a, true); uv[i * 2 + 1] = dv.getFloat32(a + 4, true); }
+    }
+    const idxAt = at + idxOff - bufOff;
+    const indices = new Uint32Array(ni);
+    for (let i = 0; i < ni; i++) indices[i] = m.x3 ? dv.getUint32(idxAt + 4 * i, true) : dv.getUint16(idxAt + 2 * i, true);
+    return { name: m.name, positions: pos, uv, indices };
+  });
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64); const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// WebGL2
+// ---------------------------------------------------------------------------------------------
+const canvas = $('gl');
+const gl = canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: false });
+const SIZE = 1024; // mask side, as the game's
+
+function shader(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function program(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs));
+  gl.bindAttribLocation(p, 0, 'aPos'); gl.bindAttribLocation(p, 1, 'aNrm'); gl.bindAttribLocation(p, 2, 'aUv');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); }
+  return { p, u };
+}
+
+const displayProg = program(`#version 300 es
+in vec3 aPos; in vec3 aNrm; in vec2 aUv;
+uniform mat4 uVP;
+out vec3 vN; out vec2 vUv; out vec3 vP;
+void main() { vN = aNrm; vUv = aUv; vP = aPos; gl_Position = uVP * vec4(aPos, 1.0); }`, `#version 300 es
+precision highp float;
+in vec3 vN; in vec2 vUv; in vec3 vP;
+uniform sampler2D uMask; uniform vec3 uSkin; uniform vec3 uCol0; uniform vec3 uCol1; uniform vec3 uEye;
+out vec4 o;
+void main() {
+  vec3 n = normalize(vN);
+  vec3 v = normalize(uEye - vP);
+  if (dot(n, v) < 0.0) n = -n;
+  vec3 l = normalize(vec3(0.4, 0.8, 0.6));
+  float d = 0.35 + 0.55 * max(dot(n, l), 0.0) + 0.25 * max(dot(n, v), 0.0);
+  vec2 m = texture(uMask, vUv).rg;
+  vec3 c = mix(uSkin, uCol0, m.r);
+  c = mix(c, uCol1, m.g);
+  o = vec4(pow(c * d, vec3(1.0 / 2.2)), 1.0);
+}`);
+
+const depthProg = program(`#version 300 es
+in vec3 aPos; uniform mat4 uVP;
+void main() { gl_Position = uVP * vec4(aPos, 1.0); }`, `#version 300 es
+precision highp float; out vec4 o; void main() { o = vec4(1.0); }`);
+
+// A brush stamp, written in texture space: each texel's surface point projected to the screen, inside the
+// brush circle and visible from the camera (depth) and facing it; the mirrored point (x -> -x) as well.
+const stampProg = program(`#version 300 es
+in vec3 aPos; in vec3 aNrm; in vec2 aUv;
+out vec3 vP; out vec3 vN;
+void main() { vP = aPos; vN = aNrm; gl_Position = vec4(aUv * 2.0 - 1.0, 0.0, 1.0); }`, `#version 300 es
+precision highp float;
+in vec3 vP; in vec3 vN;
+uniform mat4 uVP; uniform vec2 uView; uniform vec2 uCenter; uniform float uRadius; uniform float uHard; uniform float uStrength;
+uniform int uMirror; uniform int uErase; uniform int uLayer; uniform sampler2D uDepth; uniform vec3 uEye;
+out vec4 o;
+float stamp(vec3 p, vec3 n) {
+  vec4 c = uVP * vec4(p, 1.0);
+  if (c.w <= 0.0) return 0.0;
+  vec3 ndc = c.xyz / c.w;
+  vec2 px = (ndc.xy * 0.5 + 0.5) * uView;
+  float d = distance(px, uCenter) / uRadius;
+  if (d >= 1.0) return 0.0;
+  if (dot(normalize(n), normalize(uEye - p)) < 0.05) return 0.0;
+  float scene = texture(uDepth, ndc.xy * 0.5 + 0.5).r;
+  if (ndc.z * 0.5 + 0.5 > scene + 0.0015) return 0.0;
+  float edge = mix(0.0, 0.98, uHard);
+  float f = d <= edge ? 1.0 : 1.0 - smoothstep(edge, 1.0, d);
+  return f * uStrength;
+}
+void main() {
+  float a = stamp(vP, vN);
+  if (uMirror == 1) a = max(a, stamp(vec3(-vP.x, vP.yz), vec3(-vN.x, vN.yz)));
+  if (a <= 0.0) discard;
+  if (uErase == 1) o = uLayer == 0 ? vec4(1.0 - a, 1.0, 1.0, 1.0) : vec4(1.0, 1.0 - a, 1.0, 1.0);
+  else o = uLayer == 0 ? vec4(a, 0.0, 0.0, 0.0) : vec4(0.0, a, 0.0, 0.0);
+}`);
+
+// Texels a mesh covers in texture space (for the dilation that hides the seams).
+const coverProg = program(`#version 300 es
+in vec3 aPos; in vec3 aNrm; in vec2 aUv;
+void main() { gl_Position = vec4(aUv * 2.0 - 1.0, 0.0, 1.0); }`, `#version 300 es
+precision highp float; out vec4 o; void main() { o = vec4(1.0); }`);
+
+function texture(w, h, internal, format, type, filter) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+function framebuffer(color, depth) {
+  const f = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  if (color) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
+  if (depth) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return f;
+}
+
+// The two paintable parts: body (Body of p_body_01) and head (head of p_head_01), each with its mask.
+const parts = {
+  body: { mesh: 'Body', visible: true, ready: false },
+  head: { mesh: 'head', visible: true, ready: false },
+};
+for (const part of Object.values(parts)) {
+  part.mask = texture(SIZE, SIZE, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+  part.fb = framebuffer(part.mask);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, part.fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+}
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+function smoothNormals(pos, idx) {
+  const n = new Float32Array(pos.length);
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    for (const k of [a, b, c]) { n[k] += nx; n[k + 1] += ny; n[k + 2] += nz; }
+  }
+  // Vertices split along UV seams share a position: their normals summed, so the seams do not show.
+  const key = (i) => `${pos[i].toFixed(5)},${pos[i + 1].toFixed(5)},${pos[i + 2].toFixed(5)}`;
+  const sum = new Map();
+  for (let i = 0; i < pos.length; i += 3) {
+    const k = key(i), s = sum.get(k) || [0, 0, 0];
+    s[0] += n[i]; s[1] += n[i + 1]; s[2] += n[i + 2]; sum.set(k, s);
+  }
+  for (let i = 0; i < pos.length; i += 3) {
+    const s = sum.get(key(i)), l = Math.hypot(s[0], s[1], s[2]) || 1;
+    n[i] = s[0] / l; n[i + 1] = s[1] / l; n[i + 2] = s[2] / l;
+  }
+  return n;
+}
+
+function upload(part, mesh) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const attrib = (loc, data, size) => {
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  };
+  attrib(0, mesh.positions, 3);
+  attrib(1, smoothNormals(mesh.positions, mesh.indices), 3);
+  attrib(2, mesh.uv, 2);
+  const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  part.vao = vao; part.count = mesh.indices.length; part.positions = mesh.positions;
+
+  // Coverage in texture space, read back once.
+  const cover = texture(SIZE, SIZE, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+  const fb = framebuffer(cover);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(0, 0, SIZE, SIZE); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+  gl.useProgram(coverProg.p); gl.bindVertexArray(vao); gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_INT, 0);
+  const px = new Uint8Array(SIZE * SIZE * 4); gl.readPixels(0, 0, SIZE, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  part.coverage = new Uint8Array(SIZE * SIZE);
+  for (let i = 0; i < SIZE * SIZE; i++) part.coverage[i] = px[i * 4] ? 1 : 0;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb); gl.deleteTexture(cover);
+  part.ready = true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Camera: orbit around the character
+// ---------------------------------------------------------------------------------------------
+const cam = { yaw: 0, pitch: 0.05, dist: 3.2, target: [0, 1.3, 0], fov: 35 * Math.PI / 180 };
+let eye = [0, 0, 0], viewProj = new Float32Array(16);
+function mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
+  return o;
+}
+function updateCamera() {
+  const w = canvas.width, h = canvas.height;
+  const cp = Math.cos(cam.pitch);
+  eye = [cam.target[0] + cam.dist * cp * Math.sin(cam.yaw), cam.target[1] + cam.dist * Math.sin(cam.pitch), cam.target[2] + cam.dist * cp * Math.cos(cam.yaw)];
+  const f = norm(sub(cam.target, eye)), s = norm(cross(f, [0, 1, 0])), u = cross(s, f);
+  const view = new Float32Array([s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0, -dot(s, eye), -dot(u, eye), dot(f, eye), 1]);
+  const near = 0.05, far = 50, t = 1 / Math.tan(cam.fov / 2), a = w / h;
+  const proj = new Float32Array([t / a, 0, 0, 0, 0, t, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]);
+  viewProj = mul(proj, view);
+}
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+function frameAll() {
+  let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+  for (const part of Object.values(parts)) {
+    if (!part.ready || !part.visible) continue;
+    const p = part.positions;
+    for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], p[i + c]); hi[c] = Math.max(hi[c], p[i + c]); }
+  }
+  if (lo[0] > hi[0]) return;
+  cam.target = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
+  const r = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
+  cam.dist = r / Math.sin(cam.fov / 2) * 1.05;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------------------------
+let depthTex = null, depthFb = null, depthW = 0, depthH = 0;
+let colors = { skin: [0.25, 0.45, 0.75], c0: [0.85, 0.65, 0.2], c1: [0.12, 0.2, 0.75] };
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.floor(canvas.clientWidth * dpr)), h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+
+function drawDepth() {
+  const w = canvas.width, h = canvas.height;
+  if (!depthTex || depthW !== w || depthH !== h) {
+    if (depthTex) { gl.deleteTexture(depthTex); gl.deleteFramebuffer(depthFb); }
+    depthTex = texture(w, h, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
+    depthFb = framebuffer(null, depthTex);
+    depthW = w; depthH = h;
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, depthFb);
+  gl.viewport(0, 0, w, h);
+  gl.colorMask(false, false, false, false);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(depthProg.p); gl.uniformMatrix4fv(depthProg.u.uVP, false, viewProj);
+  for (const part of Object.values(parts)) if (part.ready && part.visible) { gl.bindVertexArray(part.vao); gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_INT, 0); }
+  gl.colorMask(true, true, true, true);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+function draw() {
+  resize(); updateCamera();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0.043, 0.063, 0.094, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+  gl.useProgram(displayProg.p);
+  const u = displayProg.u;
+  gl.uniformMatrix4fv(u.uVP, false, viewProj);
+  gl.uniform3fv(u.uSkin, colors.skin); gl.uniform3fv(u.uCol0, colors.c0); gl.uniform3fv(u.uCol1, colors.c1); gl.uniform3fv(u.uEye, eye);
+  gl.uniform1i(u.uMask, 0); gl.activeTexture(gl.TEXTURE0);
+  for (const part of Object.values(parts)) {
+    if (!part.ready || !part.visible) continue;
+    gl.bindTexture(gl.TEXTURE_2D, part.mask);
+    gl.bindVertexArray(part.vao); gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_INT, 0);
+  }
+}
+let drawQueued = false;
+function redraw() { if (!drawQueued) { drawQueued = true; requestAnimationFrame(() => { drawQueued = false; draw(); }); } }
+
+// ---------------------------------------------------------------------------------------------
+// Painting
+// ---------------------------------------------------------------------------------------------
+const brush = { tool: 'paint', layer: 0, size: 40, hard: 0.6, strength: 1, mirror: true };
+const dirty = new Set(); // parts changed since the last preview
+
+function stampAt(x, y) {
+  const dpr = window.devicePixelRatio || 1;
+  gl.useProgram(stampProg.p);
+  const u = stampProg.u;
+  gl.uniformMatrix4fv(u.uVP, false, viewProj);
+  gl.uniform2f(u.uView, canvas.width, canvas.height);
+  gl.uniform2f(u.uCenter, x * dpr, canvas.height - y * dpr);
+  gl.uniform1f(u.uRadius, brush.size * dpr);
+  gl.uniform1f(u.uHard, brush.hard); gl.uniform1f(u.uStrength, brush.strength);
+  gl.uniform1i(u.uMirror, brush.mirror ? 1 : 0); gl.uniform1i(u.uErase, brush.tool === 'erase' ? 1 : 0); gl.uniform1i(u.uLayer, brush.layer);
+  gl.uniform3fv(u.uEye, eye);
+  gl.uniform1i(u.uDepth, 0); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, depthTex);
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+  gl.enable(gl.BLEND); gl.blendEquation(brush.tool === 'erase' ? gl.MIN : gl.MAX);
+  gl.viewport(0, 0, SIZE, SIZE);
+  for (const [name, part] of Object.entries(parts)) {
+    if (!part.ready || !part.visible) continue;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, part.fb);
+    gl.bindVertexArray(part.vao); gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_INT, 0);
+    dirty.add(name);
+  }
+  gl.disable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+// Undo: the masks before each stroke (RGBA, 4 MB a part), 20 steps.
+const undoStack = [], redoStack = [];
+function readMask(part) {
+  const px = new Uint8Array(SIZE * SIZE * 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, part.fb); gl.readPixels(0, 0, SIZE, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, px); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return px;
+}
+function writeMask(part, px) {
+  gl.bindTexture(gl.TEXTURE_2D, part.mask);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SIZE, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, px);
+}
+function snapshot() { const s = {}; for (const [n, p] of Object.entries(parts)) if (p.ready) s[n] = readMask(p); return s; }
+function restore(s) { for (const [n, px] of Object.entries(s)) { writeMask(parts[n], px); dirty.add(n); } redraw(); schedulePreview(); }
+function pushUndo() { undoStack.push(snapshot()); if (undoStack.length > 20) undoStack.shift(); redoStack.length = 0; updateButtons(); }
+function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()); updateButtons(); }
+function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); updateButtons(); }
+function updateButtons() { $('undo').disabled = !undoStack.length; $('redo').disabled = !redoStack.length; }
+
+function clearMasks(layerOnly) {
+  pushUndo();
+  for (const [n, part] of Object.entries(parts)) {
+    if (!part.ready) continue;
+    if (layerOnly) {
+      const px = readMask(part), c = brush.layer;
+      for (let i = 0; i < SIZE * SIZE; i++) px[i * 4 + c] = 0;
+      writeMask(part, px);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, part.fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    dirty.add(n);
+  }
+  redraw(); schedulePreview();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Export: R and G of the mask, dilated past the UV islands' edges (the game samples across them), as PNG
+// ---------------------------------------------------------------------------------------------
+const exportCanvas = document.createElement('canvas'); exportCanvas.width = SIZE; exportCanvas.height = SIZE;
+const exportCtx = exportCanvas.getContext('2d');
+function exportPart(part) {
+  const px = readMask(part);
+  let any = false;
+  for (let i = 0; i < SIZE * SIZE; i++) if (px[i * 4] > 2 || px[i * 4 + 1] > 2) { any = true; break; }
+  if (!any) return null;
+  const filled = part.coverage.slice();
+  for (let pass = 0; pass < 4; pass++) {
+    const next = filled.slice();
+    for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
+      const i = y * SIZE + x;
+      if (filled[i]) continue;
+      let r = 0, g = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= SIZE || yy >= SIZE) continue;
+        const j = yy * SIZE + xx;
+        if (!filled[j]) continue;
+        r = Math.max(r, px[j * 4]); g = Math.max(g, px[j * 4 + 1]); n++;
+      }
+      if (n) { px[i * 4] = r; px[i * 4 + 1] = g; next[i] = 1; }
+    }
+    filled.set(next);
+  }
+  const img = exportCtx.createImageData(SIZE, SIZE);
+  for (let i = 0; i < SIZE * SIZE; i++) { img.data[i * 4] = px[i * 4]; img.data[i * 4 + 1] = px[i * 4 + 1]; img.data[i * 4 + 2] = 0; img.data[i * 4 + 3] = 255; }
+  exportCtx.putImageData(img, 0, 0);
+  return exportCanvas.toDataURL('image/png').slice('data:image/png;base64,'.length);
+}
+function exportAll(only) {
+  const out = {};
+  for (const [n, part] of Object.entries(parts)) if (part.ready && (!only || only.has(n))) out[n] = exportPart(part);
+  return out;
+}
+
+let previewTimer = 0;
+function schedulePreview() {
+  if (!$('live').checked) return;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    if (!dirty.size) return;
+    const changed = new Set(dirty); dirty.clear();
+    send('preview', exportAll(changed));
+  }, 250);
+}
+
+// A saved mask (PNG base64) into a part.
+function loadMask(part, png) {
+  return new Promise((resolve) => {
+    if (!png) return resolve();
+    const img = new Image();
+    img.onload = () => {
+      exportCtx.clearRect(0, 0, SIZE, SIZE); exportCtx.drawImage(img, 0, 0, SIZE, SIZE);
+      const d = exportCtx.getImageData(0, 0, SIZE, SIZE).data, px = new Uint8Array(SIZE * SIZE * 4);
+      for (let i = 0; i < SIZE * SIZE; i++) { px[i * 4] = d[i * 4]; px[i * 4 + 1] = d[i * 4 + 1]; }
+      writeMask(part, px); redraw(); resolve();
+    };
+    img.onerror = () => resolve();
+    img.src = 'data:image/png;base64,' + png;
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------------------------
+let mode = null, last = null, stroke = null;
+const brushEl = $('brush');
+function showBrush(x, y) {
+  const r = brush.size;
+  brushEl.style.display = 'block';
+  brushEl.style.left = (x + 300 - r) + 'px'; brushEl.style.top = (y - r) + 'px';
+  brushEl.style.width = brushEl.style.height = (2 * r) + 'px';
+  brushEl.style.borderColor = brush.tool === 'erase' ? 'rgba(255,120,120,0.9)' : 'rgba(255,255,255,0.85)';
+}
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  last = [e.offsetX, e.offsetY];
+  if (e.button === 0 && !e.altKey) {
+    mode = 'paint';
+    pushUndo(); drawDepth();
+    stroke = [e.offsetX, e.offsetY];
+    stampAt(e.offsetX, e.offsetY); redraw();
+  } else if (e.button === 2 || (e.button === 0 && e.altKey)) mode = e.shiftKey ? 'pan' : 'orbit';
+  else if (e.button === 1) mode = 'pan';
+});
+canvas.addEventListener('pointermove', (e) => {
+  showBrush(e.offsetX, e.offsetY);
+  if (!mode) return;
+  const dx = e.offsetX - last[0], dy = e.offsetY - last[1];
+  last = [e.offsetX, e.offsetY];
+  if (mode === 'paint') {
+    // Stamps every quarter radius along the way.
+    const step = Math.max(1, brush.size * 0.25);
+    let [sx, sy] = stroke;
+    const dist = Math.hypot(e.offsetX - sx, e.offsetY - sy);
+    if (dist < step) return;
+    const n = Math.floor(dist / step);
+    for (let i = 1; i <= n; i++) stampAt(sx + (e.offsetX - sx) * i / n, sy + (e.offsetY - sy) * i / n);
+    stroke = [e.offsetX, e.offsetY];
+    redraw();
+  } else if (mode === 'orbit') {
+    cam.yaw -= dx * 0.008; cam.pitch = Math.max(-1.4, Math.min(1.4, cam.pitch + dy * 0.006)); redraw();
+  } else if (mode === 'pan') {
+    const s = cam.dist * 0.0015;
+    const f = norm(sub(cam.target, eye)), r = norm(cross(f, [0, 1, 0])), u = cross(r, f);
+    for (let c = 0; c < 3; c++) cam.target[c] += -r[c] * dx * s + u[c] * dy * s;
+    redraw();
+  }
+});
+canvas.addEventListener('pointerup', () => { if (mode === 'paint') schedulePreview(); mode = null; });
+canvas.addEventListener('pointerleave', () => { brushEl.style.display = 'none'; });
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (e.ctrlKey) { setSize(brush.size * (e.deltaY > 0 ? 0.9 : 1.1)); showBrush(e.offsetX, e.offsetY); return; }
+  cam.dist = Math.max(0.25, Math.min(12, cam.dist * (e.deltaY > 0 ? 1.12 : 0.89))); redraw();
+}, { passive: false });
+
+function seg(id, value) { for (const b of $(id).children) b.classList.toggle('on', b.dataset.v === String(value)); }
+function setTool(t) { brush.tool = t; seg('tool', t); }
+function setLayer(l) { brush.layer = l; seg('layer', l); }
+function setSize(s) { brush.size = Math.round(Math.max(2, Math.min(250, s))); $('size').value = brush.size; $('sizeOut').value = brush.size; }
+$('tool').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setTool(b.dataset.v); });
+$('layer').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setLayer(Number(b.dataset.v)); });
+$('size').addEventListener('input', (e) => setSize(Number(e.target.value)));
+$('hard').addEventListener('input', (e) => { brush.hard = e.target.value / 100; $('hardOut').value = e.target.value; });
+$('strength').addEventListener('input', (e) => { brush.strength = e.target.value / 100; $('strengthOut').value = e.target.value; });
+$('mirror').addEventListener('change', (e) => { brush.mirror = e.target.checked; });
+$('showBody').addEventListener('change', (e) => { parts.body.visible = e.target.checked; redraw(); });
+$('showHead').addEventListener('change', (e) => { parts.head.visible = e.target.checked; redraw(); });
+$('live').addEventListener('change', (e) => { if (e.target.checked) { for (const n of Object.keys(parts)) dirty.add(n); schedulePreview(); } else send('previewOff'); });
+$('undo').addEventListener('click', undo);
+$('redo').addEventListener('click', redo);
+$('clearLayer').addEventListener('click', () => clearMasks(true));
+$('clearAll').addEventListener('click', () => clearMasks(false));
+$('close').addEventListener('click', () => send('close'));
+$('save').addEventListener('click', () => { $('save').disabled = true; send('save', exportAll()); });
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' && e.target.type === 'range') return;
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  else if (e.ctrlKey && k === 'y') { e.preventDefault(); redo(); }
+  else if (k === 'b') setTool('paint');
+  else if (k === 'e') setTool('erase');
+  else if (k === '1') setLayer(0);
+  else if (k === '2') setLayer(1);
+  else if (k === '[') setSize(brush.size * 0.85);
+  else if (k === ']') setSize(brush.size * 1.18);
+  else if (k === 'x') { brush.mirror = !brush.mirror; $('mirror').checked = brush.mirror; }
+  else if (k === 'f') { frameAll(); redraw(); }
+  else if (k === 'escape') send('close');
+});
+window.addEventListener('resize', redraw);
+
+// ---------------------------------------------------------------------------------------------
+// Script -> page
+// ---------------------------------------------------------------------------------------------
+const lin = (c) => c.map((v) => Math.min(1, Math.max(0, v)));
+// {colors: {skin, c0, c1} linear rgb, saved: {head, body} PNG base64}
+window.addEventListener('rp:paintSetup', async (e) => {
+  const d = detail(e) || {};
+  if (d.colors) {
+    for (const k of ['skin', 'c0', 'c1']) if (Array.isArray(d.colors[k])) colors[k] = lin(d.colors[k]);
+    const css = (c) => `rgb(${c.map((v) => Math.round(255 * Math.pow(v, 1 / 2.2))).join(',')})`;
+    $('sw0').style.background = css(colors.c0); $('sw1').style.background = css(colors.c1);
+  }
+  const saved = d.saved || {};
+  await loadMask(parts.head, saved.head);
+  await loadMask(parts.body, saved.body);
+  redraw();
+});
+// One mesh file: {part, mmb: base64 | "error: ..."}
+window.addEventListener('rp:paintModel', (e) => {
+  const d = detail(e) || {};
+  const part = parts[d.part];
+  if (!part) return;
+  try {
+    if (!d.mmb || d.mmb.startsWith('error')) throw new Error(d.mmb || 'nothing');
+    const mesh = parseMmb(base64ToBytes(d.mmb)).find((m) => m.name === part.mesh);
+    if (!mesh) throw new Error(`no mesh ${part.mesh}`);
+    upload(part, mesh);
+    $('status').textContent = `${d.part}: ${mesh.positions.length / 3} vertices`;
+  } catch (err) {
+    toast(`The ${d.part} model was not read: ${err.message}`);
+  }
+  if (Object.values(parts).some((p) => p.ready)) { $('loading').style.display = 'none'; frameAll(); }
+  redraw();
+});
+window.addEventListener('rp:paintSaved', (e) => {
+  const r = detail(e) || {};
+  $('save').disabled = false;
+  toast(r.ok ? 'Saved: everyone sees your warpaint.' : (r.text || 'Not saved.'));
+});
+
+updateButtons();
+redraw();
+send('ready');
+</script>
+</body>
+</html>

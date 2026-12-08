@@ -5,7 +5,7 @@
   "mafiahub": {
     "server": "server/main.js",
     "client": "client/main.js",
-    "files": ["client/main.js", "client/creator.html"],
+    "files": ["client/main.js", "client/creator.html", "client/paint.html"],
     "priority": 20
   }
 }
