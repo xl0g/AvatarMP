@@ -85,6 +85,11 @@ namespace AvatarMP::Game {
             gBase            = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             const auto check = [](const char *name, const char *pattern, uintptr_t rva) -> uintptr_t {
                 const uintptr_t found = FindPattern(pattern);
+                // Hooked by us (inventory_watch.cpp: AddItem, RemoveItem): its first bytes are a jump now,
+                // the pattern cannot match; the expected place is it, and calling it runs the hook.
+                if (!found && *reinterpret_cast<const uint8_t *>(gBase + rva) == 0xE9) {
+                    return gBase + rva;
+                }
                 if (found != gBase + rva) {
                     Core::Trace("look: %s found at %p, expected %p", name, reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + rva));
                     return 0;
