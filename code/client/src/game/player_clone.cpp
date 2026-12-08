@@ -12,6 +12,7 @@
 #include "pvp.h"
 #include "customization.h"
 #include "wallet.h"
+#include "map_teleport.h"
 #include "inventory_watch.h"
 #include "server_world.h"
 #include "guest_movement.h"
@@ -112,23 +113,23 @@ namespace AvatarMP::Game {
                 return found;
             };
             gFn.operatorNew   = reinterpret_cast<OperatorNew_t>(expect("operator new", "33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33", 0x7C270));
-            gFn.clientCtor    = reinterpret_cast<ClientCtor_t>(expect("RServer_Client ctor", "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 54 41 55 41 56 41 57 48 81 EC 60", 0x8ACE00));
-            gFn.createAgent   = reinterpret_cast<ClientFn_t>(expect("CreateClientAgent", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 48 8B 81 88", 0x92B140));
-            gFn.initAgent     = reinterpret_cast<ClientFn_t>(expect("InitClientAgent", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 81 EC F0 00 00 00 48", 0x92AA10));
-            gFn.addToWorld    = reinterpret_cast<AddAgentToWorld_t>(expect("AddClientAgentToWorld", "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 30 48 8B 9A", 0x8FB510));
-            gFn.worldForPhase = reinterpret_cast<WorldForPhase_t>(expect("GetWorldForPhase", "48 83 EC 28 48 8B 41 38 48 83", 0x1D76260));
-            gFn.place         = reinterpret_cast<PlacePlayerAgent_t>(expect("PlacePlayerAgent", "48 8B 89 C8 0B 00 00 E9", 0xD73620));
+            gFn.clientCtor    = reinterpret_cast<ClientCtor_t>(expect("RServer_Client ctor", "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 54 41 55 41 56 41 57 48 81 EC 60", 0x8ACE20));
+            gFn.createAgent   = reinterpret_cast<ClientFn_t>(expect("CreateClientAgent", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 48 8B 81 88", 0x92B160));
+            gFn.initAgent     = reinterpret_cast<ClientFn_t>(expect("InitClientAgent", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 81 EC F0 00 00 00 48", 0x92AA30));
+            gFn.addToWorld    = reinterpret_cast<AddAgentToWorld_t>(expect("AddClientAgentToWorld", "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 30 48 8B 9A", 0x8FB530));
+            gFn.worldForPhase = reinterpret_cast<WorldForPhase_t>(expect("GetWorldForPhase", "48 83 EC 28 48 8B 41 38 48 83", 0x1D76280));
+            gFn.place         = reinterpret_cast<PlacePlayerAgent_t>(expect("PlacePlayerAgent", "48 8B 89 C8 0B 00 00 E9", 0xD73640));
             // Called by address (docs/re/remote_player.md section 6).
-            gFn.saveCopy           = reinterpret_cast<SaveCopy_t>(gBase + 0x8AADB0);
-            gFn.saveDtor           = reinterpret_cast<SaveDtor_t>(gBase + 0x3107CB0);
-            gFn.registerConnection = reinterpret_cast<RegisterConnection_t>(gBase + 0xE163E0);
+            gFn.saveCopy           = reinterpret_cast<SaveCopy_t>(gBase + 0x8AADD0);
+            gFn.saveDtor           = reinterpret_cast<SaveDtor_t>(gBase + 0x3107CD0);
+            gFn.registerConnection = reinterpret_cast<RegisterConnection_t>(gBase + 0xE16400);
             {
                 const uintptr_t found = FindPattern("40 55 56 48 83 EC 28 48 8B EA 48 8B F1 E8 ? ?");
-                gAddCharacterCopy     = found == gBase + 0x103B6D0 ? reinterpret_cast<AddCharacterCopy_t>(found) : nullptr;
+                gAddCharacterCopy     = found == gBase + 0x103B6F0 ? reinterpret_cast<AddCharacterCopy_t>(found) : nullptr;
                 const uintptr_t field  = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B 41 08 48 8B D9 0F B7 FA");
-                gField         = field == gBase + 0x1075CC0 ? reinterpret_cast<Field_t>(field) : nullptr;
+                gField         = field == gBase + 0x1075CE0 ? reinterpret_cast<Field_t>(field) : nullptr;
                 const uintptr_t account = FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 20 44 88 44 24 18 57 41 54 41 55 41 56 41 57 48 83 EC 20 0F");
-                gAccountCopy            = account == gBase + 0x10CD370 ? reinterpret_cast<AccountCopy_t>(account) : nullptr;
+                gAccountCopy            = account == gBase + 0x10CD390 ? reinterpret_cast<AccountCopy_t>(account) : nullptr;
                 Core::Trace("native: character copy %p, account copy %p, field %p", reinterpret_cast<void *>(gAddCharacterCopy), reinterpret_cast<void *>(gAccountCopy), reinterpret_cast<void *>(gField));
             }
             gUsable                = ok;
@@ -257,8 +258,8 @@ namespace AvatarMP::Game {
 
         bool NewCharacter(uintptr_t connection, uintptr_t realLogin, uintptr_t ownLogin, uint64_t index, bool isMale) {
             __try {
-                const auto addNew = reinterpret_cast<AddNewCharacter_t>(gBase + 0x103B4A0);
-                const auto select = reinterpret_cast<SelectCurrent_t>(gBase + 0x108C5A0);
+                const auto addNew = reinterpret_cast<AddNewCharacter_t>(gBase + 0x103B4C0);
+                const auto select = reinterpret_cast<SelectCurrent_t>(gBase + 0x108C5C0);
                 *reinterpret_cast<int *>(connection) = 0xC; // persistence parked
                 const int idx = addNew(ownLogin);
                 const uintptr_t list = FieldOf(ownLogin + 0x3D8);
@@ -383,7 +384,7 @@ namespace AvatarMP::Game {
             }
         }
 
-        // NetManager::AddConnection(net, conn) 0x140E163E0: the entry the game's own sequence finds
+        // NetManager::AddConnection(net, conn) 0x140E16400: the entry the game's own sequence finds
         // the agent's GUID in (ownership, phase).
         bool RegisterConnection(uintptr_t rogueServer, uintptr_t client) {
             __try {
@@ -472,7 +473,7 @@ namespace AvatarMP::Game {
 
         uint8_t gCreateInfo[kCreateInfoSize];
 
-        // Its inventory's notifications (0x140C06100): off, so it never mirrors into character data.
+        // Its inventory's notifications (0x140C06120): off, so it never mirrors into character data.
         using SetNotifications_t             = void(__fastcall *)(uintptr_t, uint8_t);
         SetNotifications_t gSetNotifications = nullptr;
 
@@ -565,7 +566,7 @@ namespace AvatarMP::Game {
             }
             if (!gSetNotifications) {
                 const auto notif  = FindPattern("4C 8D 49 28 88 91 21 02 00 00 4C 8D");
-                gSetNotifications = notif == gBase + 0xC06100 ? reinterpret_cast<SetNotifications_t>(notif) : nullptr;
+                gSetNotifications = notif == gBase + 0xC06120 ? reinterpret_cast<SetNotifications_t>(notif) : nullptr;
             }
             Core::Crumb("clone create agent", index, client);
             const bool created      = CallClientFn(gFn.createAgent, client);
@@ -611,7 +612,7 @@ namespace AvatarMP::Game {
         }
 
         // --- Respawn (docs/re/respawn.md): the game's own, on the same character ---
-        // RespawnAt(agent, pos, heading, &style) 0x140D68360 starts the player's teleport controller
+        // RespawnAt(agent, pos, heading, &style) 0x140D68380 starts the player's teleport controller
         // (tp = *(agent+0x6A8)); its state +0xC8 waits at 5 for a client acknowledgement (+0xD4) our
         // characters never send, and at 6 for +0xD0 to clear: both given here, each tick.
         using RespawnAt_t        = bool(__fastcall *)(uintptr_t, const float *, float, const int *);
@@ -623,10 +624,10 @@ namespace AvatarMP::Game {
             if (!gRespawnResolved) {
                 gRespawnResolved = true;
                 const auto found = FindPattern("4C 8B DC 49 89 5B 08 49 89 73 10 57 48 81 EC 80 00 00 00 F3");
-                gRespawnAt       = found == gBase + 0xD68360 ? reinterpret_cast<RespawnAt_t>(found) : nullptr;
-                Core::Trace("native: RespawnAt %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0xD68360));
+                gRespawnAt       = found == gBase + 0xD68380 ? reinterpret_cast<RespawnAt_t>(found) : nullptr;
+                Core::Trace("native: RespawnAt %p (expected %p)", reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + 0xD68380));
             }
-            // (The game's respawn crashed for a character of ours, 0x140E05983: it notifies a client we
+            // (The game's respawn crashed for a character of ours, 0x140E059A3: it notifies a client we
             // do not have. A character that died here is replaced by a new one instead.)
             constexpr bool kGameRespawn = false;
             if (!gRespawnAt || (!kGameRespawn && agent != gLocalForRespawn)) {
@@ -1019,7 +1020,7 @@ namespace AvatarMP::Game {
                 *dh  = *reinterpret_cast<const int *>(hc + 0x118);
                 *dhf = *reinterpret_cast<const float *>(hc + 0x13C);
                 int out = -1;
-                reinterpret_cast<void(__fastcall *)(uintptr_t, int *)>(gBase + 0x1D2FEF0)(replica, &out); // GetHealthState
+                reinterpret_cast<void(__fastcall *)(uintptr_t, int *)>(gBase + 0x1D2FF10)(replica, &out); // GetHealthState
                 *state = out;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1031,7 +1032,7 @@ namespace AvatarMP::Game {
                 if (!hc) {
                     return false;
                 }
-                reinterpret_cast<void(__fastcall *)(uintptr_t, float)>(gBase + 0x9D76C0)(hc, 0.0f);
+                reinterpret_cast<void(__fastcall *)(uintptr_t, float)>(gBase + 0x9D76E0)(hc, 0.0f);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -1111,14 +1112,14 @@ namespace AvatarMP::Game {
             {
                 // Its player dead: its character goes down on our server (pvp.cpp) and the replica
                 // falls. Back to life: the replica revived on its side too (client agent vf+0x238,
-                // 0x14380B7E0, base Agent::OnRevived): the revive does not reach it, and it stayed down
+                // 0x14380B7C0, base Agent::OnRevived): the revive does not reach it, and it stayed down
                 // (its fall played in a loop).
                 std::lock_guard lock(gLookMutex);
                 const bool dead = IsDeadHere(playerId);
                 auto &shown     = gDeathShown[agent];
                 // Down on our server, the replica would only stagger (the player's down state): once it
                 // is down here, it dies on its own side and falls (its down health to zero, the game's
-                // SetDownedHealth 0x1409D76C0 on the replica). Revived on its side when its player lives.
+                // SetDownedHealth 0x1409D76E0 on the replica). Revived on its side when its player lives.
                 if (dead) {
                     int h = -1, dh = -1, st = -1;
                     float hf = 0.0f, dhf = 0.0f;
@@ -1337,8 +1338,8 @@ namespace AvatarMP::Game {
     bool InitNativePlayers() {
         gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const auto target = FindPattern("4C 8B DC 53 48 83 EC 50 48 8B 81");
-        if (target != gBase + 0x37D1930) {
-            Core::Trace("native: anim update found at %p, expected %p: not hooked", reinterpret_cast<void *>(target), reinterpret_cast<void *>(gBase + 0x37D1930));
+        if (target != gBase + 0x37D1910) {
+            Core::Trace("native: anim update found at %p, expected %p: not hooked", reinterpret_cast<void *>(target), reinterpret_cast<void *>(gBase + 0x37D1910));
             return false;
         }
         const auto status = MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&AnimUpdate), reinterpret_cast<void **>(&AnimUpdate_original));
@@ -1591,8 +1592,8 @@ namespace AvatarMP::Game {
         return best;
     }
 
-    // The client graph put in a named state, as RClient_AgentPlayAnimStateNode (0x143758B40) does:
-    // RequestAnimState(*(*(agent+0x1A8)+0x508), name) (0x143D85E20) under its lock 0x149AFAD28
+    // The client graph put in a named state, as RClient_AgentPlayAnimStateNode (0x143758B20) does:
+    // RequestAnimState(*(*(agent+0x1A8)+0x508), name) (0x143D85E00) under its lock 0x149AFAD28
     // (docs/re/actions.md 2.2).
     namespace {
         bool CallRequestAnimState(uintptr_t agent, const char *name) {
@@ -1604,7 +1605,7 @@ namespace AvatarMP::Game {
                 }
                 auto *lock = reinterpret_cast<CRITICAL_SECTION *>(gBase + 0x9AFAD28);
                 EnterCriticalSection(lock);
-                reinterpret_cast<void(__fastcall *)(uintptr_t, const char *)>(gBase + 0x3D85E20)(vars, name);
+                reinterpret_cast<void(__fastcall *)(uintptr_t, const char *)>(gBase + 0x3D85E00)(vars, name);
                 LeaveCriticalSection(lock);
                 return true;
             }
@@ -1709,6 +1710,7 @@ namespace AvatarMP::Game {
                 CustomizationServerTick(agent);
                 WalletServerTick(agent);
                 InventoryWatchServerTick(agent);
+                MapTeleportServerTick(agent);
                 SummonPending(agent);
                 {
                     std::vector<LocalAction> actions;

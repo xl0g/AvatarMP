@@ -21,6 +21,7 @@
 #include "game/wallet.h"
 #include "game/native_mount.h"
 #include "game/teleport.h"
+#include "game/map_teleport.h"
 
 #include <algorithm>
 #include <array>
@@ -97,7 +98,7 @@ namespace AvatarMP::Core::LiveConsole {
         constexpr uintptr_t kLocalChain[]   = {0x128, 0x28, 0x3E8, 0x10, 0x28};
         constexpr uintptr_t kTypesTableRva  = 0x99A2520; // state block type descriptors by id
         constexpr uintptr_t kTypesCountRva  = 0x99A25E8;
-        constexpr uintptr_t kMarkDirtyRva   = 0x90A9B0;
+        constexpr uintptr_t kMarkDirtyRva   = 0x90A9D0;
 
         constexpr size_t kMaxLinesPerRun     = 64;
         constexpr size_t kMaxRead            = 0x1000;
@@ -1575,6 +1576,20 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // s tp <x> <y> <z>: our character teleported there by the game (game/teleport.h, not instant)
                 const float p[3] = {std::strtof(words[1].c_str(), nullptr), std::strtof(words[2].c_str(), nullptr), std::strtof(words[3].c_str(), nullptr)};
                 Out("  teleport %s", Game::RequestTeleport(ServerAgentOfLocal(), p, 0.0f, false) ? "requested" : "REFUSED");
+            }
+            else if (cmd == "marker") {
+                // marker: the map's waypoint or last marker and the ground there (game/map_teleport.h)
+                float p[3] {}, ground = 0.0f;
+                bool waypoint = false;
+                if (!Game::ReadMapTarget(p, &waypoint)) {
+                    error = "no waypoint or marker";
+                    return fail();
+                }
+                const bool hit = Game::GroundHeight(p[0], p[2], &ground, p[1]);
+                Out("  %s %.2f %.2f %.2f; ground %s %.2f", waypoint ? "waypoint" : "marker", p[0], p[1], p[2], hit ? "at" : "not found", ground);
+            }
+            else if (cmd == "tpm") {
+                Out("  %s", Game::RequestMapTeleport().c_str());
             }
             else if (cmd == "findnear" && words.size() > 1) {
                 // findnear <a> <b> <radius>: aligned floats f[0] within radius of a and f[1] or f[2] within radius of

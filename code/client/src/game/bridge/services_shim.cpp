@@ -3,6 +3,7 @@
 #include "core_services.h"
 #include "../asset_override.h"
 #include "../customization.h"
+#include "../map_teleport.h"
 
 #include "core/checks.h"
 #include "core/crash.h"
@@ -151,6 +152,7 @@ namespace AvatarMP::Game {
         Core::LiveConsole::Poll();
         HumanPlayerFrame();
         CustomizationFrame();
+        MapTeleportFrame();
     }
 } // namespace AvatarMP::Game
 

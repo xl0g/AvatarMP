@@ -34,6 +34,7 @@ set(AVATARMP_GAME_FILES
     src/game/customization.cpp
     src/game/inventory_watch.cpp
     src/game/wallet.cpp
+    src/game/map_teleport.cpp
     src/game/state_probe.cpp
 )
 add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})

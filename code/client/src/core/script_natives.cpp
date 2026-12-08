@@ -11,6 +11,7 @@
 #include "game/server_world.h"
 #include "game/human_look.h"
 #include "game/local_player.h"
+#include "game/map_teleport.h"
 #include "game/player_clone.h"
 
 #include <nlohmann/json.hpp>
@@ -316,6 +317,13 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(FromJson(isolate, answer.is_discarded() ? nlohmann::json() : answer));
         }
 
+        // Map.teleportToMarker() -> a line saying what happens: our character teleported to the map's
+        // waypoint or last marker, on the ground (game/map_teleport.h).
+        void TeleportToMarker(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            args.GetReturnValue().Set(v8::String::NewFromUtf8(isolate, Game::RequestMapTeleport().c_str()).ToLocalChecked());
+        }
+
         // No C++ exception may leave a native: unwinding through V8 and the CEF pump that runs it left
         // CEF broken for the session (every later pump faulted at libcef+4bf1d88). A JS error instead.
         template <v8::FunctionCallback Native>
@@ -349,6 +357,7 @@ namespace AvatarMP::Core::ScriptNatives {
         Object(isolate, context, "Camera", {{"portrait", Guarded<Portrait>}});
         Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});
         Object(isolate, context, "Inventory", {{"captureHarvest", Guarded<CaptureHarvest>}, {"takeHarvests", Guarded<TakeHarvests>}, {"call", Guarded<InventoryCallNative>}});
-        Trace("scripting: Character, Human, Camera, Hud and Inventory natives registered");
+        Object(isolate, context, "Map", {{"teleportToMarker", Guarded<TeleportToMarker>}});
+        Trace("scripting: Character, Human, Camera, Hud, Inventory and Map natives registered");
     }
 } // namespace AvatarMP::Core::ScriptNatives
