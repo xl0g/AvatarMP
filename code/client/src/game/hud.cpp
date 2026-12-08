@@ -12,10 +12,10 @@
 namespace AvatarMP::Game {
     namespace {
         constexpr uintptr_t kPieceSettingsRva = 0x96A28B8; // *(void**): the client UI-piece settings
-        constexpr uintptr_t kPieceEnumRva     = 0x0646CC0; // Gfx_MovablePieceID, created on first use
-        constexpr uintptr_t kSetByNameRva     = 0x31C5280; // EnumValue::SetByName(value, name)
+        constexpr uintptr_t kPieceEnumRva     = 0x0646CE0; // Gfx_MovablePieceID, created on first use
+        constexpr uintptr_t kSetByNameRva     = 0x31C52A0; // EnumValue::SetByName(value, name)
         constexpr uintptr_t kEnumValueVtRva   = 0x582CD20;
-        constexpr uintptr_t kSetOverrideRva   = 0x069FB10; // UIPieces::SetOverride(ups, idx, {value, active})
+        constexpr uintptr_t kSetOverrideRva   = 0x069FB30; // UIPieces::SetOverride(ups, idx, {value, active})
 
         struct EnumValue {
             uintptr_t vtable;

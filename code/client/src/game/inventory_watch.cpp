@@ -21,10 +21,10 @@
 
 namespace AvatarMP::Game {
     namespace {
-        // AddItem(inventory, item, context) 0x140A8A7F0; context +0x58 = reason (item_catalog.md 2.3).
+        // AddItem(inventory, item, context) 0x140A8A810; context +0x58 = reason (item_catalog.md 2.3).
         using AddItem_t = uint8_t(__fastcall *)(uintptr_t, uintptr_t, void *);
         AddItem_t AddItem_original = nullptr;
-        AddItem_t RemoveItem_original = nullptr; // RemoveItem(inventory, item, context) 0x140ACE640, same shape
+        AddItem_t RemoveItem_original = nullptr; // RemoveItem(inventory, item, context) 0x140ACE660, same shape
         std::atomic_int gTraced {0};
         std::atomic_int gAdds {0}, gRemoves {0}, gUndescribed {0};
 
@@ -100,7 +100,7 @@ namespace AvatarMP::Game {
             }
         }
 
-        AddItem_t RemoveOne_original = nullptr; // RemoveOne(inventory, item, context) 0x140AAB840: eating a non-stackable
+        AddItem_t RemoveOne_original = nullptr; // RemoveOne(inventory, item, context) 0x140AAB860: eating a non-stackable
 
         uint8_t __fastcall AddItemHook(uintptr_t inventory, uintptr_t item, void *ctx) {
             // Described first: an item added to a stack it joins is gone afterwards.
@@ -353,7 +353,7 @@ namespace AvatarMP::Game {
         const MH_STATUS removeStatus = remove ? MH_CreateHook(remove, reinterpret_cast<void *>(&RemoveItemHook), reinterpret_cast<void **>(&RemoveItem_original)) : MH_ERROR_NOT_EXECUTABLE;
         Core::Trace("inventory watch: RemoveItem at %p, hook %s", remove, removeStatus == MH_OK ? "made" : "FAILED");
         void *one = reinterpret_cast<void *>(FindPattern("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 49 8B F0 48 8B FA 4C"));
-        const uintptr_t expected = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0xAAB840;
+        const uintptr_t expected = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0xAAB860;
         const MH_STATUS oneStatus = one && reinterpret_cast<uintptr_t>(one) == expected ? MH_CreateHook(one, reinterpret_cast<void *>(&RemoveOneHook), reinterpret_cast<void **>(&RemoveOne_original)) : MH_ERROR_NOT_EXECUTABLE;
         Core::Trace("inventory watch: RemoveOne at %p (expected %p), hook %s", one, reinterpret_cast<void *>(expected), oneStatus == MH_OK ? "made" : "FAILED");
         return status == MH_OK;

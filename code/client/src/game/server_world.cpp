@@ -146,13 +146,13 @@ namespace AvatarMP::Game {
             return rank;
         }
 
-        // The direhorse config the game itself spawns for a player (SpawnMountForAgent 0x140C0B420,
+        // The direhorse config the game itself spawns for a player (SpawnMountForAgent 0x140C0B440,
         // type 1, when the agent has none of its own at *(agent+0x6A8)+0xB8: ours has none): the path
-        // in the server realm's settings +0x290, made a string by 0x1427B18F0 (SSO: inline unless
+        // in the server realm's settings +0x290, made a string by 0x1427B1910 (SSO: inline unless
         // byte +0xF), e.g. "blue/game system data/juice/ai/npc/wildlife_direhorse.mnpc" (read live
         // 2026-11-23). Its file name without the extension, or empty.
         using SettingString_t                  = uintptr_t(__fastcall *)(uintptr_t);
-        constexpr uintptr_t kSettingStringRva  = 0x27B18F0;
+        constexpr uintptr_t kSettingStringRva  = 0x27B1910;
         constexpr uintptr_t kRealmDirehorsePath = 0x290;
 
         bool ReadGameDirehorsePath(char *out, size_t size) {
@@ -295,11 +295,11 @@ namespace AvatarMP::Game {
         bool WorldSpawningOn(); // the server's population rule and the test switch (below)
 
         // --- The game's own population (docs/design/world_sync.md): every NPC record of the world is
-        // made by SpawnMgr::SpawnNPC (0x140E56720; a call trace while a village loaded: 70 records
-        // for 68 SpawnNPC + 2 fireteam submits, from a population spawner 0x140A9FFE0 and the script
-        // nodes 0x1414DA2A0), the -noaispawning byte notwithstanding. While world_spawning is off it
+        // made by SpawnMgr::SpawnNPC (0x140E56740; a call trace while a village loaded: 70 records
+        // for 68 SpawnNPC + 2 fireteam submits, from a population spawner 0x140AA0000 and the script
+        // nodes 0x1414DA2C0), the -noaispawning byte notwithstanding. While world_spawning is off it
         // makes none, but for ours (remote players' characters and mounts: gOurSpawns) and the
-        // player's own mount (SpawnPlayerMount 0x140AD5270). A refused call returns no record, as
+        // player's own mount (SpawnPlayerMount 0x140AD5290). A refused call returns no record, as
         // SpawnNPC itself does when it fails.
         thread_local int gOurSpawns = 0;
         std::atomic<uint32_t> gRefusedSpawns {0};
@@ -320,10 +320,10 @@ namespace AvatarMP::Game {
         }
 
         // Every agent made from a spawn record goes through SpawnMgr::SpawnAgentForRecord
-        // (0x140F1E960, a call trace: 36 of 36, then 9 of 9 agents): the records SpawnNPC makes, and
+        // (0x140F1E980, a call trace: 36 of 36, then 9 of 9 agents): the records SpawnNPC makes, and
         // those placed in levels or kept by the story (a Resistance base's staff, a village's
         // villagers), which SpawnNPC never sees. While world_spawning is off it makes no agent but
-        // ours; its caller, the record state machine (0x140F59E31), ignores its result.
+        // ours; its caller, the record state machine (0x140F59E51), ignores its result.
         using SpawnAgentForRecord_t                      = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, const int *);
         SpawnAgentForRecord_t SpawnAgentForRecord_original = nullptr;
         std::atomic<uint32_t> gRefusedAgents {0};
@@ -362,7 +362,7 @@ namespace AvatarMP::Game {
 
         // The level's decor people (a base's coffee drinkers) are ghost CAPs: animation scenes the
         // server activates by itself, drawn by the client without an agent (docs/re/level_entities.md
-        // §1). Every activation goes through CAPInst::ActivateGhost (0x141437870; 44 when a
+        // §1). Every activation goes through CAPInst::ActivateGhost (0x141437890; 44 when a
         // Resistance base loads, and DeactivateGhost took them away, checked live): refused while the
         // game's own population is off.
         using ActivateGhost_t                = uintptr_t(__fastcall *)(uintptr_t);
@@ -1209,7 +1209,7 @@ namespace AvatarMP::Game {
                 using SetTime_t      = void(__fastcall *)(uintptr_t, uint32_t, bool, const int *);
                 const int instant    = 0;
                 const auto realMs    = static_cast<uint32_t>(hour * 3600000.0f);
-                reinterpret_cast<SetTime_t>(gBase + 0x1269760)(clock, realMs > 86400000u ? 0u : realMs, frozen, &instant);
+                reinterpret_cast<SetTime_t>(gBase + 0x1269780)(clock, realMs > 86400000u ? 0u : realMs, frozen, &instant);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -1272,7 +1272,7 @@ namespace AvatarMP::Game {
         // its states at *(area+0x140) ({0x50-byte entries, int id at +0}, count), the current one
         // **(area+0x148), the lock mode at +0x154 (2 locked). ---
         constexpr uintptr_t kWorldWeather   = 0x370;
-        constexpr uintptr_t kSetWeatherRva  = 0xD737D0; // WeatherState::SetTarget(sm, &id, ms, &changeType, bool, bool)
+        constexpr uintptr_t kSetWeatherRva  = 0xD737F0; // WeatherState::SetTarget(sm, &id, ms, &changeType, bool, bool)
         std::atomic<int> gWeatherState {-1}; // -1: none said yet; 0: free
         std::atomic_bool gWeatherImmediate {true};
         std::atomic<int> gWeatherVersion {0};
@@ -1373,8 +1373,8 @@ namespace AvatarMP::Game {
             }
         }
 
-        // Ambient NPCs: *(*(world+0x178)+0xA0); Disable(amb, 0, 0) also removes those out (0x140AD4660),
-        // Enable(amb) 0x140AD67C0; quests switch them back on (+0x1D6), so it is checked again.
+        // Ambient NPCs: *(*(world+0x178)+0xA0); Disable(amb, 0, 0) also removes those out (0x140AD4680),
+        // Enable(amb) 0x140AD67E0; quests switch them back on (+0x1D6), so it is checked again.
         // The game's own AI spawning (-noaispawning, docs/re/world.md 5): a byte the server world
         // update reads before spawning anything (1 = on). Off while world_spawning is off
         // (core/test_switches.h): the server is to decide what the world holds
@@ -1415,10 +1415,10 @@ namespace AvatarMP::Game {
                 const bool enabled = *reinterpret_cast<const uint8_t *>(amb + 0x1D6) != 0;
                 *changed           = enabled != on;
                 if (enabled && !on) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t, uint8_t)>(gBase + 0xAD4660)(amb, 0, 0);
+                    reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t, uint8_t)>(gBase + 0xAD4680)(amb, 0, 0);
                 }
                 else if (!enabled && on) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t)>(gBase + 0xAD67C0)(amb);
+                    reinterpret_cast<void(__fastcall *)(uintptr_t)>(gBase + 0xAD67E0)(amb);
                 }
                 return true;
             }
@@ -1428,16 +1428,16 @@ namespace AvatarMP::Game {
         }
 
         // --- Quests (docs/re/freeroam_start.md 3): listed, and the running ones skipped the game's own
-        // way (SkipQuest 0x140F46540), for a player still in the prologue. Session only: saving is
+        // way (SkipQuest 0x140F46560), for a player still in the prologue. Session only: saving is
         // blocked. QS = *(world+0x3D8), quest DB = *(world+0x190) (entries +0x10 stride 0x18, the
-        // state at +0x10 of each; count +0x18; state +0x60 UID, +0x1D0 data); instance by UID 0x140EB9E90.
+        // state at +0x10 of each; count +0x18; state +0x60 UID, +0x1D0 data); instance by UID 0x140EB9EB0.
         std::atomic_bool gQuestDump {false}, gQuestSkip {false};
 
         int QuestsWork(uintptr_t world, bool skip, FILE *out) {
             int skipped = 0;
             // Prologues checked in place (SkipQuest, instance by UID).
-            if (std::memcmp(reinterpret_cast<const void *>(gBase + 0xF46540), "\x48\x89\x5C\x24\x18\x57\x48\x83\xEC\x20\x49\x8B\xD8\xE8", 14) != 0
-                || std::memcmp(reinterpret_cast<const void *>(gBase + 0xEB9E90), "\x48\x89\x5C\x24\x08\x48\x89\x7C\x24\x10\x44\x8B\x49\x38", 14) != 0) {
+            if (std::memcmp(reinterpret_cast<const void *>(gBase + 0xF46560), "\x48\x89\x5C\x24\x18\x57\x48\x83\xEC\x20\x49\x8B\xD8\xE8", 14) != 0
+                || std::memcmp(reinterpret_cast<const void *>(gBase + 0xEB9EB0), "\x48\x89\x5C\x24\x08\x48\x89\x7C\x24\x10\x44\x8B\x49\x38", 14) != 0) {
                 return -3;
             }
             __try {
@@ -1448,8 +1448,8 @@ namespace AvatarMP::Game {
                 }
                 using Instance_t   = uintptr_t(__fastcall *)(uintptr_t, const uint8_t *);
                 using SkipQuest_t  = void(__fastcall *)(uintptr_t, const uint8_t *, const int *);
-                const auto instance = reinterpret_cast<Instance_t>(gBase + 0xEB9E90);
-                const auto skipOne  = reinterpret_cast<SkipQuest_t>(gBase + 0xF46540);
+                const auto instance = reinterpret_cast<Instance_t>(gBase + 0xEB9EB0);
+                const auto skipOne  = reinterpret_cast<SkipQuest_t>(gBase + 0xF46560);
                 const uintptr_t arr = *reinterpret_cast<const uintptr_t *>(qdb + 0x10);
                 const uint32_t n    = *reinterpret_cast<const uint32_t *>(qdb + 0x18);
                 for (uint32_t i = 0; arr && i < n && i < 20000; ++i) {
@@ -1527,7 +1527,7 @@ namespace AvatarMP::Game {
         }
 
         // --- HUD (docs/re/world_control.md 1): the UI stack's "HideHUD" flag (0x10) answered as set
-        // while the server hides the HUD (AnyHasFlags 0x142C1B040, TopHasFlags 0x142C746C0).
+        // while the server hides the HUD (AnyHasFlags 0x142C1B060, TopHasFlags 0x142C746E0).
         std::atomic_bool gHideHud {false};
         using HasFlags_t = bool(__fastcall *)(uintptr_t, uint32_t);
         HasFlags_t AnyHasFlags_original = nullptr;
@@ -1699,17 +1699,17 @@ namespace AvatarMP::Game {
         // through (SpawnPlayerMount, checked by its first bytes: mov rax,rsp; mov [rax+8],rbx).
         if (gSpawnNPC && MH_CreateHook(reinterpret_cast<void *>(gSpawnNPC), reinterpret_cast<LPVOID>(&SpawnNPCHook), reinterpret_cast<void **>(&SpawnNPC_original)) == MH_OK) {
             MH_EnableHook(reinterpret_cast<void *>(gSpawnNPC));
-            const uintptr_t mountSpawn = gBase + 0xAD5270;
+            const uintptr_t mountSpawn = gBase + 0xAD5290;
             const bool mountOk         = std::memcmp(reinterpret_cast<const void *>(mountSpawn), "\x48\x8B\xC4\x48\x89\x58\x08", 7) == 0
                                  && MH_CreateHook(reinterpret_cast<void *>(mountSpawn), reinterpret_cast<LPVOID>(&SpawnPlayerMountHook), reinterpret_cast<void **>(&SpawnPlayerMount_original)) == MH_OK
                                  && MH_EnableHook(reinterpret_cast<void *>(mountSpawn)) == MH_OK;
             Core::Trace("world: SpawnNPC hooked (the game's population follows world_spawning); the player's mount spawn %s", mountOk ? "let through" : "NOT hooked: refused with the rest");
-            const uintptr_t agentForRecord = gBase + 0xF1E960;
+            const uintptr_t agentForRecord = gBase + 0xF1E980;
             const bool agentsOk            = std::memcmp(reinterpret_cast<const void *>(agentForRecord), "\x48\x8B\xC4\x48\x89\x58\x18", 7) == 0
                                   && MH_CreateHook(reinterpret_cast<void *>(agentForRecord), reinterpret_cast<LPVOID>(&SpawnAgentForRecordHook), reinterpret_cast<void **>(&SpawnAgentForRecord_original)) == MH_OK
                                   && MH_EnableHook(reinterpret_cast<void *>(agentForRecord)) == MH_OK;
             Core::Trace("world: SpawnAgentForRecord %s", agentsOk ? "hooked (records' agents follow world_spawning)" : "NOT hooked");
-            const uintptr_t activateGhost = gBase + 0x1437870;
+            const uintptr_t activateGhost = gBase + 0x1437890;
             const bool ghostsOk           = std::memcmp(reinterpret_cast<const void *>(activateGhost), "\x40\x55\x53\x56\x41\x55\x41\x56", 8) == 0
                                   && MH_CreateHook(reinterpret_cast<void *>(activateGhost), reinterpret_cast<LPVOID>(&ActivateGhostHook), reinterpret_cast<void **>(&ActivateGhost_original)) == MH_OK
                                   && MH_EnableHook(reinterpret_cast<void *>(activateGhost)) == MH_OK;
@@ -1727,16 +1727,16 @@ namespace AvatarMP::Game {
             return found;
         };
         gOperatorNew     = reinterpret_cast<OperatorNew_t>(expect("operator new", "33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33", 0x7C270));
-        gMoveRequestCtor = reinterpret_cast<MoveRequestCtor_t>(expect("MoveRequest ctor", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 33 ED 48 8B F1 89", 0x8A8490));
-        gMoveRequestDtor = reinterpret_cast<MoveRequestDtor_t>(expect("MoveRequest dtor", "48 89 5C 24 08 57 48 83 EC 20 48 8B D9 48 8B 89 08", 0x8C1490));
-        gMoveTargetCtor  = reinterpret_cast<MoveTargetCtor_t>(gBase + 0x1AC2800); // its pattern also matches 0x141ABDA90
-        gMoveRequest     = reinterpret_cast<MoveRequestFn_t>(expect("MoveComp::Request", "48 89 5C 24 18 56 57 41 56 48 83 EC 20 48 8B F1 49", 0x132E9B0));
-        gSetPosition     = reinterpret_cast<SetPosition_t>(expect("Entity::SetPosition", "40 53 48 83 EC 40 8B 02 48 8B", 0x2E02530));
-        gSetHeading      = reinterpret_cast<SetHeading_t>(expect("Entity::SetHeading", "48 83 EC 38 F3 0F 10 81", 0x9D7A40));
-        gSyncMatrix      = reinterpret_cast<SyncMatrix_t>(expect("anim matrix sync", "48 89 5C 24 08 57 48 83 EC 40 0F 10 02 48 8B F9", 0x295D5D0));
-        gPushMoveTo      = reinterpret_cast<PushMoveTo_t>(expect("ActionCtl::PushMoveTo", "40 56 41 56 48 83 EC 28 48 89", 0x9C3710));
-        gRelease         = reinterpret_cast<Release_t>(expect("RefCounted::Release", "40 53 48 83 EC 20 8B 41 08 48 8D", 0x3261190));
-        gPerceptionOff   = reinterpret_cast<PerceptionOff_t>(expect("Perception off", "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 48 8B F1 E8", 0xC24A90));
+        gMoveRequestCtor = reinterpret_cast<MoveRequestCtor_t>(expect("MoveRequest ctor", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 33 ED 48 8B F1 89", 0x8A84B0));
+        gMoveRequestDtor = reinterpret_cast<MoveRequestDtor_t>(expect("MoveRequest dtor", "48 89 5C 24 08 57 48 83 EC 20 48 8B D9 48 8B 89 08", 0x8C14B0));
+        gMoveTargetCtor  = reinterpret_cast<MoveTargetCtor_t>(gBase + 0x1AC2820); // its pattern also matches 0x141ABDAB0
+        gMoveRequest     = reinterpret_cast<MoveRequestFn_t>(expect("MoveComp::Request", "48 89 5C 24 18 56 57 41 56 48 83 EC 20 48 8B F1 49", 0x132E9D0));
+        gSetPosition     = reinterpret_cast<SetPosition_t>(expect("Entity::SetPosition", "40 53 48 83 EC 40 8B 02 48 8B", 0x2E02550));
+        gSetHeading      = reinterpret_cast<SetHeading_t>(expect("Entity::SetHeading", "48 83 EC 38 F3 0F 10 81", 0x9D7A60));
+        gSyncMatrix      = reinterpret_cast<SyncMatrix_t>(expect("anim matrix sync", "48 89 5C 24 08 57 48 83 EC 40 0F 10 02 48 8B F9", 0x295D5F0));
+        gPushMoveTo      = reinterpret_cast<PushMoveTo_t>(expect("ActionCtl::PushMoveTo", "40 56 41 56 48 83 EC 28 48 89", 0x9C3730));
+        gRelease         = reinterpret_cast<Release_t>(expect("RefCounted::Release", "40 53 48 83 EC 20 8B 41 08 48 8D", 0x32611b0));
+        gPerceptionOff   = reinterpret_cast<PerceptionOff_t>(expect("Perception off", "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 48 8B F1 E8", 0xC24AB0));
         Core::Trace("server: locomotion new %p, request ctor %p dtor %p, target ctor %p, request %p, perception off %p", reinterpret_cast<void *>(gOperatorNew), reinterpret_cast<void *>(gMoveRequestCtor),
             reinterpret_cast<void *>(gMoveRequestDtor), reinterpret_cast<void *>(gMoveTargetCtor), reinterpret_cast<void *>(gMoveRequest), reinterpret_cast<void *>(gPerceptionOff));
 
@@ -1821,17 +1821,17 @@ namespace AvatarMP::Game {
     namespace {
         constexpr uintptr_t kRealmProps       = 0x58;     // R+0x58: the prop spawn info database
         constexpr uintptr_t kWorldPropSystem  = 0x4A0;
-        constexpr uintptr_t kPropSpawnRva     = 0x15550E0;
-        constexpr uintptr_t kPropDespawnRva   = 0x14C43C0;
+        constexpr uintptr_t kPropSpawnRva     = 0x1555100;
+        constexpr uintptr_t kPropDespawnRva   = 0x14C43E0;
         constexpr uintptr_t kInvalidEntityRva = 0x8DFB388; // u32: a new entity id is made
         constexpr uintptr_t kIdentityRowsRva  = 0x57C4230; // 3 rows of 16 B (+0x00, +0x10, +0x30)
 
         // The game's per-thread "current world": its TLS block + 0x18 (TEB+0x58 array, slot
         // *AddressOfIndex of afop.exe's TLS directory). Entities without a world of their own, props
-        // among them (vtable 0x1458E29F8, GetWorld vf+0x108 = 0x140963100), read it, and the game
+        // among them (vtable 0x1458E29F8, GetWorld vf+0x108 = 0x140963120), read it, and the game
         // sets it around its own world code (guest_disconnect.md: TLS[+0x18] = world ... = 0). Our
         // console commands run after the server tick, where it is 0: the prop's vf+0xA0
-        // (0x14097E8F0) then read world+0x178 from null (docs/re/world_control.md 2d). Null when
+        // (0x14097E910) then read world+0x178 from null (docs/re/world_control.md 2d). Null when
         // the image has no TLS directory.
         uintptr_t *GameTlsWorldSlot() {
             static const uint32_t *index = [] {
@@ -1949,8 +1949,8 @@ namespace AvatarMP::Game {
         }
 
         // The world's layer handle a prop is made in (request +0x88): what the spawn script node does,
-        // (*(world+0x208))->vfunc+0x18(layers, &out, options, &0) (0x140E90A96; implementation
-        // 0x1414B1460), options being a list {0x20-byte entries, count} the script entity carries
+        // (*(world+0x208))->vfunc+0x18(layers, &out, options, &0) (0x140E90AB6; implementation
+        // 0x1414B1480), options being a list {0x20-byte entries, count} the script entity carries
         // (+0x830): here an empty one. Without the handle the prop has no world, and its registration
         // reads world+0x178 from null.
         uintptr_t CallLayerHandle(uintptr_t world) {
@@ -1973,7 +1973,7 @@ namespace AvatarMP::Game {
 
         void CallRelease(uintptr_t refcounted) {
             __try {
-                reinterpret_cast<void(__fastcall *)(uintptr_t)>(gBase + 0x3261190)(refcounted);
+                reinterpret_cast<void(__fastcall *)(uintptr_t)>(gBase + 0x32611b0)(refcounted);
             }
             __except (AVATARMP_EXCEPT) {
             }
@@ -2261,7 +2261,7 @@ namespace AvatarMP::Game {
     // it: a looping activity is the order given again whenever the record has none. ---
     namespace {
         constexpr uintptr_t kOperatorNewRva   = 0x7C270;
-        constexpr uintptr_t kSetOrderRva      = 0x126A310;
+        constexpr uintptr_t kSetOrderRva      = 0x126A330;
         constexpr uintptr_t kAnimStateOrderVt = 0x5ABABD8;
         constexpr uintptr_t kRecordOrder      = 0x60;
         constexpr uintptr_t kRecordVtableRva  = 0x5A91C38;
@@ -2804,8 +2804,8 @@ namespace AvatarMP::Game {
             SetVisible_original(agent, visible);
         }
 
-        // The per-frame visibility pass (0x1437CC190) hides an agent whenever this check
-        // (0x144264070(ctx, agent), cinematic/scripted hiding) says so: answered "hidden" for ours.
+        // The per-frame visibility pass (0x1437CC170) hides an agent whenever this check
+        // (0x144264050(ctx, agent), cinematic/scripted hiding) says so: answered "hidden" for ours.
         using HiddenCheck_t              = bool(__fastcall *)(uintptr_t, uintptr_t);
         HiddenCheck_t HiddenCheck_original = nullptr;
 
@@ -2820,12 +2820,12 @@ namespace AvatarMP::Game {
             static int state = 0; // 0 not tried, 1 hooked, 2 failed
             if (state == 0) {
                 const uintptr_t base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-                const uintptr_t target = base + 0x3819850;
+                const uintptr_t target = base + 0x3819830;
                 // mov dword [rcx+0C4Ch], 0BF800000h
                 const bool ok = std::memcmp(reinterpret_cast<const void *>(target), "\xC7\x81\x4C\x0C\x00\x00\x00\x00\x80\xBF", 10) == 0
                                 && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&SetVisible), reinterpret_cast<void **>(&SetVisible_original)) == MH_OK
                                 && MH_EnableHook(reinterpret_cast<void *>(target)) == MH_OK;
-                const uintptr_t check = base + 0x4264070;
+                const uintptr_t check = base + 0x4264050;
                 // mov [rsp+8],rbx; mov [rsp+10h],rsi; push rdi; sub rsp,20h; lea rdi,[rcx+28h]
                 const bool checkOk = std::memcmp(reinterpret_cast<const void *>(check), "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x57\x48\x83\xEC\x20\x48\x8D\x79\x28", 19) == 0
                                      && MH_CreateHook(reinterpret_cast<void *>(check), reinterpret_cast<LPVOID>(&HiddenCheck), reinterpret_cast<void **>(&HiddenCheck_original)) == MH_OK
@@ -2929,7 +2929,7 @@ namespace AvatarMP::Game {
         static int state = 0; // 0 not hooked yet, 1 hooked, 2 failed
         if (state == 0) {
             const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            const auto any  = base + 0x2C1B040, top = base + 0x2C746C0;
+            const auto any  = base + 0x2C1B060, top = base + 0x2C746E0;
             // mov eax,[rcx+18h]; sub eax,1 / cmp dword [rcx+18h],0
             const bool ok = std::memcmp(reinterpret_cast<const void *>(any), "\x8B\x41\x18\x83\xE8\x01", 6) == 0 && std::memcmp(reinterpret_cast<const void *>(top), "\x83\x79\x18\x00", 4) == 0
                             && MH_CreateHook(reinterpret_cast<void *>(any), reinterpret_cast<LPVOID>(&AnyHasFlags), reinterpret_cast<void **>(&AnyHasFlags_original)) == MH_OK

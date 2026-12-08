@@ -15,8 +15,8 @@ namespace AvatarMP::Game {
         // Server receive of one peer payload (BShared_ReplicationNetworkProcessor.cpp):
         // (processor, payload, ?, ?, ?). Payload: +0x00 entries (0x50 bytes each), +0x08 count,
         // +0x30/+0x38 container GUID, +0x58 "the local container" flag.
-        constexpr uintptr_t kReceiveRva   = 0x2A74850;
-        constexpr uintptr_t kFindRecordRva = 0x2A6EA40; // (registry = processor+0x58, &guid, 0)
+        constexpr uintptr_t kReceiveRva   = 0x2A74870;
+        constexpr uintptr_t kFindRecordRva = 0x2A6EA60; // (registry = processor+0x58, &guid, 0)
         constexpr uint8_t kReceiveStart[] = {0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57};
         constexpr size_t kEntrySize       = 0x50;
         constexpr int kMaxPayloads        = 12;  // logged whole, any block
@@ -107,9 +107,9 @@ namespace AvatarMP::Game {
             }
         }
 
-        // Collect 0x142A5F990(processor, mode, initial, mask, record, out payload): what goes into
+        // Collect 0x142A5F9B0(processor, mode, initial, mask, record, out payload): what goes into
         // a send. Logged for our characters' records (GUID "MPRATAVA") in mode 1 (one peer).
-        constexpr uintptr_t kCollectRva    = 0x2A5F990;
+        constexpr uintptr_t kCollectRva    = 0x2A5F9B0;
         constexpr uint8_t kCollectStart[]  = {0x44, 0x89, 0x4C, 0x24, 0x20, 0x44, 0x89, 0x44, 0x24, 0x18};
         constexpr uint64_t kOurGuid        = 0x415641544152504DULL;
         using Collect_t                    = char(__fastcall *)(uintptr_t, int, int, uint32_t, uintptr_t, uintptr_t);

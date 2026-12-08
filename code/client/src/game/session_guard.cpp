@@ -108,7 +108,7 @@ namespace AvatarMP::Game {
     } // namespace
 
     namespace {
-        // "Is a save in progress" (0x1416B5650, the UI's save indicator; docs/re/boot_flow.md):
+        // "Is a save in progress" (0x1416B5670, the UI's save indicator; docs/re/boot_flow.md):
         // never while a session blocks saving, so no autosave notice for stores that never happen.
         using SaveInProgress_t                 = bool(__fastcall *)(uintptr_t);
         SaveInProgress_t SaveInProgress_original = nullptr;
@@ -125,13 +125,13 @@ namespace AvatarMP::Game {
         const auto base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         {
             const auto busy = FindPattern("48 83 EC 28 83 B9 9C 00 00 00");
-            const bool ok   = busy == base + 0x16B5650 && MH_CreateHook(reinterpret_cast<void *>(busy), reinterpret_cast<LPVOID>(&SaveInProgress), reinterpret_cast<void **>(&SaveInProgress_original)) == MH_OK
+            const bool ok   = busy == base + 0x16B5670 && MH_CreateHook(reinterpret_cast<void *>(busy), reinterpret_cast<LPVOID>(&SaveInProgress), reinterpret_cast<void **>(&SaveInProgress_original)) == MH_OK
                             && MH_EnableHook(reinterpret_cast<void *>(busy)) == MH_OK;
             Core::Trace("session: save indicator %p %s", reinterpret_cast<void *>(busy), ok ? "hooked" : "NOT hooked");
         }
         const auto target = FindPattern("40 56 48 83 EC 30 48 63 01 48 8B F1");
-        if (target != base + 0x9E7A50) {
-            Core::Trace("session: PersistenceTick found at %p, expected %p: saving NOT guarded", reinterpret_cast<void *>(target), reinterpret_cast<void *>(base + 0x9E7A50));
+        if (target != base + 0x9E7A70) {
+            Core::Trace("session: PersistenceTick found at %p, expected %p: saving NOT guarded", reinterpret_cast<void *>(target), reinterpret_cast<void *>(base + 0x9E7A70));
             return false;
         }
         const auto status = MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&PersistenceTick), reinterpret_cast<void **>(&PersistenceTick_original));
@@ -142,9 +142,9 @@ namespace AvatarMP::Game {
 
         const auto enqueue = FindPattern("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 40 48 8B FA 48 8B D9 48 8B D1 49 8B F0 48 8D 4C 24 50 E8 ? ? ? ? 48 8B CF E8 ? ? ? ? 48 8B 07 0F 57 C0 C6 44 24 38 00 C7 44 24 20 01 00 00 00");
         const auto make    = FindPattern("48 89 5C 24 08 57 48 83 EC 20 33 FF 48 8B D9 48 89 39 8D 4F 20 E8");
-        if (enqueue != base + 0x16B5BD0 || make != base + 0x16B5880) {
-            Core::Trace("session: store queue at %p / %p, expected %p / %p: saving NOT guarded", reinterpret_cast<void *>(enqueue), reinterpret_cast<void *>(make), reinterpret_cast<void *>(base + 0x16B5BD0),
-                reinterpret_cast<void *>(base + 0x16B5880));
+        if (enqueue != base + 0x16B5BF0 || make != base + 0x16B58A0) {
+            Core::Trace("session: store queue at %p / %p, expected %p / %p: saving NOT guarded", reinterpret_cast<void *>(enqueue), reinterpret_cast<void *>(make), reinterpret_cast<void *>(base + 0x16B5BF0),
+                reinterpret_cast<void *>(base + 0x16B58A0));
             return false;
         }
         gMakeResult         = reinterpret_cast<MakeResult_t>(make);

@@ -245,7 +245,7 @@ namespace AvatarMP::Game {
             resolved             = true;
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             const auto site      = FindPattern("48 8B 9B 48 02 00 00 48 8B D6 48 8B CB E8 ? ? ? ? 4C 8B C6 48 8B CB 8D 14 28 E8");
-            if (site == base + 0xAE9AD7) {
+            if (site == base + 0xAE9AF7) {
                 gGetWallet  = reinterpret_cast<GetWallet_t>(site + 0x12 + *reinterpret_cast<const int32_t *>(site + 0x0E));
                 gSetReserve = reinterpret_cast<SetReserve_t>(site + 0x20 + *reinterpret_cast<const int32_t *>(site + 0x1C));
             }

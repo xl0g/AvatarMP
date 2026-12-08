@@ -269,8 +269,8 @@ namespace AvatarMP::Game {
         gGetProfileEntry  = reinterpret_cast<GetProfileEntry_t>(FindPattern("39 51 28 76 0B 48 8B 41 20 8B D2 48"));
         const auto update = FindPattern("40 57 48 83 EC 40 80 3D ? ? ? ? 00 48 8B F9");
         Core::Trace("start: client module global %p (expected %p), SelectProfileByIndex %p (expected %p), GetProfileEntry %p, RClient_Module::Update %p", reinterpret_cast<void *>(gClientModuleGlobal),
-            reinterpret_cast<void *>(gBase + 0x9ADB058), reinterpret_cast<void *>(gSelectProfile), reinterpret_cast<void *>(gBase + 0x3CD9DD0), reinterpret_cast<void *>(gGetProfileEntry), reinterpret_cast<void *>(update));
-        if (gClientModuleGlobal != gBase + 0x9ADB058 || reinterpret_cast<uintptr_t>(gSelectProfile) != gBase + 0x3CD9DD0 || !gGetProfileEntry || update != gBase + 0x35FC1F0) {
+            reinterpret_cast<void *>(gBase + 0x9ADB058), reinterpret_cast<void *>(gSelectProfile), reinterpret_cast<void *>(gBase + 0x3CD9DB0), reinterpret_cast<void *>(gGetProfileEntry), reinterpret_cast<void *>(update));
+        if (gClientModuleGlobal != gBase + 0x9ADB058 || reinterpret_cast<uintptr_t>(gSelectProfile) != gBase + 0x3CD9DB0 || !gGetProfileEntry || update != gBase + 0x35FC1D0) {
             Core::Trace("start: not where expected, the world is not started from the mod");
             done = 2;
             return false;

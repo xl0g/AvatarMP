@@ -105,7 +105,7 @@ namespace AvatarMP::Game {
     bool InitHumanCamera() {
         gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const auto target = FindPattern("48 8B C4 48 89 58 10 48 89 78 20 55 48 8D 68 88");
-        const bool ok     = target == gBase + 0x401C530 && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&Update), reinterpret_cast<void **>(&Update_original)) == MH_OK;
+        const bool ok     = target == gBase + 0x401C510 && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&Update), reinterpret_cast<void **>(&Update_original)) == MH_OK;
         Core::Trace("human camera: update %p %s", reinterpret_cast<void *>(target), ok ? "hooked" : "NOT hooked");
         return ok;
     }

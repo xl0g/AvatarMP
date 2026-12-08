@@ -37,7 +37,7 @@ namespace AvatarMP::Game {
             {0x160, 8}, {0x178, 4}, {0x190, 4}, {0x1A8, 4}, {0x220, 4}, {0x238, 1}, {0x250, 1}, {0x268, 1}, {0x280, 1}, {0x390, 1},
             {0x298, 4}, {0x2B0, 4}, {0x2C8, 4}, {0x2E0, 8}, {0x2F8, 4}, {0x310, 4}, {0x328, 4}, {0x30, 1}};
         // Ground riding (guest_requests_mounts.md 1.4, mounts_v2.md 1.1): every value the writer
-        // 0x142968B90 sets, the receiver's and the ones only observers read (+0xE0 mount euler,
+        // 0x142968BB0 sets, the receiver's and the ones only observers read (+0xE0 mount euler,
         // +0x120, +0x218..).
         constexpr Field kRiding[] = {{0x48, 4}, {0x60, 12}, {0x80, 12}, {0xA0, 12}, {0xC0, 12}, {0xE0, 12}, {0x100, 12}, {0x120, 16}, {0x140, 4}, {0x158, 4},
             {0x170, 4}, {0x188, 1}, {0x1A0, 4}, {0x1B8, 4}, {0x1D0, 4}, {0x1E8, 4}, {0x200, 4}, {0x218, 4}, {0x230, 4}, {0x248, 4}};
@@ -82,9 +82,9 @@ namespace AvatarMP::Game {
             size_t mountAt;
         };
         const KindInfo kKinds[] = {
-            {MovementKind::OnFoot, kOnFoot, std::size(kOnFoot), PackedSize(kOnFoot), 0x99A12B0, 0x1082D00, PackedAt(kOnFoot, 0x48), kNoField},
-            {MovementKind::Riding, kRiding, std::size(kRiding), PackedSize(kRiding), 0x99A13C8, 0x10849E0, PackedAt(kRiding, 0x80), PackedAt(kRiding, 0xC0)},
-            {MovementKind::Flying, kFlying, std::size(kFlying), PackedSize(kFlying), 0x99A13A0, 0x10825B0, PackedAt(kFlying, 0x80), PackedAt(kFlying, 0xC0)},
+            {MovementKind::OnFoot, kOnFoot, std::size(kOnFoot), PackedSize(kOnFoot), 0x99A12B0, 0x1082D20, PackedAt(kOnFoot, 0x48), kNoField},
+            {MovementKind::Riding, kRiding, std::size(kRiding), PackedSize(kRiding), 0x99A13C8, 0x1084A00, PackedAt(kRiding, 0x80), PackedAt(kRiding, 0xC0)},
+            {MovementKind::Flying, kFlying, std::size(kFlying), PackedSize(kFlying), 0x99A13A0, 0x10825D0, PackedAt(kFlying, 0x80), PackedAt(kFlying, 0xC0)},
         };
         constexpr size_t kKindCount = std::size(kKinds);
 
@@ -117,8 +117,8 @@ namespace AvatarMP::Game {
         // The server's time (ms), set every tick (SetServerClock). 0x99A1590, used before, held a
         // pointer that never changed: every block went over with the same time.
         std::atomic<int64_t> gServerClockMs {0};
-        constexpr uintptr_t kGetBlockRva    = 0x94D4E0;
-        constexpr uintptr_t kMarkDirtyRva   = 0x90A9B0;
+        constexpr uintptr_t kGetBlockRva    = 0x94D500;
+        constexpr uintptr_t kMarkDirtyRva   = 0x90A9D0;
         // A rider's blocks this far (m) from its shown pose: from a replay moved elsewhere (the server
         // moves the replayed pose, not the blocks); a new offset is measured over kRebaseMs.
         constexpr float kRebaseDistance = 8.0f;
@@ -482,7 +482,7 @@ namespace AvatarMP::Game {
                 const int state = *reinterpret_cast<const int *>(tp + 0xC8);
                 // Instant: before state 2 runs, the controller skips the client round trip (states 3
                 // and 5) and goes 2 -> 6 -> 0 by itself; the controller never clears the flag
-                // (0x140D7BA90, docs/re/teleport_controller.md 4).
+                // (0x140D7BAB0, docs/re/teleport_controller.md 4).
                 if (state <= 2 && Core::TestSwitches::gInstantTeleport.load(std::memory_order_relaxed)) {
                     *reinterpret_cast<uint8_t *>(tp + 0xD5) = 1;
                 }
@@ -565,12 +565,12 @@ namespace AvatarMP::Game {
         // On-foot blocks reach observers only as forwarded copies of what their owner sent the server
         // (desc+0xCC == 1, docs/re/native/replication.md 6.4): the dirty block we write is applied to
         // the server's agent but never relayed, and every replica stood idle. So a copy of the block
-        // is put in the agent's record forward list, as the server's receive 0x142A74850 does with a
-        // peer's message; the record's full-state collect 0x142A91FD0 sends it, and 0x142A4B2C0 frees
+        // is put in the agent's record forward list, as the server's receive 0x142A74870 does with a
+        // peer's message; the record's full-state collect 0x142A91FF0 sends it, and 0x142A4B2E0 frees
         // it. The list is emptied before that collect in the same tick, so the copies wait in
         // gPendingForward and go in right before the collect (CollectStateHook).
-        constexpr uintptr_t kNewOnFootBlockRva = 0xF4B3830; // (bool) -> a block 9 instance, 0x3F0 bytes
-        constexpr uintptr_t kGrowForwardRva    = 0x2A90F50; // (list, capacity)
+        constexpr uintptr_t kNewOnFootBlockRva = 0xF06E550; // (bool) -> a block 9 instance, 0x3F0 bytes
+        constexpr uintptr_t kGrowForwardRva    = 0x2A90F70; // (list, capacity)
         constexpr uintptr_t kRecordForward     = 0x150;     // entries (0x50 bytes), +8 count, +0xC capacity
         constexpr uintptr_t kRecordHasForward  = 0x2C9;
         constexpr size_t kForwardEntry         = 0x50;
@@ -580,7 +580,7 @@ namespace AvatarMP::Game {
         uint32_t gForwardOnFoot = 1;
         uint32_t gForwardTag    = 0; // entry +0x48 (0x10568 in our own player's payloads: unknown)
 
-        constexpr uintptr_t kCollectStateRva = 0x2A91FD0; // (replication, record)
+        constexpr uintptr_t kCollectStateRva = 0x2A91FF0; // (replication, record)
         constexpr uint8_t kCollectStateStart[] = {0x40, 0x53, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x8B, 0x59, 0x08};
         using CollectState_t                 = void(__fastcall *)(uintptr_t, uintptr_t);
         using DeleteBlock_t                  = void(__fastcall *)(uintptr_t, int);
@@ -801,7 +801,7 @@ namespace AvatarMP::Game {
 
     bool ReadContainerClock(uintptr_t agent, int64_t *ms) {
         // The container's clock, as the server stamps what it sends (replication.md 6.1:
-        // (*(C+0x50))(*(C+0x58), *(C+0x10)), 0x140FA5080 here; measured live: +500 per 500 ms,
+        // (*(C+0x50))(*(C+0x58), *(C+0x10)), 0x140FA50A0 here; measured live: +500 per 500 ms,
         // while C+0x320, used before, is the last receipt and stood still).
         using Clock_t = int64_t(__fastcall *)(uintptr_t, uintptr_t);
         __try {

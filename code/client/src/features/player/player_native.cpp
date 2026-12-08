@@ -38,11 +38,11 @@ namespace AvatarMP::Features::Player::Native {
 
         struct Functions {
             Drain_t drain             = nullptr;
-            ClientFn_t enterClosing   = nullptr; // enter 13, 0x14092AE20
-            Health_t health           = nullptr; // 0x141D2FEF0: 0 alive, 1 downed, 2 dead
-            FindGuid_t findGuid       = nullptr; // 0x140949530
-            RemoveConn_t removeConn   = nullptr; // NetManager RemoveConnection 0x140F314D0
-            ClientFn_t dtor           = nullptr; // RServer_Client dtor body 0x1408C2950
+            ClientFn_t enterClosing   = nullptr; // enter 13, 0x14092AE40
+            Health_t health           = nullptr; // 0x141D2FF10: 0 alive, 1 downed, 2 dead
+            FindGuid_t findGuid       = nullptr; // 0x140949550
+            RemoveConn_t removeConn   = nullptr; // NetManager RemoveConnection 0x140F314F0
+            ClientFn_t dtor           = nullptr; // RServer_Client dtor body 0x1408C2970
             OperatorDel_t opDelete    = nullptr; // 0x14007C2A0
         };
         // Resolved once, on the server thread: addresses, not session state.
@@ -93,7 +93,7 @@ namespace AvatarMP::Features::Player::Native {
                     int health = -1;
                     gFn.health(out.agent, &health);
                     out.health = health;
-                    // The profile's pending operations, as update-12 waits on (0x140967350).
+                    // The profile's pending operations, as update-12 waits on (0x140967370).
                     const uintptr_t profile = *reinterpret_cast<const uintptr_t *>(out.agent + 0x6E0);
                     const uintptr_t queue   = profile ? *reinterpret_cast<const uintptr_t *>(profile + 0x58) : 0;
                     out.pending             = queue ? *reinterpret_cast<const int *>(queue + 8) : 0;
@@ -221,15 +221,15 @@ namespace AvatarMP::Features::Player::Native {
             }
             return found;
         };
-        gFn.drain        = reinterpret_cast<Drain_t>(expect("client drain", Game::FindPattern("41 55 41 57 B8 D8 45 00"), 0x9D2250));
-        gFn.enterClosing = reinterpret_cast<ClientFn_t>(expect("client close (enter 13)", Game::FindPattern("48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 40 48 8B 81"), 0x92AE20));
-        gFn.removeConn   = reinterpret_cast<RemoveConn_t>(expect("RemoveConnection", Game::FindPattern("48 83 EC 28 48 89 54 24 30 48 8D"), 0xF314D0));
-        gFn.dtor         = reinterpret_cast<ClientFn_t>(expect("client dtor", Game::FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 54 41 55 41 56 41 57 48 83 EC 20 4C 8D B9 08"), 0x8C2950));
+        gFn.drain        = reinterpret_cast<Drain_t>(expect("client drain", Game::FindPattern("41 55 41 57 B8 D8 45 00"), 0x9D2270));
+        gFn.enterClosing = reinterpret_cast<ClientFn_t>(expect("client close (enter 13)", Game::FindPattern("48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 40 48 8B 81"), 0x92AE40));
+        gFn.removeConn   = reinterpret_cast<RemoveConn_t>(expect("RemoveConnection", Game::FindPattern("48 83 EC 28 48 89 54 24 30 48 8D"), 0xF314F0));
+        gFn.dtor         = reinterpret_cast<ClientFn_t>(expect("client dtor", Game::FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 54 41 55 41 56 41 57 48 83 EC 20 4C 8D B9 08"), 0x8C2970));
         gFn.opDelete     = reinterpret_cast<OperatorDel_t>(expect("operator delete", Game::FindPattern("33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 48 89 5C 24 20"), 0x7C2A0));
-        // No unique pattern: the call in RogueServer::Update that ends at 0x1409EF162.
-        gFn.findGuid = reinterpret_cast<FindGuid_t>(expect("GUID map find", CallTarget(base + 0x9EF15D), 0x949530));
+        // No unique pattern: the call in RogueServer::Update that ends at 0x1409EF182.
+        gFn.findGuid = reinterpret_cast<FindGuid_t>(expect("GUID map find", CallTarget(base + 0x9EF17D), 0x949550));
         // Called by address (read only in the research).
-        gFn.health = reinterpret_cast<Health_t>(base + 0x1D2FEF0);
+        gFn.health = reinterpret_cast<Health_t>(base + 0x1D2FF10);
         gUsable    = ok;
         Core::Trace("player: native leave path %s", ok ? "resolved" : "NOT usable (characters are forgotten, never closed)");
         return ok;

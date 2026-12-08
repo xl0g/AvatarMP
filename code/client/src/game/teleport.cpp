@@ -15,7 +15,7 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kAgentTeleport   = 0x6A8;     // tp
         constexpr uintptr_t kAgentLink       = 0xB48;     // replication link, marked dirty each state step
         constexpr uintptr_t kTpVtableRva     = 0x597B820; // the player agent's controller (derived)
-        constexpr uintptr_t kMarkLinkRva     = 0x9D7FB0;  // (link, 1): link+0x40 |= 1
+        constexpr uintptr_t kMarkLinkRva     = 0x9D7FD0;  // (link, 1): link+0x40 |= 1
         constexpr uintptr_t kServerTimerRva  = 0x99A1590; // **: the server thread's timer (ms), as RespawnAt reads it
         constexpr uintptr_t kTpRequest       = 0x28;      // vf: Request(tp, const TeleportRequest*) -> bool
         constexpr uintptr_t kTpApply         = 0x38;      // vf: places the agent at the target

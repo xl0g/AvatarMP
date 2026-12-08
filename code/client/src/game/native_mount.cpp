@@ -21,15 +21,15 @@ namespace AvatarMP::Game::NativeMount {
 
         // RVAs of this build (docs/re/guest_requests_mounts.md 6, mounts.md 8) and their first bytes
         // (read in afop_dump.exe).
-        constexpr uintptr_t kMountUpRequestRva = 0xB3EFE0;
-        constexpr uintptr_t kDismountRequestRva = 0xB3E530;
-        constexpr uintptr_t kAssignRva          = 0xA8F810;
-        constexpr uintptr_t kReleaseRva         = 0xBD5D80;
-        constexpr uintptr_t kAgentToRecordRva   = 0xD7A400;
-        constexpr uintptr_t kIsMountedRva       = 0x28F7CD0;
-        constexpr uintptr_t kMountUpRva         = 0xB7C270;
-        constexpr uintptr_t kRidingRecvRva      = 0x10849E0;
-        constexpr uintptr_t kFlyingRecvRva      = 0x10825B0;
+        constexpr uintptr_t kMountUpRequestRva = 0xB3F000;
+        constexpr uintptr_t kDismountRequestRva = 0xB3E550;
+        constexpr uintptr_t kAssignRva          = 0xA8F830;
+        constexpr uintptr_t kReleaseRva         = 0xBD5DA0;
+        constexpr uintptr_t kAgentToRecordRva   = 0xD7A420;
+        constexpr uintptr_t kIsMountedRva       = 0x28F7CF0;
+        constexpr uintptr_t kMountUpRva         = 0xB7C290;
+        constexpr uintptr_t kRidingRecvRva      = 0x1084A00;
+        constexpr uintptr_t kFlyingRecvRva      = 0x10825D0;
 
         struct Prologue {
             const char *name;
@@ -237,7 +237,7 @@ namespace AvatarMP::Game::NativeMount {
             if (!handle || !*reinterpret_cast<const uintptr_t *>(handle + 0x28)) {
                 return Release::Empty;
             }
-            // The release looks the mount up in the MC's own spawn manager (0x140EBEF90(*(mc+0x210), ..)
+            // The release looks the mount up in the MC's own spawn manager (0x140EBEFB0(*(mc+0x210), ..)
             // reads it unchecked): never set for a character, it is not called (riding.md 5).
             if (!*reinterpret_cast<const uintptr_t *>(mc + 0x210)) {
                 return Release::NoSpawnManager;

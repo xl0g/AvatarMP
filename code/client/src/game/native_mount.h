@@ -20,24 +20,24 @@ namespace AvatarMP::Game::NativeMount {
     bool ReadGuid(uintptr_t agent, uint64_t guid[2]);
     // A mount NPC's own mount type (*(*(M+0x278)+0x34)): 0/1, -1 not a mount, -2 unreadable.
     int OwnType(uintptr_t mount);
-    // IsMounted(mc) 0x1428F7CD0; the type ridden (mc+0x30) or -1.
+    // IsMounted(mc) 0x1428F7CF0; the type ridden (mc+0x30) or -1.
     bool IsMounted(uintptr_t agent);
     int MountedType(uintptr_t agent);
     // The live mount in an owned-mount slot (mc+0x248+slot*0x50), or 0.
     uintptr_t SlotAgent(uintptr_t agent, int slot);
-    // AgentToRecord 0x140D7A400.
+    // AgentToRecord 0x140D7A420.
     uintptr_t RecordOf(uintptr_t mount);
-    // AssignOwnedMount(mc, record) 0x140A8F810: the mount becomes the character's own, in its slot.
+    // AssignOwnedMount(mc, record) 0x140A8F830: the mount becomes the character's own, in its slot.
     bool Assign(uintptr_t agent, uintptr_t record);
-    // Release of a slot (0x140BD5D80(mc, &slot)).
+    // Release of a slot (0x140BD5DA0(mc, &slot)).
     enum class Release : uint8_t { Released, Empty, NoSpawnManager, Crashed };
     Release ReleaseSlot(uintptr_t agent, int slot);
     const char *ReleaseName(Release result);
-    // The guest's mount-up request (MountUpRequest 0x140B3EFE0: slot 0, else slot 1, MountUp(&6)).
+    // The guest's mount-up request (MountUpRequest 0x140B3F000: slot 0, else slot 1, MountUp(&6)).
     bool RequestMountUp(uintptr_t agent);
-    // MountUp(rider, mount, &upType) 0x140B7C270, when the request cannot pick our mount.
+    // MountUp(rider, mount, &upType) 0x140B7C290, when the request cannot pick our mount.
     bool MountUpDirect(uintptr_t agent, uintptr_t mount, int upType);
-    // The guest's dismount request (DismountRequest 0x140B3E530: Dismount when mounted).
+    // The guest's dismount request (DismountRequest 0x140B3E550: Dismount when mounted).
     bool RequestDismount(uintptr_t agent);
 
     // Checks (server or client agents).

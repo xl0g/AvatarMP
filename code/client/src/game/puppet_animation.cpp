@@ -180,7 +180,7 @@ namespace AvatarMP::Game {
         // Animation State" does.
         constexpr uintptr_t kNpcPosition    = 0x112C;
         constexpr uintptr_t kNpcIsCrouching = 0x292C;
-        constexpr uintptr_t kRequestAnimStateRva = 0x3D85E20;
+        constexpr uintptr_t kRequestAnimStateRva = 0x3D85E00;
         using RequestAnimState_t = void(__fastcall *)(uintptr_t, const char *);
 
         bool ReadCrouch(uintptr_t vars, int *position, uint8_t *crouching) {
@@ -227,7 +227,7 @@ namespace AvatarMP::Game {
         std::string gPhantomless;
         std::atomic<int> gPhantomlessVersion {0};
 
-        // 0x143DC1430(comp, false): the active key's phantom bodies out of the physics world.
+        // 0x143DC1410(comp, false): the active key's phantom bodies out of the physics world.
         bool PhantomsOff(uintptr_t controller) {
             __try {
                 const uintptr_t comp = *reinterpret_cast<const uintptr_t *>(controller + 0x588);
@@ -235,7 +235,7 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 using Enable_t = void(__fastcall *)(uintptr_t, bool);
-                reinterpret_cast<Enable_t>(gBase + 0x3DC1430)(comp, false);
+                reinterpret_cast<Enable_t>(gBase + 0x3DC1410)(comp, false);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -253,7 +253,7 @@ namespace AvatarMP::Game {
 
             // Play as human: our puppet's phantoms off, every frame (the game puts them back).
             if (const int version = gPhantomlessVersion.load(std::memory_order_relaxed); version > 0) {
-                static const bool enableOk = *reinterpret_cast<const uint64_t *>(gBase + 0x3DC1430) == 0x6C894818245C8948ULL;
+                static const bool enableOk = *reinterpret_cast<const uint64_t *>(gBase + 0x3DC1410) == 0x6C894818245C8948ULL;
                 uintptr_t npc = 0;
                 if (enableOk && ReadPointer(controller + kControllerAgent, &npc) && npc) {
                     thread_local std::unordered_map<uintptr_t, std::pair<int, bool>> phantomless;
@@ -403,8 +403,8 @@ namespace AvatarMP::Game {
     bool InitPuppetAnimation() {
         gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const auto target = FindPattern("48 8B C4 53 56 48 81 EC 98 00 00 00 8B");
-        if (target != gBase + 0x3AEA670) {
-            Core::Trace("anim: ClientNPCController::Update found at %p, expected %p: not hooked", reinterpret_cast<void *>(target), reinterpret_cast<void *>(gBase + 0x3AEA670));
+        if (target != gBase + 0x3AEA650) {
+            Core::Trace("anim: ClientNPCController::Update found at %p, expected %p: not hooked", reinterpret_cast<void *>(target), reinterpret_cast<void *>(gBase + 0x3AEA650));
             return false;
         }
         const auto status = MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&ControllerUpdate), reinterpret_cast<void **>(&ControllerUpdate_original));

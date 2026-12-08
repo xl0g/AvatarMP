@@ -17,9 +17,9 @@
 namespace AvatarMP::Game {
     namespace {
         // docs/re/human_looks.md
-        constexpr uintptr_t kBuildVisualRva  = 0x37A6D60; // client agent: build its visual (rig + dresser + graph list)
-        constexpr uintptr_t kStringAssignRva = 0x3299560; // (engine string*, const char*)
-        constexpr uintptr_t kStringFreeRva   = 0x3296FB0; // (engine string*)
+        constexpr uintptr_t kBuildVisualRva  = 0x37A6D40; // client agent: build its visual (rig + dresser + graph list)
+        constexpr uintptr_t kStringAssignRva = 0x3299580; // (engine string*, const char*)
+        constexpr uintptr_t kStringFreeRva   = 0x3296FD0; // (engine string*)
         constexpr uintptr_t kAllocRva        = 0x007CB70; // (size): the engine's heap, as its arrays grow
         constexpr uintptr_t kFreeRva         = 0x007CB90; // (pointer)
         constexpr uintptr_t kAgentEntity     = 0x28;      // entity object; its GUID at +0x18 (16 bytes)

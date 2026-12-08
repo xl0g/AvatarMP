@@ -13,7 +13,7 @@
 
 namespace AvatarMP::Game {
     namespace {
-        // EntityStates::SetBit(esm, u32 *outMask, u32 uid, const int *bit, bool on) 0x14295B880.
+        // EntityStates::SetBit(esm, u32 *outMask, u32 uid, const int *bit, bool on) 0x14295B8A0.
         using SetBit_t           = uintptr_t(__fastcall *)(uintptr_t, uint32_t *, uint32_t, const int *, bool);
         SetBit_t gSetBit         = nullptr;
         SetBit_t SetBit_original = nullptr;

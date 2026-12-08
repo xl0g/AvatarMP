@@ -49,8 +49,8 @@ namespace AvatarMP::Game {
             gResolved           = true;
             gBase               = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             const auto handler  = FindPattern("48 89 5C 24 20 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 30 4C");
-            gOnWeaponState      = handler == gBase + 0x3C92620 ? reinterpret_cast<OnWeaponState_t>(handler) : nullptr;
-            Core::Trace("weapon: remote OnWeaponState at %p (expected %p)", reinterpret_cast<void *>(handler), reinterpret_cast<void *>(gBase + 0x3C92620));
+            gOnWeaponState      = handler == gBase + 0x3C92600 ? reinterpret_cast<OnWeaponState_t>(handler) : nullptr;
+            Core::Trace("weapon: remote OnWeaponState at %p (expected %p)", reinterpret_cast<void *>(handler), reinterpret_cast<void *>(gBase + 0x3C92600));
         }
 
         bool ReadGuarded(uintptr_t agent, Weapon *out) {
@@ -261,9 +261,9 @@ namespace AvatarMP::Game {
                 for (uint32_t i = 0; i < count; ++i) {
                     char *entry = out->data() + at + i * kShotEntry;
                     // Hit entity: none. +0x60 is the reference object's vtable, kept: the game copies
-                    // the entry through it (zeroed, the copy crashed at 0x1431C4F56).
+                    // the entry through it (zeroed, the copy crashed at 0x1431C4F76).
                     std::memset(entry + 0x68, 0, 0x11);
-                    // +0xF0 is an object too (vtable first, copied through it at 0x143C92D0B): kept.
+                    // +0xF0 is an object too (vtable first, copied through it at 0x143C92CEB): kept.
                 }
                 return true;
             }
@@ -419,20 +419,20 @@ namespace AvatarMP::Game {
             }
         }
 
-        // What the handler checks first (docs/re/arrows.md, 0x1435B83F0): the shooter found from the
-        // record's id (0x1428E33A0 then 0x143686C90 on the context), and the weapon in its hands
-        // matching the record's weapon type (0x14244AFF0).
+        // What the handler checks first (docs/re/arrows.md, 0x1435B83D0): the shooter found from the
+        // record's id (0x1428E33C0 then 0x143686C70 on the context), and the weapon in its hands
+        // matching the record's weapon type (0x14244B010).
         using IdOf_t        = uintptr_t(__fastcall *)(const void *);
         using AgentOfId_t   = uintptr_t(__fastcall *)(uintptr_t, uintptr_t);
         using Compatible_t  = uint8_t(__fastcall *)(uintptr_t, const void *);
         bool Diagnose(uintptr_t context, const uint8_t *record, uintptr_t replica, uintptr_t *shooter, int *compatible) {
             __try {
-                const uintptr_t id = reinterpret_cast<IdOf_t>(gBase + 0x28E33A0)(record + 8);
-                *shooter           = reinterpret_cast<AgentOfId_t>(gBase + 0x3686C90)(*reinterpret_cast<const uintptr_t *>(context), id);
+                const uintptr_t id = reinterpret_cast<IdOf_t>(gBase + 0x28E33C0)(record + 8);
+                *shooter           = reinterpret_cast<AgentOfId_t>(gBase + 0x3686C70)(*reinterpret_cast<const uintptr_t *>(context), id);
                 const uintptr_t rw = *reinterpret_cast<const uintptr_t *>(replica + 0x250);
                 const uintptr_t h  = *reinterpret_cast<const uintptr_t *>(rw + 0x3E40);
                 const uintptr_t item = h ? *reinterpret_cast<const uintptr_t *>(h + 0x28) : 0;
-                *compatible        = item ? reinterpret_cast<Compatible_t>(gBase + 0x244AFF0)(item, record + 0x38) : -1;
+                *compatible        = item ? reinterpret_cast<Compatible_t>(gBase + 0x244B010)(item, record + 0x38) : -1;
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -548,23 +548,23 @@ namespace AvatarMP::Game {
         const auto shots  = FindPattern("4C 89 44 24 18 48 89 4C 24 08 55 53 56 57 41 56 48");
         const auto launch = FindPattern("48 89 54 24 10 48 89 4C 24 08 55 53 56 41 57 48 8D AC 24 F8");
         const auto play   = FindPattern("40 55 53 41 55 41 57 48 8D AC 24 B8 FE FF FF 48 81 EC 48 02 00 00 4C");
-        gOnShots          = play == gBase + 0x3C928E0 ? reinterpret_cast<OnShots_t>(play) : nullptr;
+        gOnShots          = play == gBase + 0x3C928C0 ? reinterpret_cast<OnShots_t>(play) : nullptr;
         bool ok           = gOnShots != nullptr;
-        if (shots == gBase + 0xEC5B90 && MH_CreateHook(reinterpret_cast<void *>(shots), reinterpret_cast<LPVOID>(&ShotsRequest), reinterpret_cast<void **>(&ShotsRequest_original)) == MH_OK) {
+        if (shots == gBase + 0xEC5BB0 && MH_CreateHook(reinterpret_cast<void *>(shots), reinterpret_cast<LPVOID>(&ShotsRequest), reinterpret_cast<void **>(&ShotsRequest_original)) == MH_OK) {
             MH_EnableHook(reinterpret_cast<void *>(shots));
         }
         else {
             ok = false;
         }
-        if (launch == gBase + 0xEC09F0 && MH_CreateHook(reinterpret_cast<void *>(launch), reinterpret_cast<LPVOID>(&LaunchRequest), reinterpret_cast<void **>(&LaunchRequest_original)) == MH_OK) {
+        if (launch == gBase + 0xEC0A10 && MH_CreateHook(reinterpret_cast<void *>(launch), reinterpret_cast<LPVOID>(&LaunchRequest), reinterpret_cast<void **>(&LaunchRequest_original)) == MH_OK) {
             MH_EnableHook(reinterpret_cast<void *>(launch));
         }
         const auto launched = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 56 48 8D A8 98");
-        if (launched == gBase + 0x35B83F0 && MH_CreateHook(reinterpret_cast<void *>(launched), reinterpret_cast<LPVOID>(&OnLaunched), reinterpret_cast<void **>(&OnLaunched_original)) == MH_OK) {
+        if (launched == gBase + 0x35B83D0 && MH_CreateHook(reinterpret_cast<void *>(launched), reinterpret_cast<LPVOID>(&OnLaunched), reinterpret_cast<void **>(&OnLaunched_original)) == MH_OK) {
             MH_EnableHook(reinterpret_cast<void *>(launched));
         }
-        const auto slotSetter = FindPattern("E9 ? ? ? ? 08 07 CC");
-        gSetWeaponSlot        = slotSetter == gBase + 0x28283B0 ? reinterpret_cast<SetWeaponSlot_t>(slotSetter) : nullptr;
+        const auto slotSetter = FindPattern("E9 ? ? ? ? 97 CC 42 A1");
+        gSetWeaponSlot        = slotSetter == gBase + 0x28283D0 ? reinterpret_cast<SetWeaponSlot_t>(slotSetter) : nullptr;
         Core::Trace("weapon: arrows handler %p (hooked %s), weapon slot setter %p", reinterpret_cast<void *>(launched), OnLaunched_original ? "yes" : "no", reinterpret_cast<void *>(gSetWeaponSlot));
         Core::Trace("weapon: shots handler %p, launch handler %p, remote OnShots %p: %s", reinterpret_cast<void *>(shots), reinterpret_cast<void *>(launch), reinterpret_cast<void *>(play), ok ? "ready" : "NOT ready");
         return ok;

@@ -121,7 +121,7 @@ namespace AvatarMP::Game {
         }
 
         using Pass12_t = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-        // The cast of a projectile (0x1428BE480): our arrows' end checked against the characters.
+        // The cast of a projectile (0x1428BE4A0): our arrows' end checked against the characters.
         Pass12_t Filter_original = nullptr;
 
         void CheckArrowHit(uintptr_t projectile, uintptr_t results, uintptr_t outIndex);
@@ -132,8 +132,8 @@ namespace AvatarMP::Game {
             return result;
         }
 
-        // Client agents (vtable 0x146193A80) use the plain faction checks (0x141DABA10 friendly,
-        // 0x141DABA90 hostile): between our replica and another player's, the shooter's game
+        // Client agents (vtable 0x146193A80) use the plain faction checks (0x141DABA30 friendly,
+        // 0x141DABAB0 hostile): between our replica and another player's, the shooter's game
         // skipped blood, impacts and arrow hits. Pointers only, no lock: called very often.
         constexpr int kClientSlots = 32;
         std::atomic<uintptr_t> gClientLocal {0};
@@ -241,14 +241,14 @@ namespace AvatarMP::Game {
         Relation_t ClientFriendly_original = nullptr;
         Relation_t ClientHostile_original  = nullptr;
         // Only inside the shot impact effects (blood, impacts): an arrow of ours meeting a replica
-        // as an enemy on the client crashed the game (0x1415A1B85, 2026-11-17).
+        // as an enemy on the client crashed the game (0x1415A1BA5, 2026-11-17).
         thread_local bool tInImpactFx = false;
 
         std::atomic<int> gImpactTraces {0};
 
         bool __fastcall ClientFriendly(uintptr_t self, uintptr_t other) {
             // (Not inside our arrows' sweeps: our arrow then hit the replica on our client, and
-            // handling that hit crashed the game at 0x1415A1B85; see CheckArrowHit.)
+            // handling that hit crashed the game at 0x1415A1BA5; see CheckArrowHit.)
             if (tInImpactFx && IsClientPvpPair(self, other)) {
                 if (gImpactTraces.fetch_add(1) < 10) {
                     Core::Trace("pvp: shot impact on another player's character: shown as an enemy's");
@@ -262,7 +262,7 @@ namespace AvatarMP::Game {
             return tInImpactFx && IsClientPvpPair(self, other) ? true : ClientHostile_original(self, other);
         }
 
-        // Client ShotImpactFx 0x144006860 (stack arguments passed through).
+        // Client ShotImpactFx 0x144006840 (stack arguments passed through).
         using ImpactFx_t           = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
         ImpactFx_t ImpactFx_original = nullptr;
 
@@ -280,12 +280,12 @@ namespace AvatarMP::Game {
             return result;
         }
 
-        // Hitscan hit -> damage event (0x1409A5E60): traced, to see hits on our characters of others.
+        // Hitscan hit -> damage event (0x1409A5E80): traced, to see hits on our characters of others.
         using HitDamage_t = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint8_t, uint8_t);
         HitDamage_t HitDamage_original = nullptr;
         std::atomic<int> gHitTraces {0};
 
-        // The amount of a hitscan hit (0x140909700, or 0x140909650 for another kind of weapon),
+        // The amount of a hitscan hit (0x140909720, or 0x140909670 for another kind of weapon),
         // stored at event+0x64: scaled while HitDamage runs for our shot on another player's character.
         std::atomic<float> gShotScale {0.3f}; // the server's rules (SetPvpRules)
         thread_local bool tScaleShot = false;
@@ -431,7 +431,7 @@ namespace AvatarMP::Game {
             return std::find(gCharacterAgents.begin(), gCharacterAgents.end(), agent) != gCharacterAgents.end();
         }
 
-        // SkipDowned(agent) 0x141F6E410: false lets an agent at zero health go down instead of dying.
+        // SkipDowned(agent) 0x141F6E430: false lets an agent at zero health go down instead of dying.
         using SkipDowned_t                = bool(__fastcall *)(uintptr_t);
         SkipDowned_t SkipDowned_original  = nullptr;
         // Only for the server character: the replica is let die on its side (player_clone.cpp), the
@@ -529,38 +529,38 @@ namespace AvatarMP::Game {
         const auto health = FindPattern("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 40 4C 8B 51");
         const auto kill   = FindPattern("40 53 48 83 EC 20 48 8B D9 45 33 C0 48 8B 89");
         const auto downed = FindPattern("40 53 48 83 EC 30 48 8B D9 0F 29 74 24 20 48 8B 49 08 48 8D");
-        gSetDowned        = downed == gBase + 0x9D76C0 ? reinterpret_cast<SetDowned_t>(downed) : nullptr;
-        gSetHealth        = health == gBase + 0x9D7A80 ? reinterpret_cast<SetHealth_t>(health) : nullptr;
-        gKill             = kill == gBase + 0xD13CB0 ? reinterpret_cast<Kill_t>(kill) : nullptr;
+        gSetDowned        = downed == gBase + 0x9D76E0 ? reinterpret_cast<SetDowned_t>(downed) : nullptr;
+        gSetHealth        = health == gBase + 0x9D7AA0 ? reinterpret_cast<SetHealth_t>(health) : nullptr;
+        gKill             = kill == gBase + 0xD13CD0 ? reinterpret_cast<Kill_t>(kill) : nullptr;
         Core::Trace("pvp: SetHealth %p, Kill %p", reinterpret_cast<void *>(gSetHealth), reinterpret_cast<void *>(gKill));
         // Our characters go down instead of dying (docs/re/respawn.md 3.1).
         const auto skipDowned = FindPattern("48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 48 8B EC 48 83 EC 60 83");
-        const bool downOk     = skipDowned == gBase + 0x1F6E410 && gSetDowned
+        const bool downOk     = skipDowned == gBase + 0x1F6E430 && gSetDowned
                             && MH_CreateHook(reinterpret_cast<void *>(skipDowned), reinterpret_cast<LPVOID>(&SkipDowned), reinterpret_cast<void **>(&SkipDowned_original)) == MH_OK
                             && MH_EnableHook(reinterpret_cast<void *>(skipDowned)) == MH_OK;
         Core::Trace("pvp: characters go down instead of dying: %s", downOk ? "hooked" : "NOT hooked");
         // Server relations: our character and another player's are not friends (damage allowed).
         const auto friendly   = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 84 C0 75 35 48 8B 8B 90 06 00 00");
-        const bool friendlyOk = friendly == gBase + 0xD130A0
+        const bool friendlyOk = friendly == gBase + 0xD130C0
                                 && MH_CreateHook(reinterpret_cast<void *>(friendly), reinterpret_cast<LPVOID>(&IsFriendly), reinterpret_cast<void **>(&IsFriendly_original)) == MH_OK;
         // Gun hits: who we hit, and their damage scaled between players. Prologues checked in place:
         // sub rsp,48h / push rbx; sub rsp,30h.
         const auto hit   = FindPattern("4C 89 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 48 8D AC 24 50 C0 FF FF");
-        const bool hitOk = hit == gBase + 0x9A5E60
+        const bool hitOk = hit == gBase + 0x9A5E80
                            && MH_CreateHook(reinterpret_cast<void *>(hit), reinterpret_cast<LPVOID>(&HitDamage), reinterpret_cast<void **>(&HitDamage_original)) == MH_OK;
-        const bool amountOk = *reinterpret_cast<const uint32_t *>(gBase + 0x909700) == 0x48EC8348 && *reinterpret_cast<const uint32_t *>(gBase + 0x909650) == 0x83485340
-                              && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909700), reinterpret_cast<LPVOID>(&Amount), reinterpret_cast<void **>(&Amount_original)) == MH_OK
-                              && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909650), reinterpret_cast<LPVOID>(&AmountB), reinterpret_cast<void **>(&AmountB_original)) == MH_OK;
+        const bool amountOk = *reinterpret_cast<const uint32_t *>(gBase + 0x909720) == 0x48EC8348 && *reinterpret_cast<const uint32_t *>(gBase + 0x909670) == 0x83485340
+                              && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909720), reinterpret_cast<LPVOID>(&Amount), reinterpret_cast<void **>(&Amount_original)) == MH_OK
+                              && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909670), reinterpret_cast<LPVOID>(&AmountB), reinterpret_cast<void **>(&AmountB_original)) == MH_OK;
         // Arrows: the cast of our client's projectiles (CheckArrowHit).
         const auto filter   = FindPattern("48 8B C4 4C 89 40 18 48 89 48 08 55 57 48 8D A8 C8 FC FF FF");
-        const bool filterOk = filter == gBase + 0x28BE480
+        const bool filterOk = filter == gBase + 0x28BE4A0
                               && MH_CreateHook(reinterpret_cast<void *>(filter), reinterpret_cast<LPVOID>(&Filter), reinterpret_cast<void **>(&Filter_original)) == MH_OK;
         // Blood and impacts on other players' characters: enemies on the client, inside the shot
         // impact effects only.
         const auto cFriendly = FindPattern("48 83 EC 28 48 3B CA 75 07 B0");
         const auto cHostile  = FindPattern("48 83 EC 28 48 3B CA 75 07 32 C0 48 83 C4 28 C3 48 8B 89 88 04 00 00 48 8B 92 88 04 00 00 48 85 C9 74 42");
         const auto impact    = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 28");
-        const bool impactOk  = cFriendly == gBase + 0x1DABA10 && cHostile == gBase + 0x1DABA90 && impact == gBase + 0x4006860
+        const bool impactOk  = cFriendly == gBase + 0x1DABA30 && cHostile == gBase + 0x1DABAB0 && impact == gBase + 0x4006840
                               && MH_CreateHook(reinterpret_cast<void *>(impact), reinterpret_cast<LPVOID>(&ImpactFx), reinterpret_cast<void **>(&ImpactFx_original)) == MH_OK
                               && MH_CreateHook(reinterpret_cast<void *>(cFriendly), reinterpret_cast<LPVOID>(&ClientFriendly), reinterpret_cast<void **>(&ClientFriendly_original)) == MH_OK
                               && MH_CreateHook(reinterpret_cast<void *>(cHostile), reinterpret_cast<LPVOID>(&ClientHostile), reinterpret_cast<void **>(&ClientHostile_original)) == MH_OK;

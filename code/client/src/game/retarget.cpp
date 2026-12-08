@@ -26,7 +26,7 @@ namespace AvatarMP::Game {
         constexpr uintptr_t kCharState     = 0x1A8; // agent -> char state
         constexpr uintptr_t kPose          = 0x4F8; // char state -> bone matrices
         constexpr uintptr_t kHolder        = 0x850; // agent: embedded object, vf0 -> skeleton holder
-        constexpr uintptr_t kSkeletonOfRva = 0x2D5E740; // (holder, 0) -> skeleton resource
+        constexpr uintptr_t kSkeletonOfRva = 0x2D5E760; // (holder, 0) -> skeleton resource
         constexpr uintptr_t kSectorScaleRva = 0x60C1C8C; // float: a sector unit in metres
 
         struct Pair {
@@ -127,20 +127,20 @@ namespace AvatarMP::Game {
             return true;
         }
 
-        // A bone's index by name, the game's own lookup (0x143DF0520 on the agent's pose), or -1.
+        // A bone's index by name, the game's own lookup (0x143DF0500 on the agent's pose), or -1.
         int BoneIndex(uintptr_t agent, const char *name) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
                 const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + kCharState);
                 const uintptr_t pose  = state ? *reinterpret_cast<const uintptr_t *>(state + kPose) : 0;
-                return pose ? reinterpret_cast<int(__fastcall *)(uintptr_t, const char *)>(base + 0x3DF0520)(pose, name) : -1;
+                return pose ? reinterpret_cast<int(__fastcall *)(uintptr_t, const char *)>(base + 0x3DF0500)(pose, name) : -1;
             }
             __except (AVATARMP_EXCEPT) {
                 return -1;
             }
         }
 
-        // The skeleton's rest local transforms (*(res+0x2840), 4x4 per bone, 0x143D99B10) as rotations.
+        // The skeleton's rest local transforms (*(res+0x2840), 4x4 per bone, 0x143D99AF0) as rotations.
         bool ReadRestMatrices(uintptr_t agent, std::vector<float> &out, uint32_t count) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             const float *rest    = nullptr;
@@ -298,7 +298,7 @@ namespace AvatarMP::Game {
 
     // --- The animated pose: the animation instance's local pose after its evaluation ---
     namespace {
-        constexpr uintptr_t kEvalRva          = 0x18CDB90; // (instance, frame, ...) per character, job thread
+        constexpr uintptr_t kEvalRva          = 0x18CDBB0; // (instance, frame, ...) per character, job thread
         constexpr uint8_t kEvalStart[]        = {0x48, 0x8B, 0xC4, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00};
         // instance: {vec4* data; u32 count} each, per bone: +0x1410 translations, +0x1420 rotations
         // (unit quaternions, w first), +0x1430 scales (read live, 2026-11-27).
@@ -372,7 +372,7 @@ namespace AvatarMP::Game {
             }
         }
 
-        // The skeleton's parent list, the game's (0x14181C1F0 on the skeleton resource, which is the
+        // The skeleton's parent list, the game's (0x14181C210 on the skeleton resource, which is the
         // animation instance here): *(instance+0x60)+0x80 = {int16 *parents; u32 count}, -1 the root.
         bool ParentsRaw(uintptr_t instance, const int16_t **data, uint32_t *count) {
             __try {
@@ -988,7 +988,7 @@ namespace AvatarMP::Game {
         std::atomic<bool> gServerFollow {true};     // retarget server on|off: the human's server agent placed on us
         std::atomic<bool> gHoldAim {true};          // retarget aim on|off: the NPC's aim/look vectors held ahead
 
-        constexpr uintptr_t kGraphEvalRva   = 0x18CDDA0; // (graph, context, pose = instance+0x11F0, ...)
+        constexpr uintptr_t kGraphEvalRva   = 0x18CDDC0; // (graph, context, pose = instance+0x11F0, ...)
         constexpr uint8_t kGraphEvalStart[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x55, 0x53, 0x41, 0x56};
         constexpr uintptr_t kInstancePose   = 0x11F0;
         using GraphEval_t                   = char(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
@@ -1003,7 +1003,7 @@ namespace AvatarMP::Game {
             return result;
         }
 
-        // Right after the graph's evaluation into the instance's pose (0x1418CDDA0), before the
+        // Right after the graph's evaluation into the instance's pose (0x1418CDDC0), before the
         // instance's post-processing (helper bones, IK): the source's pose kept, the target's written,
         // so the target's twist and bend bones are worked out from the rotations it is given.
         void ApplyAfterGraph(uintptr_t instance) {
@@ -1144,7 +1144,7 @@ namespace AvatarMP::Game {
             }
         }
 
-        // The agent's animation instance as the game gets it (0x143794440): its client controller
+        // The agent's animation instance as the game gets it (0x143794420): its client controller
         // *(agent+0x388), virtual +0x158(controller, &out).
         uintptr_t InstanceOf(uintptr_t agent) {
             __try {
@@ -1246,7 +1246,7 @@ namespace AvatarMP::Game {
 
     namespace {
 
-        // A physics component's key map (0x143E04AE0, read as the game does): the entry of `key`, or -1.
+        // A physics component's key map (0x143E04AC0, read as the game does): the entry of `key`, or -1.
         // The chain walk is bounded: the game fills these maps on its own threads, and a walk caught in
         // the middle followed a broken chain for ever (the game server's tick hung in it, issue #1).
         int FindPhysicsKey(uintptr_t map, uint32_t key) {
@@ -1270,8 +1270,8 @@ namespace AvatarMP::Game {
 
         // The follower's phantom bodies out of the physics world (docs/re/play_as_human.md 8.3): they
         // pushed our character back in a loop. Done every tick: a key change (stance) puts them back.
-        // What 0x143DC1430(physics, false) does, with the bounded lookup above: the active key's bodies
-        // (maps +0x90 and +0x80, key +0xA0), each taken out by 0x143430790.
+        // What 0x143DC1410(physics, false) does, with the bounded lookup above: the active key's bodies
+        // (maps +0x90 and +0x80, key +0xA0), each taken out by 0x143430770.
         void DisablePhantoms(uintptr_t agent) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
@@ -1287,7 +1287,7 @@ namespace AvatarMP::Game {
                     return;
                 }
                 using TakeOut_t = void(__fastcall *)(uintptr_t);
-                const auto takeOut = reinterpret_cast<TakeOut_t>(base + 0x3430790);
+                const auto takeOut = reinterpret_cast<TakeOut_t>(base + 0x3430770);
                 for (const uintptr_t map : {physics + 0x90, physics + 0x80}) {
                     const int entry = FindPhysicsKey(map, key);
                     if (entry < 0) {
@@ -1313,14 +1313,14 @@ namespace AvatarMP::Game {
         void HideAgent(uintptr_t agent, bool hidden) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
-                reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t)>(base + 0x3819850)(agent, hidden ? 0 : 1);
+                reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t)>(base + 0x3819830)(agent, hidden ? 0 : 1);
             }
             __except (AVATARMP_EXCEPT) {
             }
         }
 
         // The Na'vi's own body hidden, what hangs from it (its weapon) left shown: the game's visibility
-        // switch for a render component (0x142D23870) without its walk over the attached children
+        // switch for a render component (0x142D23890) without its walk over the attached children
         // (*(rc+0x2D8)), which hid the weapon with the body (play_as_human.md 11.7).
         [[maybe_unused]] void HideBodyOnly(uintptr_t agent) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -1341,7 +1341,7 @@ namespace AvatarMP::Game {
                 *reinterpret_cast<uint8_t *>(rc + 0x10) &= 0x7F;
                 const uintptr_t scene = *reinterpret_cast<const uintptr_t *>(rc + 0x278);
                 if (scene) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t, uintptr_t, uint8_t)>(base + 0x2C2D460)(scene, rc, 0);
+                    reinterpret_cast<void(__fastcall *)(uintptr_t, uintptr_t, uint8_t)>(base + 0x2C2D480)(scene, rc, 0);
                 }
             }
             __except (AVATARMP_EXCEPT) {

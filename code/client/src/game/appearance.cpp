@@ -96,31 +96,31 @@ namespace AvatarMP::Game {
                 }
                 return found;
             };
-            gFn.setIsMale      = reinterpret_cast<SetIsMale_t>(check("SetIsMale", "48 89 5C 24 08 57 48 83 EC 20 48 8B 41 58 0F B6", 0xD71D30));
-            gFn.setFacialValue = reinterpret_cast<SetFacialValue_t>(check("SetFacialValue", "40 55 57 48 83 EC 38 83 3A 12 48 8B", 0xD710C0));
-            gFn.getFacialValue = reinterpret_cast<GetFacialValue_t>(check("GetFacialValue", "48 83 EC 28 48 8B 49 50 48 85 C9 74", 0xCF5AA0));
-            const uintptr_t profile = check("profile facial write", "48 89 5C 24 08 57 48 83 EC 30 48 63 02 0F 29 74", 0x10E1410);
+            gFn.setIsMale      = reinterpret_cast<SetIsMale_t>(check("SetIsMale", "48 89 5C 24 08 57 48 83 EC 20 48 8B 41 58 0F B6", 0xD71D50));
+            gFn.setFacialValue = reinterpret_cast<SetFacialValue_t>(check("SetFacialValue", "40 55 57 48 83 EC 38 83 3A 12 48 8B", 0xD710E0));
+            gFn.getFacialValue = reinterpret_cast<GetFacialValue_t>(check("GetFacialValue", "48 83 EC 28 48 8B 49 50 48 85 C9 74", 0xCF5AC0));
+            const uintptr_t profile = check("profile facial write", "48 89 5C 24 08 57 48 83 EC 30 48 63 02 0F 29 74", 0x10E1430);
             if (profile && MH_CreateHook(reinterpret_cast<void *>(profile), reinterpret_cast<LPVOID>(&ProfileFacialWrite), reinterpret_cast<void **>(&ProfileFacialWrite_original)) == MH_OK) {
                 MH_EnableHook(reinterpret_cast<void *>(profile));
             }
-            gFn.findType         = reinterpret_cast<FindType_t>(check("item DB lookup", "E9 ? ? ? ? CC CC CC CC CC CC CC CC CC CC CC 48 83 EC 08 44 8B 49 50", 0x23C0630));
-            gFn.setNotifications = reinterpret_cast<SetNotifications_t>(check("SetNotificationsEnabled", "4C 8D 49 28 88 91 21 02 00 00 4C 8D", 0xC06100));
-            gFn.makeItemInfo     = reinterpret_cast<MakeItemInfo_t>(check("MakeItemInfo", "48 89 11 41 8B 00 89 41 08 33 C0 89", 0x12976E0));
-            gFn.createItem       = reinterpret_cast<CreateItem_t>(check("CreateItemForAgent", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40 44 8B 05 ?", 0x14B1610));
-            gFn.addCtxInit       = reinterpret_cast<AddCtxInit_t>(check("AddCtxInit", "48 89 5C 24 08 57 48 83 EC 20 48 8B DA 48 8B F9 E8 ? ? ? ? 8B 03 48", 0x1B61BF0));
-            gFn.addItem          = reinterpret_cast<AddItem_t>(check("AddItem", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 48 8B F1 49 8B F8 48 8B CA", 0xA8A7F0));
-            gFn.findInPouch      = reinterpret_cast<FindInPouch_t>(check("find in pouch", "8B 02 49 8B D0 48 8B 4C C1 28 E9 ? ? ? ? CC 48 89 5C 24 08 48 89 6C", 0x28D5740));
-            gFn.isEquipped       = reinterpret_cast<IsEquipped_t>(check("is-equipped", "48 8B 42 08 44 8B 80 30 01 00 00 4E", 0x28F68F0));
-            gFn.markDirty        = reinterpret_cast<MarkDirty_t>(check("MarkDirty", "48 8B 01 C6 41 08 01 48 85 C0 74 13", 0x90A9B0));
+            gFn.findType         = reinterpret_cast<FindType_t>(check("item DB lookup", "E9 ? ? ? ? CC CC CC CC CC CC CC CC CC CC CC 48 83 EC 08 44 8B 49 50", 0x23C0650));
+            gFn.setNotifications = reinterpret_cast<SetNotifications_t>(check("SetNotificationsEnabled", "4C 8D 49 28 88 91 21 02 00 00 4C 8D", 0xC06120));
+            gFn.makeItemInfo     = reinterpret_cast<MakeItemInfo_t>(check("MakeItemInfo", "48 89 11 41 8B 00 89 41 08 33 C0 89", 0x1297700));
+            gFn.createItem       = reinterpret_cast<CreateItem_t>(check("CreateItemForAgent", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40 44 8B 05 ?", 0x14B1630));
+            gFn.addCtxInit       = reinterpret_cast<AddCtxInit_t>(check("AddCtxInit", "48 89 5C 24 08 57 48 83 EC 20 48 8B DA 48 8B F9 E8 ? ? ? ? 8B 03 48", 0x1B61C10));
+            gFn.addItem          = reinterpret_cast<AddItem_t>(check("AddItem", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 48 8B F1 49 8B F8 48 8B CA", 0xA8A810));
+            gFn.findInPouch      = reinterpret_cast<FindInPouch_t>(check("find in pouch", "8B 02 49 8B D0 48 8B 4C C1 28 E9 ? ? ? ? CC 48 89 5C 24 08 48 89 6C", 0x28D5760));
+            gFn.isEquipped       = reinterpret_cast<IsEquipped_t>(check("is-equipped", "48 8B 42 08 44 8B 80 30 01 00 00 4E", 0x28F6910));
+            gFn.markDirty        = reinterpret_cast<MarkDirty_t>(check("MarkDirty", "48 8B 01 C6 41 08 01 48 85 C0 74 13", 0x90A9D0));
             gFn.findOrCreate     = reinterpret_cast<FindOrCreate_t>(check("map find-or-create",
                 "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B F1 48 8B FA 48 83 C1 10 E8 ? ? ? ? 48 85 C0 74 13 48 8B 00 48 8B 5C 24 38 48 8B 74 24 40 48 83 C4 20 5F C3 48 8B 05 ? ? ? ? B2 01 48 89 6C 24 30 0F B7 88 D4 00 00 00 E8 ? ? ? ? 48 8B E8 ? ? ? ? AC",
-                0xC66CA0));
+                0xC66CC0));
             gFn.removeItem = reinterpret_cast<RemoveItem_t>(check("RemoveItem",
-                "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 40 49 8B F0 48 8B DA 4C 8B C2 48 8B F9 48 8D 54 24 68 E8 ? ? ? ? 4C 8B 43 08 48 8D 54 24 58 45 33 C9 C6 44 24 20 00 48 8B", 0xACE640));
+                "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 40 49 8B F0 48 8B DA 4C 8B C2 48 8B F9 48 8D 54 24 68 E8 ? ? ? ? 4C 8B 43 08 48 8D 54 24 58 45 33 C9 C6 44 24 20 00 48 8B", 0xACE660));
             gFn.assembledOf = reinterpret_cast<AssembledOf_t>(check("assembled type of a base",
-                "48 89 5C 24 08 57 48 83 EC 20 65 48 8B 04 25 58 00 00 00 48 8B F9 8B 15 ? ? ? ? 48 8B 1C D0 B8 EC 0E 00 00 80 3C 18 00 75 05 E8 ? ? ? ? 48 8B 0D ? ? ? ? 4C", 0x28CB020));
-            gFn.plainItem      = reinterpret_cast<PlainItem_t>(check("plain item create", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 48 8B F1 48 8B FA 48 8D 4C", 0x12D35D0));
-            gFn.buildAssembled = reinterpret_cast<BuildAssembled_t>(check("build assembled item", "48 89 5C 24 08 48 89 6C 24 10 56 57 41 56 48 83 EC 40 48 8B E9 ? ? ?", 0x12D5010));
+                "48 89 5C 24 08 57 48 83 EC 20 65 48 8B 04 25 58 00 00 00 48 8B F9 8B 15 ? ? ? ? 48 8B 1C D0 B8 EC 0E 00 00 80 3C 18 00 75 05 E8 ? ? ? ? 48 8B 0D ? ? ? ? 4C", 0x28CB040));
+            gFn.plainItem      = reinterpret_cast<PlainItem_t>(check("plain item create", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 48 8B F1 48 8B FA 48 8D 4C", 0x12D35F0));
+            gFn.buildAssembled = reinterpret_cast<BuildAssembled_t>(check("build assembled item", "48 89 5C 24 08 48 89 6C 24 10 56 57 41 56 48 83 EC 40 48 8B E9 ? ? ?", 0x12D5030));
             gBodyUsable          = gFn.setIsMale && gFn.setFacialValue && gFn.getFacialValue && ProfileFacialWrite_original;
             gItemsUsable = gFn.findType && gFn.setNotifications && gFn.makeItemInfo && gFn.createItem && gFn.addCtxInit && gFn.addItem && gFn.findInPouch && gFn.isEquipped;
             Core::Trace("look: body %s, items %s", gBodyUsable ? "usable" : "NOT usable", gItemsUsable ? "usable" : "NOT usable");
@@ -551,9 +551,9 @@ namespace AvatarMP::Game {
             const auto refill = FindPattern("40 53 48 83 EC 30 F3 0F 10 44 24 60 48 8B D9");
             // The add-N node's calls: GetWallet at +0x0D, SetReserve at +0x1B (rel32 after E8).
             const auto site = FindPattern("48 8B 9B 48 02 00 00 48 8B D6 48 8B CB E8 ? ? ? ? 4C 8B C6 48 8B CB 8D 14 28 E8");
-            gEnsureAmmo     = ensure == gBase + 0xEBF4C0 ? reinterpret_cast<EnsureAmmo_t>(ensure) : nullptr;
-            gRefillAll      = refill == gBase + 0xF1F5D0 ? reinterpret_cast<RefillAll_t>(refill) : nullptr;
-            if (site == gBase + 0xAE9AD7) {
+            gEnsureAmmo     = ensure == gBase + 0xEBF4E0 ? reinterpret_cast<EnsureAmmo_t>(ensure) : nullptr;
+            gRefillAll      = refill == gBase + 0xF1F5F0 ? reinterpret_cast<RefillAll_t>(refill) : nullptr;
+            if (site == gBase + 0xAE9AF7) {
                 gGetWallet  = reinterpret_cast<GetWallet_t>(site + 0x12 + *reinterpret_cast<const int32_t *>(site + 0x0E));
                 gSetReserve = reinterpret_cast<SetReserve_t>(site + 0x20 + *reinterpret_cast<const int32_t *>(site + 0x1C));
             }
@@ -672,9 +672,9 @@ namespace AvatarMP::Game {
             const auto find  = FindPattern("40 57 48 83 EC 50 48 8B 41 50");
             const auto clear = FindPattern("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 02 48 8D 79 10 33 DB 48");
             const auto dress = FindPattern("48 85 D2 0F 84 9E 01 00 00 53 57 41");
-            gFindOrCreateItem = find == gBase + 0x44270E0 ? reinterpret_cast<FindOrCreate2_t>(find) : nullptr;
-            gClearSlot        = clear == gBase + 0x3823300 ? reinterpret_cast<ClearSlot_t>(clear) : nullptr;
-            gDress            = dress == gBase + 0x3737D40 ? reinterpret_cast<Dress_t>(dress) : nullptr;
+            gFindOrCreateItem = find == gBase + 0x44270C0 ? reinterpret_cast<FindOrCreate2_t>(find) : nullptr;
+            gClearSlot        = clear == gBase + 0x38232e0 ? reinterpret_cast<ClearSlot_t>(clear) : nullptr;
+            gDress            = dress == gBase + 0x3737D20 ? reinterpret_cast<Dress_t>(dress) : nullptr;
             Core::Trace("look: client dressing: find-or-create %p, clear slot %p, dress %p", reinterpret_cast<void *>(gFindOrCreateItem), reinterpret_cast<void *>(gClearSlot), reinterpret_cast<void *>(gDress));
         }
 
@@ -694,13 +694,13 @@ namespace AvatarMP::Game {
         }
 
         // The client item registry of the replica's world: world = agent vfunc +0x108, registry =
-        // 0x1438DC890(world) (docs/re/remote_gear.md; the getter 0x141D76250 takes a component whose
+        // 0x1438DC870(world) (docs/re/remote_gear.md; the getter 0x141D76270 takes a component whose
         // +0x08 is the agent, not nothing).
         uintptr_t ClientItem(uintptr_t replica, const uint8_t *desc) {
             __try {
                 using World_t            = uintptr_t(__fastcall *)(uintptr_t);
                 const auto world         = reinterpret_cast<World_t>((*reinterpret_cast<void ***>(replica))[0x108 / sizeof(void *)])(replica);
-                const uintptr_t registry = world ? reinterpret_cast<GetRegistry_t>(gBase + 0x38DC890)(world) : 0;
+                const uintptr_t registry = world ? reinterpret_cast<GetRegistry_t>(gBase + 0x38DC870)(world) : 0;
                 return registry ? gFindOrCreateItem(registry, desc) : 0;
             }
             __except (AVATARMP_EXCEPT) {

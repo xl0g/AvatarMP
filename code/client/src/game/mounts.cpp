@@ -458,8 +458,8 @@ namespace AvatarMP::Game {
 
     namespace {
         // --- The ikran (docs/re/mounts_v3.md B) ---
-        // The unlocks are stats read through HasPerm (0x142A74DF0, ids 2/3: stats 0xE9/0xDD) and
-        // HasAbility (0x142A74E60, ids 0/1: 0xE8/0xDC): answered "yes" for the session, nothing written.
+        // The unlocks are stats read through HasPerm (0x142A74E10, ids 2/3: stats 0xE9/0xDD) and
+        // HasAbility (0x142A74E80, ids 0/1: 0xE8/0xDC): answered "yes" for the session, nothing written.
         using HasStat_t = bool(__fastcall *)(uintptr_t, int);
         HasStat_t HasPerm_original    = nullptr;
         HasStat_t HasAbility_original = nullptr;
@@ -478,8 +478,8 @@ namespace AvatarMP::Game {
             return HasAbility_original(self, id);
         }
 
-        // The call's placement check (0x140A9D370) refuses with code 7 ("unavailable in this area") when
-        // 0x14244BB50(agent, pos, 1) says the place is blocked: answered "not blocked" for that call only.
+        // The call's placement check (0x140A9D390) refuses with code 7 ("unavailable in this area") when
+        // 0x14244BB70(agent, pos, 1) says the place is blocked: answered "not blocked" for that call only.
         using Blocked_t                    = bool(__fastcall *)(uintptr_t, const float *, uint8_t);
         Blocked_t CallBlockedHere_original = nullptr;
         uintptr_t gPlacementCallSite       = 0;
@@ -491,7 +491,7 @@ namespace AvatarMP::Game {
             return CallBlockedHere_original(agent, position, flag);
         }
 
-        // CanCallMount(agent, int* type, u8 force) 0x14210BC80: also refuses in some areas ("unavailable
+        // CanCallMount(agent, int* type, u8 force) 0x14210BCA0: also refuses in some areas ("unavailable
         // in this area"): allowed everywhere for the session.
         using CanCallMount_t                  = bool(__fastcall *)(uintptr_t, int *, uint8_t);
         CanCallMount_t CanCallMount_original  = nullptr;
@@ -505,7 +505,7 @@ namespace AvatarMP::Game {
             return true;
         }
 
-        // The call's failure (0x140BF97B0(mc, code, extra), written to the replicated failure block):
+        // The call's failure (0x140BF97D0(mc, code, extra), written to the replicated failure block):
         // logged, to know which check refused ("unavailable in this area"...; mounts_v3.md 3.3).
         using CallFailure_t                 = void(__fastcall *)(uintptr_t, uintptr_t, uintptr_t);
         CallFailure_t CallFailure_original  = nullptr;
@@ -530,7 +530,7 @@ namespace AvatarMP::Game {
             CallFailure_original(mc, code, extra);
         }
 
-        // The game's own call (BansheeCallRequest 0x140B3D340, as the whistle's request): a 0x40-byte
+        // The game's own call (BansheeCallRequest 0x140B3D360, as the whistle's request): a 0x40-byte
         // request, kind at +0x28.
         using CallRequest_t          = void(__fastcall *)(uintptr_t, void *);
         CallRequest_t gCallRequest   = nullptr;
@@ -1080,15 +1080,15 @@ namespace AvatarMP::Game {
             }
             return found;
         };
-        gSpawnMount  = reinterpret_cast<SpawnMount_t>(check("SpawnMountForAgent thunk", "48 83 EC 48 41 8B 01 4C 8D 4C", 0xC0B3E0));
-        gMountUp     = reinterpret_cast<MountUp_t>(check("MountUp", "40 53 55 56 57 41 56 41 57 48 83 EC 58 41", 0xB7C270));
-        gDismount    = reinterpret_cast<Dismount_t>(check("Dismount", "48 89 5C 24 18 48 89 74 24 20 41 56 48 83 EC 30 48 8B", 0xAD50B0));
-        gCancelOrder = reinterpret_cast<CancelOrder_t>(check("CancelOrder", "85 D2 74 28 4C 8B 41 20 4D 85", 0x11CE3C0));
-        gSetRotation = reinterpret_cast<SetRotation_t>(check("Entity::SetRotation", "E9 ? ? ? ? 7D 4D A7 FD 46", 0x2E023D0));
-        gBansheeCall = reinterpret_cast<BansheeCall_t>(check("TriggerBansheeCall", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 50 48 8B EA 49", 0xC11830));
-        gSetMountState = reinterpret_cast<SetMountState_t>(check("SetMountState", "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8B 02 48 8B", 0xC06DC0));
-        gSetMountType = reinterpret_cast<SetMountType_t>(check("SetMountType", "40 55 48 83 EC 30 8B 02 48 8B", 0x295DC80));
-        const auto poseUpdate = check("RemotePose::Update", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 48 8B 49 08 E8 ? ? ? ? 45 33", 0x3CB5190);
+        gSpawnMount  = reinterpret_cast<SpawnMount_t>(check("SpawnMountForAgent thunk", "48 83 EC 48 41 8B 01 4C 8D 4C", 0xC0B400));
+        gMountUp     = reinterpret_cast<MountUp_t>(check("MountUp", "40 53 55 56 57 41 56 41 57 48 83 EC 58 41", 0xB7C290));
+        gDismount    = reinterpret_cast<Dismount_t>(check("Dismount", "48 89 5C 24 18 48 89 74 24 20 41 56 48 83 EC 30 48 8B", 0xAD50D0));
+        gCancelOrder = reinterpret_cast<CancelOrder_t>(check("CancelOrder", "85 D2 74 28 4C 8B 41 20 4D 85", 0x11CE3E0));
+        gSetRotation = reinterpret_cast<SetRotation_t>(check("Entity::SetRotation", "E9 ? ? ? ? 3A 44 A8 57 CA", 0x2E023F0));
+        gBansheeCall = reinterpret_cast<BansheeCall_t>(check("TriggerBansheeCall", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 50 48 8B EA 49", 0xC11850));
+        gSetMountState = reinterpret_cast<SetMountState_t>(check("SetMountState", "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8B 02 48 8B", 0xC06DE0));
+        gSetMountType = reinterpret_cast<SetMountType_t>(check("SetMountType", "40 55 48 83 EC 30 8B 02 48 8B", 0x295DCA0));
+        const auto poseUpdate = check("RemotePose::Update", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 48 8B 49 08 E8 ? ? ? ? 45 33", 0x3CB5170);
         // (The client-side riding hack: replaced by the server riding context, docs/re/mounts_v2.md.)
         constexpr bool kClientRidingHack = true; // installed; acts only for the fallback (gFallbackPuppetMounts)
         if (kClientRidingHack && poseUpdate && gSetMountType && MH_CreateHook(reinterpret_cast<void *>(poseUpdate), reinterpret_cast<LPVOID>(&RemotePoseUpdate), reinterpret_cast<void **>(&RemotePoseUpdate_original)) == MH_OK) {
@@ -1096,17 +1096,17 @@ namespace AvatarMP::Game {
         }
         Core::Trace("mount: remote riding %s", RemotePoseUpdate_original ? "hooked" : "NOT hooked");
         {
-            const uintptr_t perm = gBase + 0x2A74DF0, ability = gBase + 0x2A74E60, request = gBase + 0xB3D340, canCall = gBase + 0xC0E750;
+            const uintptr_t perm = gBase + 0x2A74E10, ability = gBase + 0x2A74E80, request = gBase + 0xB3D360, canCall = gBase + 0xC0E770;
             const bool unlockOk = PrologueIs(perm, "\x48\x83\xEC\x38\x48\x8B\x41\x08\x0F\x57\xC0", 11) && PrologueIs(ability, "\x40\x55\x48\x8B\xEC\x48\x83\xEC\x30\x48\x8B\x41\x08", 13)
                                   && MH_CreateHook(reinterpret_cast<void *>(perm), reinterpret_cast<LPVOID>(&HasPerm), reinterpret_cast<void **>(&HasPerm_original)) == MH_OK
                                   && MH_CreateHook(reinterpret_cast<void *>(ability), reinterpret_cast<LPVOID>(&HasAbility), reinterpret_cast<void **>(&HasAbility_original)) == MH_OK;
             // (CanCallMount left alone: it never refused, and dismounting stopped working with it hooked.)
-            const uintptr_t blocked = gBase + 0x244BB50;
-            gPlacementCallSite      = gBase + 0xA9D394;
+            const uintptr_t blocked = gBase + 0x244BB70;
+            gPlacementCallSite      = gBase + 0xA9D3B4;
             const bool areaOk       = PrologueIs(blocked, "\x48\x8B\xC4\x48\x89\x68\x18\x57\x48\x83\xEC\x70", 12) && PrologueIs(gPlacementCallSite - 5, "\xE8", 1)
                                 && MH_CreateHook(reinterpret_cast<void *>(blocked), reinterpret_cast<LPVOID>(&CallBlockedHere), reinterpret_cast<void **>(&CallBlockedHere_original)) == MH_OK;
             Core::Trace("mount: mount calls everywhere: %s", areaOk ? "yes" : "NOT hooked");
-            const uintptr_t failure = gBase + 0xBF97B0;
+            const uintptr_t failure = gBase + 0xBF97D0;
             const bool failureOk    = PrologueIs(failure, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x48\x89\x7C\x24\x20\x41\x56\x48\x83\xEC\x30", 26)
                                    && MH_CreateHook(reinterpret_cast<void *>(failure), reinterpret_cast<LPVOID>(&CallFailure), reinterpret_cast<void **>(&CallFailure_original)) == MH_OK;
             Core::Trace("mount: call failures %s", failureOk ? "logged" : "NOT hooked");

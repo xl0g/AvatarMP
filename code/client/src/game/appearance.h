@@ -93,7 +93,7 @@ namespace AvatarMP::Game {
     // its items are added with a reason the game does not replicate (loadout) and its gear swapped
     // as the crafting bench does, so its replica only sees equips (docs/re/remote_gear.md).
     // An outfit piece (vanity override, key 1..5) is drawn only over an assembled gear piece worn in
-    // its visual slot (the observer's override callback 0x143799CB0 skips a key without one; only
+    // its visual slot (the observer's override callback 0x143799C90 skips a key without one; only
     // item_gear_assembled_* carry visual keys 1..5). A look with outfit pieces for slots without a
     // gear base gets the first gear base of those slots added. Any thread (the catalog is read).
     Look BackOverrides(const Look &look);

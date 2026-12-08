@@ -29,8 +29,8 @@ namespace AvatarMP::Game {
     namespace {
         uintptr_t gBase = 0;
 
-        constexpr uintptr_t kLoadFileRva = 0x32E7410;
-        constexpr uintptr_t kStreamRva   = 0x027A800;
+        constexpr uintptr_t kLoadFileRva = 0x32E7430;
+        constexpr uintptr_t kStreamRva   = 0x027A820;
         constexpr unsigned kFromDisk     = 1u << 10;
         constexpr uintptr_t kNoMeshStreamingRva = 0x96A5389;
 
@@ -92,9 +92,9 @@ namespace AvatarMP::Game {
         }
 
         std::mutex gMutex;
-        // The texture cache (0x143076E80(out, path, flags, b), map 0x148E0CA38): flags bit 3 skips it and loads anew.
+        // The texture cache (0x143076EA0(out, path, flags, b), map 0x148E0CA38): flags bit 3 skips it and loads anew.
         // A served texture marked here is loaded anew on its next request (assets tint / reload).
-        constexpr uintptr_t kTextureGetRva = 0x3076E80;
+        constexpr uintptr_t kTextureGetRva = 0x3076EA0;
         constexpr unsigned kNoCache = 1u << 3;
         using TextureGet_t = int64_t *(__fastcall *)(int64_t *, const char *, uint64_t, uint8_t);
         TextureGet_t TextureGet_original = nullptr;
@@ -106,27 +106,27 @@ namespace AvatarMP::Game {
         std::unordered_set<std::string> gLogged;
         FILE *gLog = nullptr;
         std::string gDumpMatch; // normalized substring: the next loads of such paths written out
-        // Streams being dumped: everything the game reads from them (0x1432EF730) goes to their file.
+        // Streams being dumped: everything the game reads from them (0x1432EF750) goes to their file.
         std::unordered_map<uintptr_t, FILE *> gDumping;
         std::atomic<int> gDumpingCount {0}; // the read hook's only cost otherwise
-        constexpr uintptr_t kReadRva = 0x32EF730;
-        // Read(request, path, offset, size, to, ..., flags): the texture loader's mip reads, by path (0x14307C640).
-        constexpr uintptr_t kAsyncReadRva = 0x32E0BE0;
+        constexpr uintptr_t kReadRva = 0x32EF750;
+        // Read(request, path, offset, size, to, ..., flags): the texture loader's mip reads, by path (0x14307C660).
+        constexpr uintptr_t kAsyncReadRva = 0x32E0C00;
         using AsyncRead_t = void *(__fastcall *)(void *, const char *, uint32_t, uint32_t, void *, uint32_t, uint32_t);
         AsyncRead_t AsyncRead_original = nullptr;
-        // Every read by path picks its reader in the IO manager (vf+0x20, 0x1432C44A0: archive unless flags bit 10), then
-        // the reader opens the path (disk reader vf+0x18, 0x1432B5B50). The texture streamer's big mips come this way
-        // (0x143063290, 0x14307BC6A...), past LoadFile: our paths get the disk reader, and it opens our file.
-        constexpr uintptr_t kPickReaderRva = 0x32C44A0, kDiskOpenRva = 0x32B5B50;
+        // Every read by path picks its reader in the IO manager (vf+0x20, 0x1432C44C0: archive unless flags bit 10), then
+        // the reader opens the path (disk reader vf+0x18, 0x1432B5B70). The texture streamer's big mips come this way
+        // (0x1430632b0, 0x14307BC8A...), past LoadFile: our paths get the disk reader, and it opens our file.
+        constexpr uintptr_t kPickReaderRva = 0x32C44C0, kDiskOpenRva = 0x32B5B70;
         using PickReader_t = void *(__fastcall *)(void *, const char *, uint32_t);
         PickReader_t PickReader_original = nullptr;
         using DiskOpen_t = uint64_t(__fastcall *)(void *, const char *, uint32_t, uint32_t, void *, uint32_t, uint64_t, uint64_t);
         DiskOpen_t DiskOpen_original = nullptr;
-        constexpr uintptr_t kStreamCtorRva = 0x32924F0, kStreamDtorRva = 0x32979E0;
+        constexpr uintptr_t kStreamCtorRva = 0x3292510, kStreamDtorRva = 0x3297A00;
         using Read_t = bool(__fastcall *)(uintptr_t, void *, uint32_t);
         Read_t Read_original = nullptr;
 
-        // What LoadFile left in its stream (0x1432E7410, read from a file on disk): size +0x08, data +0x48.
+        // What LoadFile left in its stream (0x1432E7430, read from a file on disk): size +0x08, data +0x48.
         struct Loaded {
             uint32_t flags = 0;
             uint64_t size  = 0;
@@ -349,7 +349,7 @@ namespace AvatarMP::Game {
         const uintptr_t stream = FindPattern("44 88 44 24 18 48 89 54 24 10 48 89 4C 24 08 55 53 57");
         const uintptr_t flag   = FindPattern("C6 05 ?? ?? ?? ?? ?? 40 38 35");
         // Its anchor ("mov byte [flag], 1; cmp [..], sil") sits in a section our pattern scan does not cover in
-        // this build: the byte's own address then, read off the dump (0x14B190518 -> 0x1496A5389).
+        // this build: the byte's own address then, read off the dump (0x14B11064E -> 0x1496A5389).
         gNoMeshStreaming = flag ? reinterpret_cast<volatile uint8_t *>(flag + 7 + *reinterpret_cast<const int32_t *>(flag + 2))
                                 : reinterpret_cast<volatile uint8_t *>(gBase + kNoMeshStreamingRva);
         const bool loadOk = load == gBase + kLoadFileRva
@@ -419,7 +419,7 @@ namespace AvatarMP::Game {
     }
 
     namespace {
-        // A whole file of the game's, read as its texture loader does (0x14307C640): a stream made by its
+        // A whole file of the game's, read as its texture loader does (0x14307C660): a stream made by its
         // constructor, LoadFile, its size (+0x08), Read of all of it, its destructor.
         bool ReadWhole(const char *path, std::vector<uint8_t> &out) {
             alignas(16) uint8_t stream[0x100] {};

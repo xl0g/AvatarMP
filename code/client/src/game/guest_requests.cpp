@@ -19,7 +19,7 @@ namespace AvatarMP::Game {
     namespace {
         uintptr_t gBase = 0;
 
-        // What the dispatcher 0x142A73B80 hands a handler: who sent it, to whom, when.
+        // What the dispatcher 0x142A73BA0 hands a handler: who sent it, to whom, when.
         struct ReceiveContext {
             uint64_t source[2];
             uint64_t target[2];
@@ -50,7 +50,7 @@ namespace AvatarMP::Game {
         bool gUsable               = false;
 
         constexpr uintptr_t kOverrideMetaRva = 0x99A2310; // vanity override request (field +0x30: item type GUID)
-        constexpr uintptr_t kClearOverrideMetaRva = 0x99A23B0; // clear one override key (field +0x30: u8 key; handler 0x140D0C600, guest_requests_looks.md)
+        constexpr uintptr_t kClearOverrideMetaRva = 0x99A23B0; // clear one override key (field +0x30: u8 key; handler 0x140D0C620, guest_requests_looks.md)
         constexpr uintptr_t kEquipMetaRva    = 0x99A2220; // equip request (+0x30 instance GUID, +0x50 u8 equip)
         constexpr uintptr_t kDiscardMetaRva  = 0x99A20B0; // discard request (+0x30 instance GUID)
         constexpr uintptr_t kFacialMetaRva   = 0x99A0D30; // facial value request (+0x30 int type, +0x48 float)
@@ -69,16 +69,16 @@ namespace AvatarMP::Game {
                 Core::Trace("requests: %s %s", name, ok ? "found" : "NOT where expected");
                 return ok ? found : 0;
             };
-            gMsgCreate   = reinterpret_cast<MsgCreate_t>(gBase + 0x2A7BD90); // a VMProtect stub: by address
+            gMsgCreate   = reinterpret_cast<MsgCreate_t>(gBase + 0x2A7BDB0); // a VMProtect stub: by address
             // (Its pattern is not unique: a twin comes first. Its bytes are checked where it is.)
             {
-                const auto *at = reinterpret_cast<const uint8_t *>(gBase + 0x2A6AAB0);
+                const auto *at = reinterpret_cast<const uint8_t *>(gBase + 0x2A6AAD0);
                 const bool ok  = std::memcmp(at, "\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x20\x83\x79\x08\x00\x48\x8B\xFA\x48\x8B\xD9\x74\x71", 22) == 0;
                 Core::Trace("requests: handler map find %s", ok ? "found" : "NOT where expected");
-                gMapFind = ok ? reinterpret_cast<MapFind_t>(gBase + 0x2A6AAB0) : nullptr;
+                gMapFind = ok ? reinterpret_cast<MapFind_t>(gBase + 0x2A6AAD0) : nullptr;
             }
-            gValidate    = reinterpret_cast<Validate_t>(check("validator", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 81 08", 0x2A604E0));
-            gGrantVanity = reinterpret_cast<GrantVanity_t>(check("GrantVanity", "48 89 5C 24 20 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 F0 48 81 EC 10 01 00 00 4C 8B EA", 0xD08D80));
+            gValidate    = reinterpret_cast<Validate_t>(check("validator", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 8B 81 08", 0x2A60500));
+            gGrantVanity = reinterpret_cast<GrantVanity_t>(check("GrantVanity", "48 89 5C 24 20 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 F0 48 81 EC 10 01 00 00 4C 8B EA", 0xD08DA0));
             gUsable      = gMapFind && gValidate && gGrantVanity;
             return gUsable;
         }

@@ -59,7 +59,7 @@ namespace AvatarMP::Game {
         }
         // --- Portrait camera ---
 
-        constexpr uintptr_t kUpdateClientViewRva = 0x3680CC0;
+        constexpr uintptr_t kUpdateClientViewRva = 0x3680CA0;
         constexpr uintptr_t kDescriptor          = 0x000; // camera-to-world: right, up, forward, position rows
         constexpr uintptr_t kDescriptorSecond    = 0x120;
         constexpr uintptr_t kDescriptorLocal     = 0x0E4; // position less its sector (float[3])

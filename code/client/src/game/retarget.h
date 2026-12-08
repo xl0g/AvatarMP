@@ -8,7 +8,7 @@ namespace AvatarMP::Game {
     // `target` agent's animation update, each of its bones that has a namesake in `source`'s skeleton
     // takes the source bone's rotation; its position is the source bone's offset from the source pelvis
     // times `scale`, from the target's own pelvis. Client agents. target 0: off.
-    // Hooks the per-character animation evaluation (0x1418CDB90), where the retarget writes the local
+    // Hooks the per-character animation evaluation (0x1418CDBB0), where the retarget writes the local
     // rotations of the target's pose.
     bool InitRetarget();
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale);

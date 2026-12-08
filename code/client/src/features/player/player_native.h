@@ -12,7 +12,7 @@ namespace AvatarMP::Features::Player::Native {
     // off (the leave then forgets the character without native calls, R2 without the close).
     bool Resolve();
 
-    // The game's own flush of a client's packet list (0x1409D2250), the result released: our fake
+    // The game's own flush of a client's packet list (0x1409D2270), the result released: our fake
     // clients are in the world's client list, nobody else drains them (docs/re/fake_client_v2.md 1).
     bool Drain(uintptr_t client);
     // Packets waiting on that client (client+0x670), -1 unreadable.
@@ -26,7 +26,7 @@ namespace AvatarMP::Features::Player::Native {
     };
     // Step b of R1, with the T1 line in `trace`. Parks the persistence at 0xC if it is not.
     Gate CheckLeave(uintptr_t client, std::string &trace);
-    // Step c: client+0x80 = 13 and enter 13 (0x14092AE20), which takes the agent out of the world
+    // Step c: client+0x80 = 13 and enter 13 (0x14092AE40), which takes the agent out of the world
     // and releases the client's reference. T2: whether client+0xA0 is 0 afterwards.
     bool Close(uintptr_t client, std::string &trace);
     // T6: the character's GUID {kCharacterGuidTag, index} in the RogueServer's agent map (rs+0x3F0):
