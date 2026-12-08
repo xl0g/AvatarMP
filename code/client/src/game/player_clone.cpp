@@ -11,6 +11,8 @@
 #include "toggles.h"
 #include "pvp.h"
 #include "customization.h"
+#include "wallet.h"
+#include "inventory_watch.h"
 #include "server_world.h"
 #include "guest_movement.h"
 #include "guest_requests.h"
@@ -1705,6 +1707,8 @@ namespace AvatarMP::Game {
                     ProcessPvp(agent, pvp);
                 }
                 CustomizationServerTick(agent);
+                WalletServerTick(agent);
+                InventoryWatchServerTick(agent);
                 SummonPending(agent);
                 {
                     std::vector<LocalAction> actions;

@@ -302,6 +302,20 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(FromJson(args.GetIsolate(), list));
         }
 
+        // Inventory.call(op, args?) -> what the game module answers (Game::InventoryCall, JSON text parsed):
+        // new operations are added there, without a core change.
+        void InventoryCallNative(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 1 || !args[0]->IsString()) {
+                Throw(isolate, "Inventory.call: expected (op, args?)");
+                return;
+            }
+            const v8::String::Utf8Value op(isolate, args[0]);
+            const std::string json = args.Length() > 1 && !args[1]->IsUndefined() ? ToJson(isolate, args[1]).dump() : "null";
+            const auto answer      = nlohmann::json::parse(Game::InventoryCall(*op ? *op : "", json), nullptr, false);
+            args.GetReturnValue().Set(FromJson(isolate, answer.is_discarded() ? nlohmann::json() : answer));
+        }
+
         // No C++ exception may leave a native: unwinding through V8 and the CEF pump that runs it left
         // CEF broken for the session (every later pump faulted at libcef+4bf1d88). A JS error instead.
         template <v8::FunctionCallback Native>
@@ -334,7 +348,7 @@ namespace AvatarMP::Core::ScriptNatives {
         Object(isolate, context, "Human", {{"getParts", Guarded<GetParts>}, {"play", Guarded<Play>}, {"stop", Guarded<Stop>}, {"isPlaying", Guarded<IsPlaying>}});
         Object(isolate, context, "Camera", {{"portrait", Guarded<Portrait>}});
         Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});
-        Object(isolate, context, "Inventory", {{"captureHarvest", Guarded<CaptureHarvest>}, {"takeHarvests", Guarded<TakeHarvests>}});
+        Object(isolate, context, "Inventory", {{"captureHarvest", Guarded<CaptureHarvest>}, {"takeHarvests", Guarded<TakeHarvests>}, {"call", Guarded<InventoryCallNative>}});
         Trace("scripting: Character, Human, Camera, Hud and Inventory natives registered");
     }
 } // namespace AvatarMP::Core::ScriptNatives

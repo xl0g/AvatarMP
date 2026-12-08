@@ -18,6 +18,7 @@
 #include "game/appearance.h"
 #include "game/customization.h"
 #include "game/inventory_watch.h"
+#include "game/wallet.h"
 
 #include <algorithm>
 #include <array>
@@ -1541,6 +1542,23 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 for (const auto &h : Game::TakeHarvests()) {
                     Out("  %s x%u", h.item.c_str(), h.count);
                 }
+            }
+            else if (cmd == "wallet") {
+                // s wallet [filter]: our character's wallet amounts (game/wallet.h)
+                const std::string filter = words.size() > 1 ? words[1] : "";
+                int shown = 0;
+                for (const auto &w : Game::ReadWallet(ServerAgentOfLocal())) {
+                    if (filter.empty() || w.item.find(filter) != std::string::npos) {
+                        if (++shown <= 80) {
+                            Out("  %s %lld", w.item.c_str(), static_cast<long long>(w.amount));
+                        }
+                    }
+                }
+                Out("  %d shown", shown);
+            }
+            else if (cmd == "invcall" && words.size() > 1) {
+                // invcall <op>: what Inventory.call(op) answers the scripts (game/inventory_watch.h)
+                Out("  %s", Game::InventoryCall(words[1], "").c_str());
             }
             else if (cmd == "invwatch") {
                 Out("  %s", Game::DescribeInventoryWatch().c_str());

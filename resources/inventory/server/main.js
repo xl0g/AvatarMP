@@ -1,9 +1,13 @@
 // Inventory example - server script.
-// The server owns every player's items (inventory.db, one row per item and account). Clients only ask:
-//   inv:hello            -> inv:items, the whole list
-//   inv:harvest {items}  -> what the game would have given for a harvest (checked, then added)
-//   inv:drop {item, n}   -> taken out
-// "/give <item> [count]" in the chat: admins only (inventory.json beside the server: {"admins": [accountId]}).
+// The game plays as usual; the server checks and keeps what matters, like FiveM resources do. The client
+// reports every change of its character's items (Inventory.call("events")): the server keeps its own
+// count of the items it tracks (inventory.db) and checks each change:
+//   gains   - a harvest (reason 0x18) only for harvestable items, at a human rate; other gains are
+//             kept and logged with their reason, at most a few a minute
+//   uses    - eating, crafting, cooking take from the server's count; using more than the server knows
+//             is logged as a mismatch (and refused once the game's counts follow the server's)
+// The first time an account is seen, the game's counts of the tracked wallet items are taken as its
+// starting stock. "/give <item> [count]": admins only (inventory.json beside the server: {"admins": [...]}).
 
 const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
 const fs = process.getBuiltinModule("node:fs");
@@ -16,14 +20,30 @@ db.exec(`CREATE TABLE IF NOT EXISTS items (
     updated INTEGER NOT NULL,
     PRIMARY KEY (account, item)
 )`);
+db.exec(`CREATE TABLE IF NOT EXISTS accounts (
+    account  TEXT PRIMARY KEY,
+    imported INTEGER NOT NULL DEFAULT 0
+)`);
+db.exec(`CREATE TABLE IF NOT EXISTS log (
+    at      INTEGER NOT NULL,
+    account TEXT NOT NULL,
+    item    TEXT NOT NULL,
+    delta   INTEGER NOT NULL,
+    reason  INTEGER NOT NULL,
+    verdict TEXT NOT NULL
+)`);
 const selectItems = db.prepare("SELECT item, count FROM items WHERE account = ? AND count > 0 ORDER BY item");
 const selectCount = db.prepare("SELECT count FROM items WHERE account = ? AND item = ?");
 const addCount = db.prepare(`INSERT INTO items (account, item, count, updated) VALUES (?, ?, ?, ?)
     ON CONFLICT(account, item) DO UPDATE SET count = count + excluded.count, updated = excluded.updated`);
 const setCount = db.prepare("UPDATE items SET count = ?, updated = ? WHERE account = ? AND item = ?");
 const deleteItem = db.prepare("DELETE FROM items WHERE account = ? AND item = ?");
+const selectAccount = db.prepare("SELECT imported FROM accounts WHERE account = ?");
+const markImported = db.prepare("INSERT INTO accounts (account, imported) VALUES (?, 1) ON CONFLICT(account) DO UPDATE SET imported = 1");
+const writeLog = db.prepare("INSERT INTO log (at, account, item, delta, reason, verdict) VALUES (?, ?, ?, ?, ?, ?)");
 
 const MAX_STACK = 9999;
+const REASON = { harvest: 0x18, harvestAgent: 0x19, fieldCraft: 0x1a, assemblyCraft: 0x1b, quickSlot: 0x20, consume: 0x3a };
 
 function config() {
     try {
@@ -36,8 +56,10 @@ const isAdmin = (player) => !!player.accountId && (config().admins || []).includ
 
 // Item names the game uses: letters, digits, _ - . only.
 const isItemName = (v) => typeof v === "string" && v.length >= 3 && v.length <= 96 && /^[\w.\-]+$/.test(v);
-// What harvesting can give: the game's crafting, food and ammo materials.
-const HARVESTABLE = /^item_(craftingmaterial|ammocomponent|foodmaterial|food|ingredient)_/;
+// What the server keeps: materials, food and ingredients. (Ammunition is the game's for now.)
+const TRACKED = /^(item_craftingmaterial|item_ammocomponent|item_cookingingredient|item_foodmaterial|item_food|item_consumable|mount_food)_/;
+// What a harvest can give.
+const HARVESTABLE = /^(item_craftingmaterial|item_ammocomponent|item_cookingingredient|item_foodmaterial)_/;
 
 function send(player, event, data) {
     player.emit(event, JSON.stringify(data));
@@ -50,38 +72,106 @@ function items(account) {
 function sendItems(player) {
     if (player.accountId) send(player, "inv:items", { items: items(player.accountId) });
 }
-
+function countOf(account, item) {
+    const row = selectCount.get(account, item);
+    return row ? row.count : 0;
+}
 function add(account, item, count) {
-    const now = selectCount.get(account, item);
-    const room = MAX_STACK - (now ? now.count : 0);
-    const n = Math.max(0, Math.min(count, room));
+    const n = Math.max(0, Math.min(count, MAX_STACK - countOf(account, item)));
     if (n > 0) addCount.run(account, item, n, Date.now());
     return n;
 }
+// Takes up to count; returns how many were there.
 function take(account, item, count) {
-    const now = selectCount.get(account, item);
-    if (!now || now.count < count) return false;
-    if (now.count === count) deleteItem.run(account, item);
-    else setCount.run(now.count - count, Date.now(), account, item);
-    return true;
+    const now = countOf(account, item);
+    const n = Math.min(now, count);
+    if (n <= 0) return 0;
+    if (n === now) deleteItem.run(account, item);
+    else setCount.run(now - n, Date.now(), account, item);
+    return n;
 }
 
-// Harvests: at most 20 items in 10 s per player (a plant takes a few seconds to pick).
-const harvestLog = new Map(); // account -> [times]
-function harvestAllowed(account, n) {
+// Rates, per account: how many of a kind of gain in a sliding window.
+const windows = new Map(); // `${account}:${kind}` -> [times]
+function allow(account, kind, n, limit, ms) {
+    const key = `${account}:${kind}`;
     const now = Date.now();
-    const times = (harvestLog.get(account) || []).filter((t) => now - t < 10000);
-    if (times.length + n > 20) {
-        harvestLog.set(account, times);
+    const times = (windows.get(key) || []).filter((t) => now - t < ms);
+    if (times.length + n > limit) {
+        windows.set(key, times);
         return false;
     }
     for (let i = 0; i < n; i++) times.push(now);
-    harvestLog.set(account, times);
+    windows.set(key, times);
     return true;
 }
 
-Events.onClient("inv:hello", (player) => sendItems(player));
+function judge(account, e) {
+    const item = e.item, delta = e.delta, reason = e.reason;
+    if (delta > 0) {
+        if (reason === REASON.harvest) {
+            if (!HARVESTABLE.test(item) || delta > 10) return { verdict: "refused: not harvestable" };
+            if (!allow(account, "harvest", delta, 20, 10000)) return { verdict: "refused: harvesting too fast" };
+            return { verdict: "harvest", added: add(account, item, delta) };
+        }
+        if (!allow(account, "other", delta, 30, 60000)) return { verdict: `refused: too many gains (reason ${reason})` };
+        return { verdict: `gain (reason ${reason})`, added: add(account, item, delta) };
+    }
+    const wanted = -delta;
+    const taken = take(account, item, wanted);
+    if (taken < wanted) return { verdict: `MISMATCH: used ${wanted}, the server had ${taken} (reason ${reason})`, taken };
+    return { verdict: `used (reason ${reason})`, taken };
+}
 
+Events.onClient("inv:hello", (player, payload) => {
+    const account = player.accountId;
+    if (!account) return;
+    let data = {};
+    try {
+        data = payloadOf(payload);
+    } catch {}
+    // First time: the game's counts of the tracked wallet items are the starting stock.
+    const known = selectAccount.get(account);
+    if ((!known || !known.imported) && data.wallet && typeof data.wallet === "object" && Object.keys(data.wallet).length) {
+        let n = 0;
+        for (const [item, amount] of Object.entries(data.wallet)) {
+            const count = Math.floor(Number(amount) || 0);
+            if (isItemName(item) && TRACKED.test(item) && count > 0) n += add(account, item, Math.min(count, MAX_STACK)) ? 1 : 0;
+        }
+        markImported.run(account);
+        console.log(`[INVENTORY] ${account}: first visit, ${n} item kinds taken from the game as starting stock`);
+    }
+    sendItems(player);
+});
+
+Events.onClient("inv:events", (player, payload) => {
+    const account = player.accountId;
+    if (!account) return;
+    let list;
+    try {
+        list = payloadOf(payload).events;
+    } catch {
+        return;
+    }
+    if (!Array.isArray(list) || !list.length || list.length > 64) return;
+    const gained = [];
+    let changed = false;
+    for (const e of list) {
+        if (!e || !isItemName(e.item) || !TRACKED.test(e.item)) continue;
+        const delta = Math.trunc(Number(e.delta) || 0);
+        const reason = Math.trunc(Number(e.reason));
+        if (!delta || Math.abs(delta) > MAX_STACK) continue;
+        const result = judge(account, { item: e.item, delta, reason: Number.isFinite(reason) ? reason : -1 });
+        writeLog.run(Date.now(), account, e.item, delta, Number.isFinite(reason) ? reason : -1, result.verdict);
+        console.log(`[INVENTORY] ${account}: ${e.item} ${delta > 0 ? "+" : ""}${delta} -> ${result.verdict}`);
+        if (result.added) gained.push({ item: e.item, count: result.added });
+        if (result.added || result.taken) changed = true;
+    }
+    if (gained.length) send(player, "inv:gained", { items: gained });
+    if (changed) sendItems(player);
+});
+
+// Harvests from a client without Inventory.call (older client): checked the same way.
 Events.onClient("inv:harvest", (player, payload) => {
     const account = player.accountId;
     if (!account) return;
@@ -92,24 +182,17 @@ Events.onClient("inv:harvest", (player, payload) => {
         return;
     }
     if (!Array.isArray(list) || !list.length || list.length > 8) return;
-    const got = [];
+    const gained = [];
     for (const entry of list) {
-        const item = entry && entry.item;
-        const count = Math.floor(Number(entry && entry.count) || 0);
-        if (!isItemName(item) || !HARVESTABLE.test(item) || count < 1 || count > 10) {
-            console.log(`[INVENTORY] ${account}: refused harvest ${JSON.stringify(entry)}`);
-            continue;
-        }
-        if (!harvestAllowed(account, count)) {
-            console.log(`[INVENTORY] ${account}: harvesting too fast, ${item} x${count} refused`);
-            continue;
-        }
-        const n = add(account, item, count);
-        if (n) got.push({ item, count: n });
+        if (!entry || !isItemName(entry.item)) continue;
+        const delta = Math.floor(Number(entry.count) || 0);
+        if (delta < 1) continue;
+        const result = judge(account, { item: entry.item, delta, reason: REASON.harvest });
+        console.log(`[INVENTORY] ${account}: ${entry.item} +${delta} -> ${result.verdict}`);
+        if (result.added) gained.push({ item: entry.item, count: result.added });
     }
-    if (got.length) {
-        console.log(`[INVENTORY] ${account} harvested ${got.map((g) => `${g.item} x${g.count}`).join(", ")}`);
-        send(player, "inv:gained", { items: got });
+    if (gained.length) {
+        send(player, "inv:gained", { items: gained });
         sendItems(player);
     }
 });

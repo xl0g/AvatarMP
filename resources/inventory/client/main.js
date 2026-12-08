@@ -1,7 +1,7 @@
 // Inventory example - client script.
-// The game plays as usual; the server checks and keeps what matters. Each harvest the game gives is
-// reported (Inventory.captureHarvest) and the server checks it before keeping it (inv:items, shown with
-// F2 or "/inv").
+// The game plays as usual; the server checks and keeps what matters. Every change of the character's
+// items (harvests, eating, crafting) is reported; the server checks it and keeps its own count (inv:items,
+// shown with F2 or "/inv").
 
 const PAGE_URL = "fw://resources/inventory/client/inventory.html";
 
@@ -39,7 +39,6 @@ function open() {
     });
 }
 
-let answered = false;
 Events.on("inv:items", (payload) => {
     answered = true;
     items = parsed(payload).items || [];
@@ -67,26 +66,40 @@ Events.on("chatSend", (text) => {
     }
 });
 
-// Harvests: reported to the server as the game gives them.
-if (typeof Inventory !== "undefined") {
+// The character's item changes, reported for the server to check (Inventory.call: game/inventory_watch.h).
+// An older client without it reports harvests only.
+const hasCall = typeof Inventory !== "undefined" && typeof Inventory.call === "function";
+if (hasCall) {
+    setInterval(() => {
+        const events = Inventory.call("events");
+        for (let i = 0; events && i < events.length; i += 64) Events.emitServer("inv:events", { events: events.slice(i, i + 64) });
+    }, 500);
+} else if (typeof Inventory !== "undefined") {
     setInterval(() => {
         Inventory.captureHarvest(true); // again each time: a reloaded game module starts with it off
         const got = Inventory.takeHarvests();
         if (got && got.length) Events.emitServer("inv:harvest", { items: got.slice(0, 8) });
     }, 250);
 } else {
-    console.log("[INVENTORY] no Inventory native in this client: harvests not reported");
+    console.log("[INVENTORY] no Inventory native in this client: nothing reported");
 }
 
-// The list, asked until the server answers (it drops what comes before our player exists).
+// Hello: the list back, and the game's wallet (the starting stock of a first visit). Asked until the
+// server answers (it drops what comes before our player exists) and the wallet is read.
+let answered = false;
 let asked = 0;
+function hello() {
+    const wallet = hasCall ? Inventory.call("wallet") || {} : {};
+    if (hasCall && !Object.keys(wallet).length && asked < 6) return false; // the wallet not read yet
+    Events.emitServer("inv:hello", { wallet });
+    return true;
+}
 const ask = setInterval(() => {
-    if (answered || ++asked > 12) {
+    if (answered || ++asked > 24) {
         clearInterval(ask);
         return;
     }
-    Events.emitServer("inv:hello", {});
-}, 5000);
-Events.emitServer("inv:hello", {});
+    hello();
+}, 2500);
 
 console.log("[INVENTORY] client started");

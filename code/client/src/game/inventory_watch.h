@@ -20,6 +20,24 @@ namespace AvatarMP::Game {
     int HarvestCapture();
     // What was harvested since the last call.
     std::vector<HarvestedItem> TakeHarvests();
+    // Our character's inventory and wallet, as events for the server to check (resources/inventory): items
+    // added or taken (reason: the game's add/remove reason, docs/re/item_catalog.md 2.3) and wallet
+    // amounts changed (wallet: true, amount: the new count, reason -1).
+    struct InventoryEvent {
+        std::string item;
+        int64_t delta;
+        int64_t amount; // -1 when not known
+        uint32_t reason;
+        bool wallet;
+    };
+    // Game's server thread, every tick, with our character's server agent.
+    void InventoryWatchServerTick(uintptr_t localAgent);
+    // Any thread: the events since the last call.
+    std::vector<InventoryEvent> TakeInventoryEvents();
+    // The scripts' entry (Inventory.call(op, args)), answered as JSON text: "events" (TakeInventoryEvents),
+    // "wallet" ({item: amount}, as last read). New operations go here, in the game module.
+    std::string InventoryCall(const std::string &op, const std::string &args);
+
     // Counts so far (console "invwatch").
     std::string DescribeInventoryWatch();
 } // namespace AvatarMP::Game

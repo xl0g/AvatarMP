@@ -1,0 +1,241 @@
+#include <utils/safe_win32.h>
+
+#include "wallet.h"
+
+#include "core/crash.h"
+#include "core/trace.h"
+
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <atomic>
+#include <map>
+#include <mutex>
+
+namespace AvatarMP::Game {
+    namespace {
+        constexpr uintptr_t kServerRealmObject = 0x98ADBC0; // realm -> +0x218 item database
+        constexpr uintptr_t kAgentWallet       = 0x738;
+        constexpr uint32_t kMaxEntries         = 4096;
+
+        using Key = std::array<uint8_t, 16>;
+
+        struct RawEntry {
+            uint8_t key[16];
+            int64_t amount;
+        };
+
+        // The store's entries: *(store+0x18) -> +0x08 entry pointers, +0x10 count; entry +0x08 key, +0x18 amount.
+        uint32_t ReadEntries(uintptr_t agent, RawEntry *out, uint32_t max) {
+            uint32_t n = 0;
+            __try {
+                const uintptr_t store = agent ? *reinterpret_cast<const uintptr_t *>(agent + kAgentWallet) : 0;
+                const uintptr_t table = store ? *reinterpret_cast<const uintptr_t *>(store + 0x18) : 0;
+                if (!table) {
+                    return 0;
+                }
+                const uintptr_t array = *reinterpret_cast<const uintptr_t *>(table + 0x08);
+                const uint32_t count  = *reinterpret_cast<const uint32_t *>(table + 0x10);
+                for (uint32_t i = 0; array && i < count && n < max; ++i) {
+                    const uintptr_t entry = *reinterpret_cast<const uintptr_t *>(array + i * 8);
+                    if (!entry) {
+                        continue;
+                    }
+                    std::memcpy(out[n].key, reinterpret_cast<const void *>(entry + 0x08), 16);
+                    out[n].amount = *reinterpret_cast<const int64_t *>(entry + 0x18);
+                    ++n;
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+            return n;
+        }
+
+        // One item type: its wallet key, when its kind has stackable data (material, stackable, food, tool).
+        bool TypeKey(uintptr_t type, uint8_t *key, char *name, size_t size) {
+            __try {
+                const uint32_t kind = *reinterpret_cast<const uint32_t *>(type + 0x128);
+                if (kind != 0 && kind != 2 && kind != 3 && kind != 17) {
+                    return false;
+                }
+                const uintptr_t data = *reinterpret_cast<const uintptr_t *>(type + 0x1A8);
+                if (!data) {
+                    return false;
+                }
+                std::memcpy(key, reinterpret_cast<const void *>(data + 0x18), 16);
+                const char *text = *reinterpret_cast<const uint8_t *>(type + 0xA7) ? *reinterpret_cast<const char *const *>(type + 0x98) : reinterpret_cast<const char *>(type + 0x98);
+                size_t i         = 0;
+                for (; text && i + 1 < size && text[i]; ++i) {
+                    name[i] = text[i];
+                }
+                name[i] = 0;
+                return i > 0;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        bool Database(uintptr_t *array, uint32_t *count) {
+            __try {
+                const uintptr_t base  = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+                const uintptr_t realm = *reinterpret_cast<const uintptr_t *>(base + kServerRealmObject);
+                const uintptr_t db    = realm ? *reinterpret_cast<const uintptr_t *>(realm + 0x218) : 0;
+                if (!db) {
+                    return false;
+                }
+                *array = *reinterpret_cast<const uintptr_t *>(db + 0x08);
+                *count = *reinterpret_cast<const uint32_t *>(db + 0x10);
+                return *array && *count;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        uintptr_t TypeAt(uintptr_t array, uint32_t i) {
+            __try {
+                return *reinterpret_cast<const uintptr_t *>(array + i * 8);
+            }
+            __except (AVATARMP_EXCEPT) {
+                return 0;
+            }
+        }
+
+        std::mutex gNamesMutex; // gNames is built once, then only read
+        std::map<Key, std::string> gNames;
+        std::map<std::string, Key> gKeys;
+        std::atomic_bool gNamesBuilt {false};
+
+        void BuildNames() {
+            if (gNamesBuilt) {
+                return;
+            }
+            uintptr_t array = 0;
+            uint32_t count  = 0;
+            if (!Database(&array, &count)) {
+                return;
+            }
+            std::lock_guard lock(gNamesMutex);
+            for (uint32_t i = 0; i < count; ++i) {
+                const uintptr_t type = TypeAt(array, i);
+                Key key {};
+                char name[96];
+                if (type && TypeKey(type, key.data(), name, sizeof(name)) && key != Key {}) {
+                    gNames.emplace(key, name);
+                    gKeys.emplace(name, key);
+                }
+            }
+            gNamesBuilt = true;
+            Core::Trace("wallet: %zu item types with a wallet key", gNames.size());
+        }
+
+        std::string NameOf(const Key &key) {
+            std::lock_guard lock(gNamesMutex);
+            const auto it = gNames.find(key);
+            if (it != gNames.end()) {
+                return it->second;
+            }
+            char text[40] = "key:";
+            for (int i = 0; i < 16; ++i) {
+                std::snprintf(text + 4 + i * 2, 3, "%02x", key[i]);
+            }
+            return text;
+        }
+
+        // The tick's baseline (server thread) and the changes found (any thread, under the mutex).
+        uintptr_t gAgent = 0;
+        std::map<Key, int64_t> gLast;
+        ULONGLONG gReadAt = 0;
+        std::mutex gChangesMutex;
+        std::vector<WalletChange> gChanges;
+        std::vector<WalletAmount> gLastNamed; // under gChangesMutex
+
+        std::map<Key, int64_t> Snapshot(uintptr_t agent) {
+            static RawEntry entries[kMaxEntries];
+            const uint32_t n = ReadEntries(agent, entries, kMaxEntries);
+            std::map<Key, int64_t> out;
+            for (uint32_t i = 0; i < n; ++i) {
+                Key key;
+                std::memcpy(key.data(), entries[i].key, 16);
+                out[key] = entries[i].amount;
+            }
+            return out;
+        }
+    } // namespace
+
+    std::vector<WalletAmount> ReadWallet(uintptr_t agent) {
+        BuildNames();
+        std::vector<WalletAmount> out;
+        for (const auto &[key, amount] : Snapshot(agent)) {
+            out.push_back({NameOf(key), amount});
+        }
+        return out;
+    }
+
+    void WalletServerTick(uintptr_t localAgent) {
+        const ULONGLONG now = GetTickCount64();
+        if (now - gReadAt < 250) {
+            return;
+        }
+        gReadAt = now;
+        BuildNames();
+        auto current = Snapshot(localAgent);
+        {
+            std::vector<WalletAmount> named;
+            for (const auto &[key, amount] : current) {
+                named.push_back({NameOf(key), amount});
+            }
+            std::lock_guard lock(gChangesMutex);
+            gLastNamed.swap(named);
+        }
+        if (localAgent != gAgent || current.empty()) {
+            gAgent = localAgent;
+            gLast  = std::move(current);
+            return;
+        }
+        std::vector<WalletChange> found;
+        for (const auto &[key, amount] : current) {
+            const auto it        = gLast.find(key);
+            const int64_t before = it == gLast.end() ? 0 : it->second;
+            if (amount != before) {
+                found.push_back({NameOf(key), amount - before, amount});
+            }
+        }
+        for (const auto &[key, amount] : gLast) {
+            if (amount && !current.count(key)) {
+                found.push_back({NameOf(key), -amount, 0});
+            }
+        }
+        gLast = std::move(current);
+        if (found.empty()) {
+            return;
+        }
+        for (const auto &c : found) {
+            Core::Trace("wallet: %s %+lld (now %lld)", c.item.c_str(), static_cast<long long>(c.delta), static_cast<long long>(c.amount));
+        }
+        std::lock_guard lock(gChangesMutex);
+        for (auto &c : found) {
+            if (gChanges.size() < 1024) {
+                gChanges.push_back(std::move(c));
+            }
+        }
+    }
+
+    std::vector<WalletAmount> LastWallet() {
+        std::lock_guard lock(gChangesMutex);
+        return gLastNamed;
+    }
+
+    bool IsWalletItem(const std::string &item) {
+        std::lock_guard lock(gNamesMutex);
+        return gKeys.count(item) != 0;
+    }
+
+    std::vector<WalletChange> TakeWalletChanges() {
+        std::lock_guard lock(gChangesMutex);
+        std::vector<WalletChange> out;
+        out.swap(gChanges);
+        return out;
+    }
+} // namespace AvatarMP::Game

@@ -3,6 +3,7 @@
 #include "inventory_watch.h"
 
 #include "patterns.h"
+#include "wallet.h"
 
 #include "core/crash.h"
 #include "core/trace.h"
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -67,6 +69,39 @@ namespace AvatarMP::Game {
             return 1;
         }
 
+        // Our character's inventory (InventoryWatchServerTick): only its changes are events.
+        std::atomic<uintptr_t> gLocalInventory {0};
+        std::mutex gEventsMutex;
+        std::vector<InventoryEvent> gEvents;
+
+        // An item of ours added or taken: an event, unless its count lives in the wallet (the wallet's
+        // own changes are the events then: game/wallet.h).
+        // The last add of each wallet item by reason (its marker item): the wallet change that follows is
+        // given that reason (a harvest of a wallet item shows as a wallet change only).
+        struct LastAdd {
+            uint32_t reason;
+            ULONGLONG at;
+        };
+        std::map<std::string, LastAdd> gLastAdds; // under gEventsMutex
+
+        void Record(uintptr_t inventory, const Seen &seen, int64_t delta) {
+            if (!inventory || inventory != gLocalInventory.load()) {
+                return;
+            }
+            std::lock_guard lock(gEventsMutex);
+            if (IsWalletItem(seen.name)) {
+                if (delta > 0) {
+                    gLastAdds[seen.name] = {seen.reason, GetTickCount64()};
+                }
+                return;
+            }
+            if (gEvents.size() < 1024) {
+                gEvents.push_back({seen.name, delta, -1, seen.reason, false});
+            }
+        }
+
+        AddItem_t RemoveOne_original = nullptr; // RemoveOne(inventory, item, context) 0x140AAB840: eating a non-stackable
+
         uint8_t __fastcall AddItemHook(uintptr_t inventory, uintptr_t item, void *ctx) {
             // Described first: an item added to a stack it joins is gone afterwards.
             Seen seen {};
@@ -87,16 +122,13 @@ namespace AvatarMP::Game {
             ++gAdds;
             if (!described) {
                 ++gUndescribed;
+                return result;
             }
-            else if (gTraced.fetch_add(1) < 3000) {
+            if (result) {
+                Record(inventory, seen, static_cast<int64_t>(ItemCount(seen)));
+            }
+            if (gTraced.fetch_add(1) < 3000) {
                 Core::Trace("inventory add: %s (kind %u, pouch %u, reason 0x%X) to %p item %p -> %u", seen.name, seen.kind, seen.pouch, seen.reason, reinterpret_cast<void *>(inventory), reinterpret_cast<void *>(item), result);
-                if (seen.reason == 0x18) {
-                    char hex[24 * 9 + 1] {};
-                    for (int i = 0; i < 24; ++i) {
-                        std::snprintf(hex + i * 9, 10, "%08X ", seen.raw[i]);
-                    }
-                    Core::Trace("inventory add: item bytes %s", hex);
-                }
             }
             return result;
         }
@@ -104,14 +136,111 @@ namespace AvatarMP::Game {
         uint8_t __fastcall RemoveItemHook(uintptr_t inventory, uintptr_t item, void *ctx) {
             Seen seen {};
             ++gRemoves;
-            const bool known     = Describe(item, ctx, &seen) && gTraced.fetch_add(1) < 3000;
+            const bool described = Describe(item, ctx, &seen);
             const uint8_t result = RemoveItem_original(inventory, item, ctx);
-            if (known) {
+            if (described && result) {
+                Record(inventory, seen, -static_cast<int64_t>(ItemCount(seen)));
+            }
+            if (described && gTraced.fetch_add(1) < 3000) {
                 Core::Trace("inventory remove: %s (kind %u, pouch %u, reason 0x%X) from %p item %p -> %u", seen.name, seen.kind, seen.pouch, seen.reason, reinterpret_cast<void *>(inventory), reinterpret_cast<void *>(item), result);
             }
             return result;
         }
+
+        uint8_t __fastcall RemoveOneHook(uintptr_t inventory, uintptr_t item, void *ctx) {
+            Seen seen {};
+            const bool described = Describe(item, ctx, &seen);
+            const uint8_t result = RemoveOne_original(inventory, item, ctx);
+            if (described && result) {
+                Record(inventory, seen, -1);
+            }
+            if (described && gTraced.fetch_add(1) < 3000) {
+                Core::Trace("inventory remove one: %s (kind %u, pouch %u, reason 0x%X) from %p -> %u", seen.name, seen.kind, seen.pouch, seen.reason, reinterpret_cast<void *>(inventory), result);
+            }
+            return result;
+        }
+
+        bool ReadInventory(uintptr_t agent, uintptr_t *inventory) {
+            __try {
+                *inventory = agent ? *reinterpret_cast<const uintptr_t *>(agent + 0x210) : 0;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void AppendEscaped(std::string &out, const std::string &text) {
+            for (const char c : text) {
+                if (c == '"' || c == '\\') {
+                    out += '\\';
+                }
+                if (static_cast<unsigned char>(c) >= 0x20) {
+                    out += c;
+                }
+            }
+        }
     } // namespace
+
+    void InventoryWatchServerTick(uintptr_t localAgent) {
+        uintptr_t inventory = 0;
+        if (ReadInventory(localAgent, &inventory)) {
+            gLocalInventory = inventory;
+        }
+    }
+
+    std::vector<InventoryEvent> TakeInventoryEvents() {
+        std::vector<InventoryEvent> out;
+        {
+            std::lock_guard lock(gEventsMutex);
+            out.swap(gEvents);
+        }
+        const ULONGLONG now = GetTickCount64();
+        for (auto &c : TakeWalletChanges()) {
+            uint32_t reason = 0xFFFFFFFF;
+            if (c.delta > 0) {
+                std::lock_guard lock(gEventsMutex);
+                const auto it = gLastAdds.find(c.item);
+                if (it != gLastAdds.end() && now - it->second.at < 2000) {
+                    reason = it->second.reason;
+                    gLastAdds.erase(it);
+                }
+            }
+            out.push_back({std::move(c.item), c.delta, c.amount, reason, true});
+        }
+        return out;
+    }
+
+    std::string InventoryCall(const std::string &op, const std::string &) {
+        std::string out;
+        char number[64];
+        if (op == "events") {
+            out = "[";
+            bool first = true;
+            for (const auto &e : TakeInventoryEvents()) {
+                out += first ? "{\"item\":\"" : ",{\"item\":\"";
+                first = false;
+                AppendEscaped(out, e.item);
+                std::snprintf(number, sizeof(number), "\",\"delta\":%lld,\"amount\":%lld,\"reason\":%d,\"wallet\":%s}", static_cast<long long>(e.delta), static_cast<long long>(e.amount),
+                    e.reason == 0xFFFFFFFF ? -1 : static_cast<int>(e.reason), e.wallet ? "true" : "false");
+                out += number;
+            }
+            return out + "]";
+        }
+        if (op == "wallet") {
+            out = "{";
+            bool first = true;
+            for (const auto &w : LastWallet()) {
+                out += first ? "\"" : ",\"";
+                first = false;
+                AppendEscaped(out, w.item);
+                std::snprintf(number, sizeof(number), "\":%lld", static_cast<long long>(w.amount));
+                out += number;
+            }
+            return out + "}";
+        }
+        return "null";
+    }
 
     void SetHarvestCapture(int mode) {
         gHarvestMode = mode;
@@ -146,6 +275,10 @@ namespace AvatarMP::Game {
         void *remove = reinterpret_cast<void *>(FindPattern("48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 40 49 8B F0 48 8B DA 4C 8B C2 48 8B F9 48 8D 54 24 68 E8 ? ? ? ? 4C 8B 43 08 48 8D 54 24 58 45 33 C9 C6 44 24 20 00 48 8B"));
         const MH_STATUS removeStatus = remove ? MH_CreateHook(remove, reinterpret_cast<void *>(&RemoveItemHook), reinterpret_cast<void **>(&RemoveItem_original)) : MH_ERROR_NOT_EXECUTABLE;
         Core::Trace("inventory watch: RemoveItem at %p, hook %s", remove, removeStatus == MH_OK ? "made" : "FAILED");
+        void *one = reinterpret_cast<void *>(FindPattern("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 49 8B F0 48 8B FA 4C"));
+        const uintptr_t expected = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0xAAB840;
+        const MH_STATUS oneStatus = one && reinterpret_cast<uintptr_t>(one) == expected ? MH_CreateHook(one, reinterpret_cast<void *>(&RemoveOneHook), reinterpret_cast<void **>(&RemoveOne_original)) : MH_ERROR_NOT_EXECUTABLE;
+        Core::Trace("inventory watch: RemoveOne at %p (expected %p), hook %s", one, reinterpret_cast<void *>(expected), oneStatus == MH_OK ? "made" : "FAILED");
         return status == MH_OK;
     }
 } // namespace AvatarMP::Game
