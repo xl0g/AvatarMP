@@ -317,7 +317,7 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(FromJson(isolate, answer.is_discarded() ? nlohmann::json() : answer));
         }
 
-        // Map.teleportToMarker() -> a line saying what happens: our character teleported to the map's
+        // WorldMap.teleportToMarker() (not "Map": JavaScript's own) -> a line saying what happens: our character teleported to the map's
         // waypoint or last marker, on the ground (game/map_teleport.h).
         void TeleportToMarker(const v8::FunctionCallbackInfo<v8::Value> &args) {
             v8::Isolate *isolate = args.GetIsolate();
@@ -357,7 +357,7 @@ namespace AvatarMP::Core::ScriptNatives {
         Object(isolate, context, "Camera", {{"portrait", Guarded<Portrait>}});
         Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});
         Object(isolate, context, "Inventory", {{"captureHarvest", Guarded<CaptureHarvest>}, {"takeHarvests", Guarded<TakeHarvests>}, {"call", Guarded<InventoryCallNative>}});
-        Object(isolate, context, "Map", {{"teleportToMarker", Guarded<TeleportToMarker>}});
-        Trace("scripting: Character, Human, Camera, Hud, Inventory and Map natives registered");
+        Object(isolate, context, "WorldMap", {{"teleportToMarker", Guarded<TeleportToMarker>}});
+        Trace("scripting: Character, Human, Camera, Hud, Inventory and WorldMap natives registered");
     }
 } // namespace AvatarMP::Core::ScriptNatives
