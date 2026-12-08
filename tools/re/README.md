@@ -23,4 +23,7 @@ Without a dump, `python3 -I tools/re/symbolize.py <trace.log | crash .txt | addr
 `afop.exe+...` addresses of a trace or crash report from the names already in the repository
 (trace sets, code constants, docs/re): docs/design/crash_diagnostics.md.
 
+`python3 -I tools/re/mmb.py <file.mmb> [--check <file.cast>]` reads LOD0 positions, UV0 and triangles of
+a mesh file (docs/re/mmb_format.md).
+
 Redo the dump after every game update: addresses change, patterns should not.

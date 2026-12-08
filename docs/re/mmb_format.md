@@ -119,6 +119,40 @@ textured from 0.9 to 6 m; `--textures` writes its colour, mask and normal map to
 - A game module reload (deploy) forgets the served files: a mesh then streams its rest from the game's file
   (the cup's own LODs and textures mixed into ours). Map again and respawn after each deploy.
 
+## Reading LOD0 geometry (tools/re/mmb.py) [verified 2026-12-08]
+
+Checked on the player's body and head (`p_body_01_m.mmb`: Body, Tailhair; `p_head_01_m.mmb`: head, teeth,
+eyeLeft, eyeRight, eyeshell, eyelashes, eyeEdge) against a third-party Cast export of the same models:
+every mesh's LOD0 has the export's vertex and triangle counts, the same vertex order, the same triangles
+(winding reversed), UVs bit-equal and positions within 0.009 cm. `python3 -I tools/re/mmb.py <mmb> --check
+<cast>` repeats it.
+
+- Needs the whole file: LOD data lies past the first `size` bytes. In these files the last meshlet block ends
+  at the file's end. [verified]
+- LOD0 is the first LOD in the header (most vertices; its data is stacked last). [verified]
+- Its bytes start at field [6] (file offset): stream 0 there, stream 1 at `[6] + [4] - [3]`, indices at
+  `[6] + [5] - [3]`, [0] vertices, [1] indices (a triangle list). Both files: stream 0, stream 1 and indices
+  fill [7] exactly. [verified]
+- An attribute's place in its vertex: the sizes of the attributes declared before it in the same stream
+  (flag bit 7 = stream 1). Sizes met: 0x06 12, 0x08 8, 0x0B 8, 0x0E 4, 0x0F 4, 0x13 4, 0x3C 8, 0x3D 4.
+  Strides add up on all 9 meshes. [verified for 0x0B, 0x0E, 0x0F, 0x13, 0x3C, 0x3D; 0x06, 0x08 from the
+  writer]
+- Skinning in stream 0 varies: Body = 2 x 0x0B (semantic 2) + 2 x 0x0F (semantic 3), 32 bytes; head =
+  3 x 0x0E + 3 x 0x3C, 44 bytes; Tailhair 2 x 0x0B + 2 x 0x3C, 40 bytes. Weights/indices not decoded here.
+- Position 0x0B: int16 x, y, z, w; position = xyz / 32768 * w (w = 4 on every vertex of these files). The
+  export divides by 32767 (0.003 % larger); the game's 32768 is kept. Metres, Y up. [verified]
+- UV 0x13: int16 u, v divided by the uv set's f32 in the header's third u8-counted list (`list3`, one per
+  uv set): 32767 on all 9 meshes [verified]; 4096 on hair UV0 (`p_res_hair_03`), whose export's UVs reach
+  -8 [inferred: no matching file to compare]. V down, as Cast stores it.
+- Indices: u16, same vertex numbering as the export. 32-bit when the u32 before the counts (`x3`) is
+  non-zero [inferred from the parser, not seen].
+- To Cast space: `cast = 100 * (z, -x, y)`, triangle (a, b, c) -> (c, b, a). [verified]
+
+Still unknown: the first u8-counted list (`list1`, one f32 per uv set: 2.52 body, 0.87 / 4.22 hair, maybe a
+texel density); `list2` (one u32, not a sensible f32); the skin weight encodings; uv sets other than 0
+(read the same way, not compared); formats besides those above (the parser stops with an error on any
+other).
+
 ## Next
 
 1. The meshlet kinds 0x15/0x7 (words 1-2); the tent's Generic mesh again with [2] right.
