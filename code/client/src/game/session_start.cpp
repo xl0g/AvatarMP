@@ -198,7 +198,9 @@ namespace AvatarMP::Game {
                 if (!game) {
                     return;
                 }
-                if (const uintptr_t fe = *reinterpret_cast<const uintptr_t *>(game + 0xD0)) {
+                // The notice holds the boot until the save sync is over (core/baseline_save.h).
+                const uintptr_t fe = Core::BaselineSaveSettled() ? *reinterpret_cast<const uintptr_t *>(game + 0xD0) : 0;
+                if (fe) {
                     if (const auto flags = *reinterpret_cast<uint32_t *const *>(fe + 0xC50); flags && !(*flags & 0x1u)) {
                         *flags |= 0x1u;
                         Core::Trace("boot: notice screen marked as accepted");

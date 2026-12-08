@@ -13,4 +13,8 @@ namespace AvatarMP::Core {
     // Every slot the baseline (checked, nothing written: once the game has read its profiles, a slot
     // replaced under it made the load stop forever). A slot that is not is traced.
     bool BaselineSaveInPlace();
+    // The save sync is over: its write seen and undone, or 15 s without one (or no baseline). The boot
+    // waits for it before the menu, where the game reads its profiles (since the 2026-12-08 update the
+    // menu came at 4.6 s and the sync at 7 s: put back after the read, the load stopped in state 11).
+    bool BaselineSaveSettled();
 } // namespace AvatarMP::Core

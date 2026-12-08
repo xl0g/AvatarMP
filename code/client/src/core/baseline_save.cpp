@@ -2,6 +2,8 @@
 
 #include "baseline_save.h"
 
+#include <atomic>
+
 #include <tlhelp32.h>
 
 #include "project_path.h"
@@ -168,6 +170,7 @@ namespace AvatarMP::Core {
 
         std::vector<fs::path> gRoots;
         std::string gWanted;
+        std::atomic_bool gSettled {false};
     } // namespace
 
     void InstallBaselineSave() {
@@ -175,6 +178,7 @@ namespace AvatarMP::Core {
         gWanted                 = ReadAll(baseline);
         if (gWanted.empty()) {
             Trace("baseline save: no %s", baseline.string().c_str());
+            gSettled = true;
             return;
         }
         gRoots = FindSaveRoots();
@@ -187,9 +191,22 @@ namespace AvatarMP::Core {
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 if (const int installed = InstallInto(roots, wanted, true, false); installed > 0) {
                     Trace("baseline save: a slot was written over %.1f s into the start (the save sync): put back", (i + 1) * 0.5);
+                    if (!gSettled) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                        gSettled = true;
+                        Trace("baseline save: settled after the save sync");
+                    }
+                }
+                if (!gSettled && i + 1 >= 30) {
+                    gSettled = true;
+                    Trace("baseline save: settled, no save sync in 15 s");
                 }
             }
         }).detach();
+    }
+
+    bool BaselineSaveSettled() {
+        return gSettled;
     }
 
     bool BaselineSaveInPlace() {
