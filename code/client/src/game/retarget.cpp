@@ -3,6 +3,8 @@
 #include "retarget.h"
 
 #include "human_camera.h"
+#include "human_look.h"
+#include "player_clone.h"
 #include "server_world.h"
 
 #include "core/crash.h"
@@ -322,7 +324,9 @@ namespace AvatarMP::Game {
         // the source holds its weapon. With its own, the NPC's rifle hung from the hip to the knee
         // (docs/re/play_as_human.md 11.4).
         std::vector<int> gEvalWeaponBones;
-        std::atomic<bool> gHideNpcWeapon {true};
+        std::atomic<bool> gHideNpcWeapon {false};
+        std::atomic<bool> gKeepNpcWeapon {true};
+        std::vector<int> gEvalWeaponTree; // the weapon bones and their descendants
         // Target bones with one more parent than in the source (the human's thumb hangs from a thumb
         // base, the Na'vi's from the hand): {bone, the extra parent}. The copied rotation is taken
         // back through that parent's own, so the bone points as the source's from the same grand-
@@ -1281,6 +1285,23 @@ namespace AvatarMP::Game {
                 float *ownTranslations = nullptr;
                 uint32_t ownTranslationCount = 0;
                 TranslationsOf(instance, &ownTranslations, &ownTranslationCount);
+                // The NPC's weapon bones (and what hangs from them) kept as its own graph posed them, on
+                // the retargeted hands and chest, rather than sent 100 m down (gHideNpcWeapon, now off):
+                // what hangs from them may stretch towards them (suspected for a dark blade from the hip to
+                // the ground, 2026-12-09; not proven). retarget switch keepweapon on|off.
+                std::vector<float> keptWeapon;
+                if (gKeepNpcWeapon.load() && ownTranslations) {
+                    keptWeapon.reserve(gEvalWeaponTree.size() * 8);
+                    for (const int bone : gEvalWeaponTree) {
+                        if (bone >= 0 && static_cast<uint32_t>(bone) < count && static_cast<uint32_t>(bone) < ownTranslationCount) {
+                            keptWeapon.insert(keptWeapon.end(), rotations + bone * 4, rotations + bone * 4 + 4);
+                            keptWeapon.insert(keptWeapon.end(), ownTranslations + bone * 4, ownTranslations + bone * 4 + 4);
+                        }
+                        else {
+                            keptWeapon.insert(keptWeapon.end(), 8, 0.0f);
+                        }
+                    }
+                }
                 const bool world = gRetargetMode >= 2 && gRetargetMode <= 5 && WorldRetarget(rotations, count, ownTranslations, ownTranslationCount);
                 // The NPC's own weapon hangs from its weapon bones, which follow the Na'vi's (placed for the
                 // Na'vi's weapon in hand): its rifle hung from the hip to the knee, at an angle that changed
@@ -1389,6 +1410,15 @@ namespace AvatarMP::Game {
                         }
                         // (The other bones keep their own: the skeleton resource's "rest" rows written
                         // there scrambled the body, 2026-11-27: not local translations as they are.)
+                    }
+                }
+                if (!keptWeapon.empty()) {
+                    for (size_t k = 0; k < gEvalWeaponTree.size(); ++k) {
+                        const int bone = gEvalWeaponTree[k];
+                        if (bone >= 0 && static_cast<uint32_t>(bone) < count && static_cast<uint32_t>(bone) < ownTranslationCount) {
+                            std::memcpy(rotations + bone * 4, keptWeapon.data() + k * 8, 16);
+                            std::memcpy(ownTranslations + bone * 4, keptWeapon.data() + k * 8 + 4, 16);
+                        }
                     }
                 }
                 if (++gEvalApplied == 1 || gEvalApplied % 600 == 0) {
@@ -2384,6 +2414,23 @@ namespace AvatarMP::Game {
     } // namespace
 
     void SetRetargetFollow(uintptr_t serverTarget, uintptr_t serverSource) {
+        // The retarget's target must be the followed NPC's own client agent: another human picked by
+        // config (pick) left that NPC's replica on our place with its own animation and weapon, drawn
+        // through the retargeted one (a rifle along a leg, a twisted torso at some headings, 2026-12-09).
+        if (serverTarget && gTargetForFollow && gSourceForFollow) {
+            EntityGuid server, client;
+            const bool same = ReadEntityGuid(serverTarget, &server) && ReadEntityGuid(gTargetForFollow, &client) && server == client;
+            if (!same) {
+                if (const uintptr_t replica = AnimatedAgentOfEntity(serverTarget, gSourceForFollow); replica) {
+                    Core::Trace("retarget: follow: %p is not server %p's client agent, %p is: retargeted onto it", reinterpret_cast<void *>(gTargetForFollow),
+                        reinterpret_cast<void *>(serverTarget), reinterpret_cast<void *>(replica));
+                    SetRetargetTest(replica, gSourceForFollow, gScale);
+                }
+                else {
+                    Core::Trace("retarget: follow: %p is not server %p's client agent, and none found", reinterpret_cast<void *>(gTargetForFollow), reinterpret_cast<void *>(serverTarget));
+                }
+            }
+        }
         const uintptr_t wasSource = gFollowSource.load();
         gServerTarget = serverTarget;
         gServerSource = serverSource;
@@ -2456,6 +2503,9 @@ namespace AvatarMP::Game {
         }
         else if (std::strcmp(name, "outfit") == 0) {
             gOutfitFollow = on;
+        }
+        else if (std::strcmp(name, "keepweapon") == 0) {
+            gKeepNpcWeapon = on;
         }
         else if (std::strcmp(name, "hidecheck") == 0) {
             gHideByCheck = on;
@@ -2620,6 +2670,21 @@ namespace AvatarMP::Game {
             gEvalHeightRatio            = gHeightRatio;
             gEvalTargetPelvis           = gTargetPelvis;
             gEvalWeaponBones            = weaponBones;
+            gEvalWeaponTree.clear();
+            {
+                std::vector<int> parents;
+                if (targetInstance && ReadParents(targetInstance, parents)) {
+                    for (size_t b = 0; b < parents.size(); ++b) {
+                        for (int p = static_cast<int>(b), guard = 0; p >= 0 && guard < 64; p = parents[p], ++guard) {
+                            if (std::find(weaponBones.begin(), weaponBones.end(), p) != weaponBones.end()) {
+                                gEvalWeaponTree.push_back(static_cast<int>(b));
+                                break;
+                            }
+                        }
+                    }
+                }
+                Core::Trace("retarget: %zu weapon bones kept as the NPC's own", gEvalWeaponTree.size());
+            }
             // World retarget: both skeletons' parents, the pairs by target bone, each paired bone's
             // main child (the one its rest correction aims: the spine over the legs, the neck over the
             // shoulders, the middle finger over the others; else its farthest paired child).

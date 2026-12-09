@@ -1621,7 +1621,9 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     error = "pick <config>";
                     return fail();
                 }
-                const uintptr_t agent = Game::NearestAnimated(words[1], at);
+                // pick <config> <n>: the n-th nearest (0 the nearest).
+                const size_t rank = words.size() > 2 ? static_cast<size_t>(std::strtoul(words[2].c_str(), nullptr, 0)) : 0;
+                const uintptr_t agent = Game::NearestAnimated(words[1], at, rank);
                 {
                     std::lock_guard lock(c.varsMutex);
                     c.vars["ca"] = agent;
@@ -1828,6 +1830,24 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     return fail();
                 }
                 Out("  %s %s: %s", words[1].c_str(), words[2].c_str(), what.c_str());
+            }
+            else if (cmd == "place" && words.size() > 4) {
+                // s place <agent> <x> <y> <z> [heading]: an agent put there (PlaceEntity), e.g. a leftover test NPC sent away
+                uint64_t agent = 0;
+                if (!eval(1, &agent)) {
+                    return fail();
+                }
+                const float p[3] = {std::strtof(words[2].c_str(), nullptr), std::strtof(words[3].c_str(), nullptr), std::strtof(words[4].c_str(), nullptr)};
+                const float heading = words.size() > 5 ? std::strtof(words[5].c_str(), nullptr) : 0.0f;
+                Out("  place %s", Game::PlaceEntity(static_cast<uintptr_t>(agent), p, heading) ? "done" : "FAILED");
+            }
+            else if (cmd == "ghost" && words.size() > 2) {
+                // ghost <agent> on|off: a client agent hidden where it stands (a stale replica left by a test NPC)
+                uint64_t agent = 0;
+                if (!eval(1, &agent)) {
+                    return fail();
+                }
+                Out("  %s", Game::SetReplicaHidden(static_cast<uintptr_t>(agent), words[2] == "on") ? "done" : "FAILED");
             }
             else if (cmd == "tpm") {
                 Out("  %s", Game::RequestMapTeleport().c_str());

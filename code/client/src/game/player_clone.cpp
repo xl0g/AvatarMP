@@ -1,6 +1,7 @@
 #include <utils/safe_win32.h>
 
 #include "player_clone.h"
+#include "human_look.h"
 #include "retarget.h"
 
 #include "patterns.h"
@@ -1567,7 +1568,7 @@ namespace AvatarMP::Game {
         std::vector<NativeCharacter> gLastCharacters;
     } // namespace
 
-    uintptr_t NearestAnimated(const std::string &config, const float *around) {
+    uintptr_t NearestAnimated(const std::string &config, const float *around, size_t rank) {
         std::vector<uintptr_t> agents;
         {
             const ULONGLONG now = GetTickCount64();
@@ -1578,8 +1579,7 @@ namespace AvatarMP::Game {
                 }
             }
         }
-        uintptr_t best = 0;
-        float bestD    = 1e30f;
+        std::vector<std::pair<float, uintptr_t>> found;
         for (const uintptr_t agent : agents) {
             char name[128] {};
             float at[3] {};
@@ -1587,12 +1587,10 @@ namespace AvatarMP::Game {
                 continue;
             }
             const float dx = at[0] - around[0], dz = at[2] - around[2];
-            if (dx * dx + dz * dz < bestD) {
-                bestD = dx * dx + dz * dz;
-                best  = agent;
-            }
+            found.emplace_back(dx * dx + dz * dz, agent);
         }
-        return best;
+        std::sort(found.begin(), found.end());
+        return rank < found.size() ? found[rank].second : 0;
     }
 
     // The client graph put in a named state, as RClient_AgentPlayAnimStateNode (0x143758B20) does:
@@ -1624,6 +1622,30 @@ namespace AvatarMP::Game {
 
     void NoteAnimatedAgent(uintptr_t agent) {
         NoteAnimated(agent);
+    }
+
+    uintptr_t AnimatedAgentOfEntity(uintptr_t serverAgent, uintptr_t except) {
+        EntityGuid wanted;
+        if (!serverAgent || !ReadEntityGuid(serverAgent, &wanted)) {
+            return 0;
+        }
+        std::vector<uintptr_t> agents;
+        {
+            const ULONGLONG now = GetTickCount64();
+            std::lock_guard lock(gAnimatedMutex);
+            for (const auto &[agent, at] : gAnimated) {
+                if (now - at < 2000 && agent != serverAgent && agent != except) {
+                    agents.push_back(agent);
+                }
+            }
+        }
+        for (const uintptr_t agent : agents) {
+            EntityGuid guid;
+            if (ReadEntityGuid(agent, &guid) && guid == wanted) {
+                return agent;
+            }
+        }
+        return 0;
     }
 
     std::string AnimatedCensus(const float *around, float radius) {
