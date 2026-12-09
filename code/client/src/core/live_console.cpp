@@ -15,6 +15,7 @@
 #include "game/pvp.h"
 #include "game/retarget.h"
 #include "game/server_world.h"
+#include "game/human_capsule.h"
 #include "game/appearance.h"
 #include "game/customization.h"
 #include "game/inventory_watch.h"
@@ -1822,6 +1823,23 @@ if (words.size() > 3 && words[1] == "lift") {
                     Out("  %016llX", static_cast<unsigned long long>(place));
                 }
                 Out("  %zu found", places.size());
+            }
+            else if (cmd == "capsule") {
+                // capsule | capsule human on [height ratio 0.667] [radius ratio 0.75] | capsule human off
+                // (game/human_capsule.h): the local player's collision capsule at human size.
+                if (words.size() > 2 && words[1] == "human") {
+                    const bool on = words[2] == "on";
+                    const float h = words.size() > 3 ? std::strtof(words[3].c_str(), nullptr) : 0.667f;
+                    const float r = words.size() > 4 ? std::strtof(words[4].c_str(), nullptr) : 0.75f;
+                    std::string why;
+                    if (!Game::SetHumanCapsule(on, h, r, why)) {
+                        error = why;
+                        return fail();
+                    }
+                }
+                for (const auto &line : Game::HumanCapsuleInfo()) {
+                    Out("  %s", line.c_str());
+                }
             }
             else if (cmd == "pos") {
                 // s pos: our character's position

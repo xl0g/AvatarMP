@@ -55,3 +55,24 @@ read by `0x14414dd60`), and where the weapon entity's visibility comes from when
   default) shows the weapon while playing the human — at the Na'vi's hand (above the human's head).
 - Open: what attaches the weapon to the Na'vi's skeleton (not its drawn `R_handWeapon`, not the graph
   output's carrier bones, not `instance+0x14C0` via `0x14413EAE0`, which is never called for it).
+
+## Live, 2026-12-09 evening
+
+- `weaponhand` with the root placed from the hands (`weaponbyhand`): the weapon root moves (graph output, before
+  post-processing), but while aiming the weapon stays where the Na'vi holds it, high above the human: the
+  aim/IK post-processing places it after the graph. Still too large (the root's scale lanes are not inherited).
+- The weapon's own animation instance (from its render entity, `0x142D5E760(entity, 0)`) has 3 bones, root at
+  the identity, local and final: the placement is not in the weapon's pose. The owner's sub-pose list
+  (`instance+0x1500`, a small vector: data `+0x1510`, size `+0x1518`) is empty even while aiming.
+- Moving the Na'vi's `C_weaponAttachmentWorld` final row (`+0x2840`) after its whole evaluation does move the
+  weapon, but writing it every frame (`weaponfinal`, now off by default) tilted the camera ~60 degrees, then the
+  game hung with a black screen (no crash report). Do not rewrite that row again: the camera or aim reads it.
+- Render side (2026-12-09, late): the skinning palette builder `0x142C2CB80` (palette, ?, instance, root world[16];
+  palette matrices at `*(palette+0x20)`, 0x40 each) is hooked (`weaponpal`, off). The Na'vi and the human go
+  through it; **the weapon's instance never does**. Lifting any of the Na'vi's 7 weapon bones by 1 m, in its
+  palette output or in its final rows during the build only (`wpal<k>`, `wpalin<bone>`), did not move the
+  weapon. So the weapon is not skinned to the Na'vi's palette; it is a rigid render object placed elsewhere.
+- Weapon bones in the Na'vi: C_weaponMain 73 and C_weaponAttachmentChest 72 under C_spine_04 (11);
+  C_weaponAttachmentWorld 191 a root; R_handWeapon 98, L_handWeapon 60/62 side bones.
+- The Na'vi's weapon entity's instance (`0x142D5E760(entity, 0)`) has 3 or 5 bones depending on the weapon,
+  root at the identity, and is not evaluated through `0x1418CDBB0`.
