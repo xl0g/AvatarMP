@@ -2533,6 +2533,10 @@ namespace AvatarMP::Game {
         Core::Trace("human: %s", on ? "playing as a human" : "back to the Na'vi");
     }
 
+    uintptr_t HumanPlayerAgent() {
+        return HumanAgent();
+    }
+
     void HumanPlayerFrame() {
         const bool wanted = gHuman.wanted.load();
         LocalPlayerState local;

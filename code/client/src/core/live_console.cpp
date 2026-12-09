@@ -68,6 +68,27 @@ namespace AvatarMP::Core::LiveConsole {
 
     namespace {
         // Where a value sits in the process's committed private memory (memfind).
+        int FindNear(const float *target, float tol, uintptr_t *hits, int max, size_t stride = 1) {
+            int found = 0;
+            MEMORY_BASIC_INFORMATION mbi {};
+            for (uintptr_t at = 0x10000; found < max && VirtualQuery(reinterpret_cast<void *>(at), &mbi, sizeof(mbi)) == sizeof(mbi); at = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize) {
+                if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !(mbi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_WRITECOPY)) || mbi.Type == MEM_IMAGE) {
+                    continue;
+                }
+                const auto *f = static_cast<const float *>(mbi.BaseAddress);
+                const size_t n = mbi.RegionSize / 4;
+                __try {
+                    for (size_t i = 0; i + 2 * stride + 1 <= n && found < max; ++i) {
+                        if (std::fabs(f[i] - target[0]) < tol && std::fabs(f[i + stride] - target[1]) < tol && std::fabs(f[i + 2 * stride] - target[2]) < tol) {
+                            hits[found++] = reinterpret_cast<uintptr_t>(f + i);
+                        }
+                    }
+                }
+                __except (EXCEPTION_EXECUTE_HANDLER) {
+                }
+            }
+            return found;
+        }
         int FindInMemory(uint64_t value, size_t width, uintptr_t *hits, int max) {
             int found = 0;
             MEMORY_BASIC_INFORMATION mbi {};
@@ -1349,7 +1370,12 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // retarget <target> <source> [scale] | retarget off: the runtime retarget test on client
                 // agents (docs/re/play_as_human.md 11). AvatarMP/console/human.txt sets it all up.
                 uint64_t target = 0, source = 0;
-                if (words.size() > 3 && words[1] == "switch") {
+if (words.size() > 3 && words[1] == "lift") {
+                    // retarget lift <bone> <offset> | retarget lift -1 0: test, one target bone pushed each evaluation
+                    Game::SetRetargetLift(std::atoi(words[2].c_str()), std::strtof(words[3].c_str(), nullptr));
+                    Out("  lift %s %s", words[2].c_str(), words[3].c_str());
+                }
+                else                 if (words.size() > 3 && words[1] == "switch") {
                     Game::SetRetargetSwitch(words[2].c_str(), words[3] == "on");
                     Out("  %s %s", words[2].c_str(), words[3].c_str());
                 }
@@ -1361,14 +1387,38 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Game::SetRetargetRebuild(words[2] == "on");
                     Out("  rebuild %s", words[2].c_str());
                 }
+                else if (words.size() > 2 && words[1] == "spread") {
+                    Game::SetRetargetSpread(std::strtof(words[2].c_str(), nullptr));
+                    Out("  arm spread %s m", words[2].c_str());
+                }
                 else if (words.size() > 2 && words[1] == "yaw") {
                     Game::SetRetargetYawOffset(std::strtof(words[2].c_str(), nullptr));
                     Out("  human turned %s degrees", words[2].c_str());
                 }
                 else if (words.size() > 1 && words[1] == "only") {
-                    std::vector<int> bones;
+                    // retarget only [a | a..b | !a | !a..b]...: with an exclusion, all others (0..1023)
+                    std::vector<char> in(1024, 0);
+                    bool any = false;
                     for (size_t i = 2; i < words.size(); ++i) {
-                        bones.push_back(std::atoi(words[i].c_str()));
+                        any |= words[i][0] == '!';
+                    }
+                    if (any) {
+                        std::fill(in.begin(), in.end(), 1);
+                    }
+                    for (size_t i = 2; i < words.size(); ++i) {
+                        const bool out = words[i][0] == '!';
+                        const std::string w = out ? words[i].substr(1) : words[i];
+                        const size_t dots = w.find("..");
+                        const int a = std::atoi(w.c_str()), b = dots == std::string::npos ? a : std::atoi(w.c_str() + dots + 2);
+                        for (int k = std::max(0, a); k <= b && k < 1024; ++k) {
+                            in[k] = out ? 0 : 1;
+                        }
+                    }
+                    std::vector<int> bones;
+                    for (int k = 0; k < 1024; ++k) {
+                        if (in[k]) {
+                            bones.push_back(k);
+                        }
                     }
                     Game::SetRetargetOnly(bones);
                     Out("  retarget only %zu bones", bones.size());
@@ -1402,8 +1452,8 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Game::SetRetargetFollow(0, 0);
                     Out("  follow off");
                 }
-                else if (words.size() < 3 || !eval(1, &target) || !eval(2, &source)) {
-                    error = "s rfollow <server target> <server source> | s rfollow off";
+                else if (words.size() < 3 || !(words[1] == "human" ? (target = Game::HumanPlayerAgent()) != 0 : eval(1, &target)) || !eval(2, &source)) {
+                    error = "s rfollow <server target | human> <server source> | s rfollow off";
                     return fail();
                 }
                 else {
@@ -1662,6 +1712,48 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     path += " " + words[i];
                 }
                 Out("  %s (fields %d): %s", words[1].c_str(), fields, Game::RegisterCustomProp(words[1], path, words[2], fields).c_str());
+            }
+            else if (cmd == "skel2d" && words.size() > 2) {
+                // skel2d <width> <height>: the retargeted human's bones on screen (x y parent), one line a bone
+                const float w = std::strtof(words[1].c_str(), nullptr), h = std::strtof(words[2].c_str(), nullptr);
+                static float positions[2048 * 3];
+                static int parents[2048];
+                Game::SetRetargetSwitch("skel", true);
+                const int n = Game::RetargetSkeleton(positions, parents, 2048);
+                for (int b = 0; b < n; ++b) {
+                    float x = 0, y = 0, d = 0;
+                    if (Game::WorldToScreen(positions + b * 3, w, h, x, y, d)) {
+                        Out("  b %d %.1f %.1f %d", b, x, y, parents[b]);
+                    }
+                }
+                Out("  %d bones", n);
+            }
+            else if (cmd == "attached" && words.size() > 1) {
+                // attached <agent> [index on|off]: the objects attached to its render component (test)
+                uint64_t agent = 0;
+                if (!eval(1, &agent)) {
+                    return fail();
+                }
+                const int index = words.size() > 3 ? std::atoi(words[2].c_str()) : -1;
+                const int show  = words.size() > 3 ? (words[3] == "on" ? 1 : 0) : -1;
+                uintptr_t objects[64] {};
+                const int n = Game::AttachedObjects(static_cast<uintptr_t>(agent), index, show, objects, 64);
+                for (int i = 0; i < n && i < 64; ++i) {
+                    Out("  %d: %p", i, reinterpret_cast<void *>(objects[i]));
+                }
+                Out("  %d attached", n);
+            }
+            else if (cmd == "nearfind" && words.size() > 4) {
+                // nearfind x y z tol [stride]: three floats stride apart (4: transposed 3x4 rows) (4-byte aligned) within tol of x y z, in committed
+                // readable memory, private or mapped (max 40)
+                const float target[3] = {std::strtof(words[1].c_str(), nullptr), std::strtof(words[2].c_str(), nullptr), std::strtof(words[3].c_str(), nullptr)};
+                uintptr_t hits[40] {};
+                const size_t stride = words.size() > 5 ? std::strtoul(words[5].c_str(), nullptr, 10) : 1;
+                const int found = FindNear(target, std::strtof(words[4].c_str(), nullptr), hits, 40, stride ? stride : 1);
+                for (int i = 0; i < found; ++i) {
+                    Out("  %p", reinterpret_cast<void *>(hits[i]));
+                }
+                Out("  %d found", found);
             }
             else if (cmd == "memfind" && words.size() > 1) {
                 // memfind <expr> [width 8|4]: where that value sits in the process's committed private memory (max 40)

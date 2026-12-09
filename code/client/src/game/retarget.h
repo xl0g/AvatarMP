@@ -24,6 +24,10 @@ namespace AvatarMP::Game {
     // The human's drawn matrices rebuilt from the retargeted pose after its update (default on).
     void SetRetargetRebuild(bool on);
     // Test switches: "server", "aim", "weaponaway".
+    void SetRetargetLift(int bone, float offset);
+    void SetRetargetSpread(float metres);
+    int RetargetSkeleton(float *positions, int *parents, int max);
+    int AttachedObjects(uintptr_t agent, int index, int show, uintptr_t *out, int max);
     void SetRetargetSwitch(const char *name, bool on);
     // The NPC's own weapon variable held at none (default on).
     void SetRetargetNoNpcWeapon(bool on);

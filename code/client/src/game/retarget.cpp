@@ -311,6 +311,7 @@ namespace AvatarMP::Game {
         std::mutex gEvalMutex;
         std::vector<std::pair<uintptr_t, uint64_t>> gSeen; // instances evaluated lately, when
         uintptr_t gSourceInstance = 0, gTargetInstance = 0;
+
         std::vector<float> gSourceRotations; // the source's last local rotations, 4 floats a bone
         std::vector<Pair> gEvalPairs;        // gPairs as of the last SetRetargetTest, under gEvalMutex
         std::vector<Quat> gEvalSourceRest, gEvalTargetRest;
@@ -325,7 +326,7 @@ namespace AvatarMP::Game {
         // (docs/re/play_as_human.md 11.4).
         std::vector<int> gEvalWeaponBones;
         std::atomic<bool> gHideNpcWeapon {false};
-        std::atomic<bool> gKeepNpcWeapon {true};
+        std::atomic<bool> gKeepNpcWeapon {false};
         std::vector<int> gEvalWeaponTree; // the weapon bones and their descendants
         // Target bones with one more parent than in the source (the human's thumb hangs from a thumb
         // base, the Na'vi's from the hand): {bone, the extra parent}. The copied rotation is taken
@@ -644,6 +645,9 @@ namespace AvatarMP::Game {
         }
 
         std::atomic<bool> gIkKeepRoll {true}; // retarget switch ikroll on|off
+        std::atomic<bool> gIkOn {true};
+        std::atomic<bool> gIkLegs {false}; // legs keep the copied rotations: their IK rolled the right thigh 31 degrees and its skin made the dark "blade"
+        std::atomic<float> gArmSpread {0.10f}; // retarget spread <metres>: the human's torso is wider than the Na'vi's
         void SolveLimbs(float *rotations, uint32_t count, const float *targetTranslations) {
             // Target model positions from the world rotations just written (root at its own translation).
             gTargetPositions.assign(static_cast<size_t>(count) * 3, 0.0f);
@@ -670,6 +674,9 @@ namespace AvatarMP::Game {
                 if (limb.upper < 0 || limb.lower < 0 || limb.end < 0 || limb.sUpper < 0 || limb.sLower < 0 || limb.sEnd < 0) {
                     continue;
                 }
+                if (limb.foot && !gIkLegs.load()) {
+                    continue; // retarget switch iklegs off: the legs keep the copied rotations
+                }
                 // Lengths: the target's segment translations, the source's.
                 float tl[3], te[3], sl[3], se[3];
                 VecFromPose(targetTranslations + limb.lower * 4, tl);
@@ -689,6 +696,19 @@ namespace AvatarMP::Game {
                 for (int k = 0; k < 3; ++k) {
                     T[k] = H[k] + (sE[k] - sH[k]) * ratio;
                     P[k] = H[k] + (sK[k] - sH[k]) * ratio;
+                }
+                if (!limb.foot && gArmSpread.load() != 0.0f && gEvalTargetPelvis >= 0) {
+                    // The hand moved out sideways, away from the body's middle (retarget spread <m>): the
+                    // human's torso is wider than the Na'vi's, the copied direction put its hands in front.
+                    const float *mid = gTargetPositions.data() + gEvalTargetPelvis * 3;
+                    float side[3] = {H[0] - mid[0], 0.0f, H[2] - mid[2]};
+                    const float l = std::sqrt(side[0] * side[0] + side[2] * side[2]);
+                    if (l > 1e-3f) {
+                        T[0] += side[0] / l * gArmSpread.load();
+                        T[2] += side[2] / l * gArmSpread.load();
+                        P[0] += side[0] / l * gArmSpread.load() * 0.5f;
+                        P[2] += side[2] / l * gArmSpread.load() * 0.5f;
+                    }
                 }
                 sub(T, H, d);
                 float dist = Length(d);
@@ -765,6 +785,9 @@ namespace AvatarMP::Game {
                 gTargetWorld[limb.lower] = lower;
                 // Locals, each in the hemisphere of the value written before.
                 const auto write = [&](int bone, const Quat &local) {
+                    if (!gEvalAllowed.empty() && (bone >= static_cast<int>(gEvalAllowed.size()) || !gEvalAllowed[bone])) {
+                        return;
+                    }
                     float *tq = rotations + bone * 4;
                     Quat q = Normalized(local);
                     const Quat before = FromPose(tq);
@@ -921,7 +944,9 @@ namespace AvatarMP::Game {
                 gTargetWorld[b] = world;
             }
             if (gRetargetMode == 5) {
-                SolveLimbs(rotations, count, targetTranslations);
+                if (gIkOn.load()) {
+                    SolveLimbs(rotations, count, targetTranslations);
+                }
             }
             // Source jumps, for comparison: the same 30 degrees on the Na'vi's own bones.
             {
@@ -1028,13 +1053,13 @@ namespace AvatarMP::Game {
         std::atomic<uintptr_t> gFollowTarget {0}, gFollowSource {0}; // client agents
         std::atomic<bool> gSideBySide {false}; // test: the Na'vi shown, the human beside it
         std::atomic<float> gYawOffset {0.0f};    // test: the human turned this much from the Na'vi (radians)
-        std::atomic<bool> gRebuildDrawn {true};  // retarget rebuild on|off
+        std::atomic<bool> gRebuildDrawn {false};  // retarget rebuild on|off
         std::atomic<bool> gNoNpcWeapon {false};   // retarget noweapon on|off (off: the NPC's weapon kept)
-        std::atomic<bool> gHideSourceWeapon {true}; // the Na'vi's carried weapon sent away while followed
+        std::atomic<bool> gHideSourceWeapon {false}; // the Na'vi's carried weapon sent away while followed
         std::atomic<int> gWeaponBoneTest {-1};
         std::atomic<float> gWeaponOnHumanScale {0.72f};
         int gWeaponMainSource = -1; // the Na'vi's C_weaponAttachmentWorld      // test: this weapon bone (gEvalSourceWeaponBones index) lifted 0.5 m
-        std::atomic<bool> gServerFollow {true};     // retarget server on|off: the human's server agent placed on us
+        std::atomic<bool> gServerFollow {false};     // retarget server on|off: the human's server agent placed on us
         std::atomic<bool> gHoldAim {true};          // retarget aim on|off: the NPC's aim/look vectors held ahead
 
         constexpr uintptr_t kGraphEvalRva   = 0x18CDDC0; // (graph, context, pose = instance+0x11F0, ...)
@@ -1048,7 +1073,7 @@ namespace AvatarMP::Game {
         // shoulders, upper arms, neck, head). It kept the NPC's own pose for them: the vest and shoulders
         // stood off the retargeted body, more or less with the heading (2026-12-09). They are set from the
         // human's drawn model each time the outfit is evaluated (retarget switch outfit on|off).
-        std::atomic<bool> gOutfitFollow {true};
+        std::atomic<bool> gOutfitFollow {false};
         uintptr_t gOutfitInstance = 0, gOutfitFor = 0;
         std::vector<std::pair<int, int>> gOutfitPairs; // {outfit bone, human bone}, outfit parents first
         std::vector<int> gOutfitParents;
@@ -1231,6 +1256,13 @@ namespace AvatarMP::Game {
         // Right after the graph's evaluation into the instance's pose (0x1418CDDC0), before the
         // instance's post-processing (helper bones, IK): the source's pose kept, the target's written,
         // so the target's twist and bend bones are worked out from the rotations it is given.
+        std::atomic<bool> gHideTail {false};
+        std::atomic<bool> gDrawnCopy {false}; // test: retarget switch drawncopy on|off (the first retarget, Apply)
+        std::atomic<bool> gWriteRootTranslations {true}; // test: retarget switch roottrans on|off
+        std::atomic<bool> gThighKeepRoll {false};  // retarget switch thighroll on|off
+        std::atomic<bool> gThighCompensate {true}; // retarget switch thighcomp on|off
+        std::atomic<int> gLiftBone {-1};
+        std::atomic<float> gLiftOffset {0.0f};
         void ApplyAfterGraph(uintptr_t instance) {
             std::lock_guard lock(gEvalMutex);
             if (gOutfitFollow.load() && gTargetInstance && gOutfitFor != gTargetInstance) {
@@ -1246,6 +1278,18 @@ namespace AvatarMP::Game {
                 // The graph's output: the marker's rotation and the translations (root motion) are
                 // read here; the bones' rotations come from the drawn pose (WorldRetarget).
                 CaptureSource(instance);
+                // Test (retarget switch hidetail): the Na'vi's tail and braid roots sent 100 m away.
+                if (gHideTail.load()) {
+                    float *tailTranslations = nullptr;
+                    uint32_t tailCount = 0;
+                    if (TranslationsOf(instance, &tailTranslations, &tailCount)) {
+                        for (const int bone : {16, 164}) {
+                            if (static_cast<uint32_t>(bone) < tailCount) {
+                                tailTranslations[bone * 4 + 2] -= 100.0f;
+                            }
+                        }
+                    }
+                }
                 // The Na'vi's weapon bones sent 100 m under the ground: hiding the Na'vi does not hide
                 // the weapon it carries, which hung at the human's shoulder or across its legs depending
                 // on the heading (its weapon bones turn with the world, 86 degrees from 0 to 170).
@@ -1300,6 +1344,17 @@ namespace AvatarMP::Game {
                         else {
                             keptWeapon.insert(keptWeapon.end(), 8, 0.0f);
                         }
+                    }
+                }
+                // The graph's own thigh rotations, for their roll (below).
+                Quat graphThigh[4] {};
+                int thighs[4][2] {};
+                int thighCount = 0;
+                for (const Limb &limb : gEvalLimbs) {
+                    if (limb.foot && thighCount < 4 && limb.upper >= 0 && limb.lower >= 0 && static_cast<uint32_t>(std::max(limb.upper, limb.lower)) < count) {
+                        thighs[thighCount][0] = limb.upper;
+                        thighs[thighCount][1] = limb.lower;
+                        graphThigh[thighCount++] = Normalized(FromPose(rotations + limb.upper * 4));
                     }
                 }
                 const bool world = gRetargetMode >= 2 && gRetargetMode <= 5 && WorldRetarget(rotations, count, ownTranslations, ownTranslationCount);
@@ -1374,7 +1429,7 @@ namespace AvatarMP::Game {
                         heightRatio = targetLeg / sourceLeg;
                     }
                     for (const Pair &pair : gEvalPairs) {
-                        if (pair.target >= static_cast<int>(translationCount)) {
+                        if (pair.target >= static_cast<int>(translationCount) || !gWriteRootTranslations.load()) {
                             continue;
                         }
                         float *t = translations + pair.target * 4;
@@ -1412,6 +1467,41 @@ namespace AvatarMP::Game {
                         // there scrambled the body, 2026-11-27: not local translations as they are.)
                     }
                 }
+                // A thigh keeps the graph's roll about itself: the Na'vi's roll there (31 degrees on the right
+                // thigh, 4 on the left) went to the thigh's twist bones, and the thigh's skin was drawn as a
+                // dark blade from the hip to the ground (2026-12-09). The shin takes the roll taken off, so the
+                // knee and everything below stay where they were solved. retarget switch thighroll on|off.
+                if (gThighKeepRoll.load() && ownTranslations) {
+                    for (int k = 0; k < thighCount; ++k) {
+                        const int upper = thighs[k][0], lower = thighs[k][1];
+                        if (static_cast<uint32_t>(lower) >= ownTranslationCount) {
+                            continue;
+                        }
+                        float axis[3];
+                        VecFromPose(ownTranslations + lower * 4, axis);
+                        const float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+                        if (length < 1e-4f) {
+                            continue;
+                        }
+                        const Quat ours = Normalized(FromPose(rotations + upper * 4));
+                        const Quat d    = Normalized(Mul(Conj(graphThigh[k]), ours));
+                        const float along = (d.x * axis[0] + d.y * axis[1] + d.z * axis[2]) / length;
+                        const Quat twist  = Normalized(Quat {axis[0] / length * along, axis[1] / length * along, axis[2] / length * along, d.w});
+                        Quat thigh = Normalized(Mul(ours, Conj(twist)));
+                        if (thigh.x * ours.x + thigh.y * ours.y + thigh.z * ours.z + thigh.w * ours.w < 0.0f) {
+                            thigh = {-thigh.x, -thigh.y, -thigh.z, -thigh.w};
+                        }
+                        ToPose(thigh, rotations + upper * 4);
+                        if (gThighCompensate.load()) {
+                            const Quat shin = Normalized(FromPose(rotations + lower * 4));
+                            Quat moved      = Normalized(Mul(twist, shin));
+                            if (moved.x * shin.x + moved.y * shin.y + moved.z * shin.z + moved.w * shin.w < 0.0f) {
+                                moved = {-moved.x, -moved.y, -moved.z, -moved.w};
+                            }
+                            ToPose(moved, rotations + lower * 4);
+                        }
+                    }
+                }
                 if (!keptWeapon.empty()) {
                     for (size_t k = 0; k < gEvalWeaponTree.size(); ++k) {
                         const int bone = gEvalWeaponTree[k];
@@ -1420,6 +1510,10 @@ namespace AvatarMP::Game {
                             std::memcpy(ownTranslations + bone * 4, keptWeapon.data() + k * 8 + 4, 16);
                         }
                     }
+                }
+                // Test (retarget lift <bone> <offset>): one bone's local translation pushed along its second lane.
+                if (const int lift = gLiftBone.load(); lift >= 0 && static_cast<uint32_t>(lift) < ownTranslationCount) {
+                    ownTranslations[lift * 4 + 2] += gLiftOffset.load();
                 }
                 if (++gEvalApplied == 1 || gEvalApplied % 600 == 0) {
                     Core::Trace("retarget: %u evaluations retargeted (%u target bones)", gEvalApplied, count);
@@ -1605,6 +1699,8 @@ namespace AvatarMP::Game {
         // Set during the Na'vi weapon's update when it is held by the human (WeaponUpdateHook): the weapon's
         // matrix, set at its end, is moved from the Na'vi's weapon hand onto the human's.
         thread_local bool tWeaponOnHuman = false;
+        thread_local bool tHideHumanWeapon = false;
+        std::atomic<bool> gHideHumanWeapon {false};
         thread_local bool tWeaponMeasure = false; // the Na'vi shown: its weapon's matrix measured against its hand
         // Test (console: wf <traced address> ...): this matrix given to the shown Na'vi's weapon instead, when
         // its last float (the 17th) is 1.
@@ -1613,6 +1709,13 @@ namespace AvatarMP::Game {
         void MeasureWeaponMatrix(const float *m);
 
         void __fastcall SetEntityMatrixHook(uintptr_t entity, const float *m) {
+            if (tHideHumanWeapon) {
+                float down[16];
+                std::memcpy(down, m, sizeof(down));
+                down[13] -= 100.0f;
+                SetEntityMatrix_original(entity, down);
+                return;
+            }
             if (tWeaponMeasure && reinterpret_cast<uintptr_t>(_ReturnAddress()) == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x401DB3F) {
                 MeasureWeaponMatrix(m);
                 if (gWeaponTest[16] == 1.0f) {
@@ -1944,6 +2047,21 @@ namespace AvatarMP::Game {
         void __fastcall WeaponUpdateHook(uintptr_t *weapon, uintptr_t a2, uint32_t a3, uint8_t a4) {
             const uintptr_t owner = weapon ? weapon[0] : 0;
             const uintptr_t navi = gFollowSource.load(), human = gFollowTarget.load();
+            if (owner && owner == human) {
+                // Test: the human NPC's own weapon (retarget switch humanweapon on|off).
+                static ULONGLONG at = 0;
+                const ULONGLONG now = GetTickCount64();
+                if (now - at > 5000) {
+                    at = now;
+                    Core::Trace("retarget: human's own weapon %p update (hidden %d)", reinterpret_cast<void *>(weapon), gHideHumanWeapon.load() ? 1 : 0);
+                }
+                if (gHideHumanWeapon.load()) {
+                    tHideHumanWeapon = true;
+                    WeaponUpdate_original(weapon, a2, a3, a4);
+                    tHideHumanWeapon = false;
+                    return;
+                }
+            }
             const bool swap = gWeaponOnHuman.load() && owner && owner == navi && human;
             {
                 static ULONGLONG at = 0;
@@ -2369,6 +2487,7 @@ namespace AvatarMP::Game {
         // The NPC's aim and look directions (world space) held straight ahead of it: left to its AI they
         // stayed where the NPC itself would aim, and its upper body turned that way, more the farther our
         // heading was from that direction (play_as_human.md 11.6).
+        std::atomic<bool> gHoldSpeed {true}; // retarget switch holdspeed on|off: the graph's MovementSpeed held at 0
         void HoldAimAhead(uintptr_t agent, float heading) {
             static uintptr_t cachedAgent = 0, aim = 0, look = 0, weapon = 0, speed = 0;
             if (agent != cachedAgent) {
@@ -2390,7 +2509,7 @@ namespace AvatarMP::Game {
                 // Its own graph kept at rest: moved along with us, it believed it ran (5 m/s) and played
                 // its NPC locomotion, side steps and turns by the angle between where it went and where
                 // it faced, legs crossing more the farther the heading (and even with the retarget off).
-                if (speed) {
+                if (speed && gHoldSpeed.load()) {
                     *reinterpret_cast<float *>(speed) = 0.0f;
                 }
                 if (weapon && gNoNpcWeapon.load()) {
@@ -2491,6 +2610,129 @@ namespace AvatarMP::Game {
         Core::Trace("retarget: NPC weapon variable held at none: %s", on ? "on" : "off");
     }
 
+    namespace {
+        // Test: the per-entity simulation update (0x142C38C40: cloth and secondary motion). simskip: not run
+        // for entities whose context holds the followed human's agent; simprobe: traced.
+        using SimUpdate_t = void(__fastcall *)(uintptr_t, uintptr_t);
+        SimUpdate_t SimUpdate_original = nullptr;
+        std::atomic<bool> gSimProbe {false}, gSimSkip {false};
+        std::atomic<uint32_t> gSimSkipped {0};
+        void __fastcall SimUpdateHook(uintptr_t a1, uintptr_t a2) {
+            const uintptr_t human = gFollowTarget.load();
+            bool ours = false;
+            if (human && (gSimSkip.load() || gSimProbe.load())) {
+                for (uintptr_t off = 0; off < 0x900 && !ours; off += 8) {
+                    uintptr_t v = 0;
+                    if (ReadPointer(a2 + off, &v) && v == human) {
+                        ours = true;
+                    }
+                }
+            }
+            if (ours && gSimProbe.load()) {
+                static ULONGLONG at = 0;
+                const ULONGLONG now = GetTickCount64();
+                if (now - at > 3000) {
+                    at = now;
+                    Core::Trace("retarget: sim update for the human: %p %p (skipped %u)", reinterpret_cast<void *>(a1), reinterpret_cast<void *>(a2), gSimSkipped.load());
+                }
+            }
+            if (ours && gSimSkip.load()) {
+                ++gSimSkipped;
+                return;
+            }
+            SimUpdate_original(a1, a2);
+        }
+        bool HookSimUpdate() {
+            static int state = 0;
+            if (state == 0) {
+                const auto target = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x2C38C40;
+                const bool ok = MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<void *>(&SimUpdateHook), reinterpret_cast<void **>(&SimUpdate_original)) == MH_OK
+                                && MH_EnableHook(reinterpret_cast<void *>(target)) == MH_OK;
+                state = ok ? 1 : 2;
+                Core::Trace("retarget: sim update hooked: %s", ok ? "yes" : "no");
+            }
+            return state == 1;
+        }
+    } // namespace
+
+    // Test: the objects attached to an agent's render component (*(rc+0x2D8) list, as ShowAttached walks):
+    // listed, or one of them shown or hidden (index, 0x2E011C0).
+    int AttachedObjects(uintptr_t agent, int index, int show, uintptr_t *out, int max) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        int n = 0;
+        __try {
+            const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
+            const uintptr_t rc     = holder ? *reinterpret_cast<const uintptr_t *>(holder + 8) : 0;
+            const uintptr_t list   = rc ? *reinterpret_cast<const uintptr_t *>(rc + 0x2D8) : 0;
+            if (!list) {
+                return -1;
+            }
+            uintptr_t child = *reinterpret_cast<const uintptr_t *>(list + 0x30);
+            for (int i = 0; child && i < 64; ++i) {
+                if (n < max) {
+                    out[n] = child;
+                }
+                ++n;
+                if (i == index && show >= 0) {
+                    reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t, uint8_t)>(base + 0x2E011C0)(child, static_cast<uint8_t>(show), 0);
+                }
+                child = *reinterpret_cast<const uintptr_t *>(child + 0x18);
+            }
+        }
+        __except (AVATARMP_EXCEPT) {
+            return -2;
+        }
+        return n;
+    }
+
+    namespace {
+        bool CopyBonePositions(const Bones &bones, float *positions, int n) {
+            __try {
+                for (int b = 0; b < n; ++b) {
+                    for (int k = 0; k < 3; ++k) {
+                        positions[b * 3 + k] = bones.matrices[b * 16 + 12 + k] + bones.sector[k];
+                    }
+                }
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+    } // namespace
+
+    // Debug overlay (retarget switch skel on|off): the target's drawn bones in world space, and their parents.
+    std::atomic<bool> gSkeletonOverlay {false};
+    int RetargetSkeleton(float *positions, int *parents, int max) {
+        if (!gSkeletonOverlay.load() || !gTargetForFollow) {
+            Core::Trace("retarget: skeleton overlay: switch %d, target %p", gSkeletonOverlay.load(), reinterpret_cast<void *>(gTargetForFollow));
+            return 0;
+        }
+        const uintptr_t base    = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const float sectorScale = *reinterpret_cast<const float *>(base + kSectorScaleRva);
+        Bones bones {};
+        if (!ReadBones(gTargetForFollow, bones, sectorScale)) {
+            Core::Trace("retarget: skeleton overlay: bones of %p not read", reinterpret_cast<void *>(gTargetForFollow));
+            return 0;
+        }
+        const int n = std::min(bones.count, max);
+        {
+            std::lock_guard evalLock(gEvalMutex);
+            for (int b = 0; b < n; ++b) {
+                parents[b] = b < static_cast<int>(gEvalTargetParents.size()) ? gEvalTargetParents[b] : -1;
+            }
+        }
+        return CopyBonePositions(bones, positions, n) ? n : 0;
+    }
+
+    void SetRetargetSpread(float metres) {
+        gArmSpread = metres;
+    }
+
+    void SetRetargetLift(int bone, float offset) {
+        gLiftOffset = offset;
+        gLiftBone   = bone;
+    }
     void SetRetargetSwitch(const char *name, bool on) {
         if (std::strcmp(name, "server") == 0) {
             gServerFollow = on;
@@ -2503,6 +2745,44 @@ namespace AvatarMP::Game {
         }
         else if (std::strcmp(name, "outfit") == 0) {
             gOutfitFollow = on;
+        }
+        else if (std::strcmp(name, "simprobe") == 0) {
+            HookSimUpdate();
+            gSimProbe = on;
+        }
+        else if (std::strcmp(name, "simskip") == 0) {
+            HookSimUpdate();
+            gSimSkip = on;
+        }
+        else if (std::strcmp(name, "iklegs") == 0) {
+            gIkLegs = on;
+        }
+        else if (std::strcmp(name, "holdspeed") == 0) {
+            gHoldSpeed = on;
+        }
+        else if (std::strcmp(name, "humanweapon") == 0) {
+            gHideHumanWeapon = !on;
+        }
+        else if (std::strcmp(name, "skel") == 0) {
+            gSkeletonOverlay = on;
+        }
+        else if (std::strcmp(name, "thighroll") == 0) {
+            gThighKeepRoll = on;
+        }
+        else if (std::strcmp(name, "thighcomp") == 0) {
+            gThighCompensate = on;
+        }
+        else if (std::strcmp(name, "ik") == 0) {
+            gIkOn = on;
+        }
+        else if (std::strcmp(name, "drawncopy") == 0) {
+            gDrawnCopy = on;
+        }
+        else if (std::strcmp(name, "roottrans") == 0) {
+            gWriteRootTranslations = on;
+        }
+        else if (std::strcmp(name, "hidetail") == 0) {
+            gHideTail = on;
         }
         else if (std::strcmp(name, "keepweapon") == 0) {
             gKeepNpcWeapon = on;
@@ -3094,7 +3374,9 @@ namespace AvatarMP::Game {
         if (gHasWritten && gPairs.size() >= 20 && CopyBone(agent, gPairs[19].target, updated) && std::memcmp(updated, gBeforeUpdate, sizeof(updated)) != 0) {
             ++gChangedByUpdate; // the game's update itself wrote the pose
         }
-        Apply(gTarget, gSource, gScale);
+        if (gDrawnCopy.load()) {
+            Apply(gTarget, gSource, gScale);
+        }
         gHasWritten = gPairs.size() >= 20 && CopyBone(agent, gPairs[19].target, gWritten);
         if (gFrames == 0) {
             Core::Trace("retarget: probe bone %d (source %d): copied %d", gPairs.size() >= 20 ? gPairs[19].target : -1, gPairs.size() >= 20 ? gPairs[19].source : -1, gHasWritten);
