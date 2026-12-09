@@ -2817,6 +2817,10 @@ namespace AvatarMP::Game {
         }
 
         bool HookSetVisible() {
+            // Called from the game's thread and the network thread: the second caller's MH_CreateHook
+            // failed on the hook the first had just made and marked it failed (2026-12-09).
+            static std::mutex mutex;
+            std::lock_guard lock(mutex);
             static int state = 0; // 0 not tried, 1 hooked, 2 failed
             if (state == 0) {
                 const uintptr_t base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
