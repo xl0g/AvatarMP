@@ -934,6 +934,10 @@ namespace AvatarMP::Core {
         SendAnimation();
     }
 
+    namespace {
+        void DrawBackdrop(ImDrawList *draw, ImVec2 size, float t, float scale, float alpha);
+    } // namespace
+
     void Application::PostUpdate() {
         if (_autoConnect && GetConnectionPhase() == Framework::Integrations::Client::ConnectionPhase::Disconnected) {
             _autoConnect = false;
@@ -973,6 +977,16 @@ namespace AvatarMP::Core {
             if (_loading) {
                 DrawLoadingScreen();
                 return;
+            }
+            // Not in the world (menu open after a failure, a disconnection): the game stays covered.
+            // (After a second out of it: a short gap while in the world does not flash it.)
+            static ULONGLONG outSince = 0;
+            const bool out = !(GetConnectionPhase() == Framework::Integrations::Client::ConnectionPhase::InGame && Game::IsLocalInWorld());
+            const ULONGLONG tick = GetTickCount64();
+            outSince = out ? (outSince ? outSince : tick) : 0;
+            if (out && tick - outSince >= 1000) {
+                const ImVec2 size = ImGui::GetIO().DisplaySize;
+                DrawBackdrop(ImGui::GetBackgroundDrawList(), size, static_cast<float>(GetTickCount64() % 3600000) / 1000.0f, size.y / 1080.0f, 1.0f);
             }
             DrawNametags();
             GetChatBox().Render();
@@ -1030,6 +1044,35 @@ namespace AvatarMP::Core {
         });
     }
 
+    namespace {
+        // Night over Pandora behind the loading screen, and over the game whenever our player is not in the
+        // world (the game's own warnings, menus and loading never show).
+        void DrawBackdrop(ImDrawList *draw, ImVec2 size, float t, float scale, float alpha) {
+            const auto colour = [alpha](int r, int g, int b, float a = 1.0f) {
+                return IM_COL32(r, g, b, static_cast<int>(255.0f * a * alpha));
+            };
+            // Night over Pandora: deep blue-green, a violet glow up right, a teal one down left.
+            draw->AddRectFilledMultiColor(ImVec2(0, 0), size, colour(6, 14, 22), colour(14, 10, 32), colour(4, 8, 12), colour(4, 18, 22));
+            for (int i = 0; i < 3; ++i) {
+                const float pulse = 0.5f + 0.5f * std::sin(t * 0.7f + i * 2.1f);
+                draw->AddCircleFilled(ImVec2(size.x * (0.82f - i * 0.33f), size.y * (0.18f + i * 0.36f)), size.y * (0.45f + 0.05f * pulse), colour(i == 1 ? 54 : 110, i == 1 ? 208 : 90, i == 1 ? 240 : 255, 0.035f), 64);
+            }
+            // Drifting spores.
+            for (int i = 0; i < 70; ++i) {
+                const float seed  = static_cast<float>(i) * 12.9898f;
+                const float x0    = std::fmod(std::sin(seed) * 43758.5453f, 1.0f);
+                const float speed = 0.015f + 0.02f * std::fmod(std::abs(std::sin(seed * 1.7f)) * 1000.0f, 1.0f);
+                const float y     = 1.1f - std::fmod(t * speed + std::abs(std::sin(seed * 3.1f)), 1.2f);
+                const float x     = std::abs(x0) + 0.02f * std::sin(t * 0.6f + i);
+                const float glow  = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(t * 2.0f + i));
+                const bool violet = i % 3 == 0;
+                const ImVec2 at(size.x * x, size.y * y);
+                draw->AddCircleFilled(at, 6.0f * scale, colour(violet ? 123 : 54, violet ? 108 : 208, violet ? 255 : 240, 0.08f * glow));
+                draw->AddCircleFilled(at, 2.0f * scale, colour(violet ? 170 : 120, violet ? 160 : 235, 255, 0.85f * glow));
+            }
+        }
+    } // namespace
+
     void Application::DrawLoadingScreen() {
         const ULONGLONG now = GetTickCount64();
         const auto phase    = GetConnectionPhase();
@@ -1071,25 +1114,7 @@ namespace AvatarMP::Core {
         const float scale  = size.y / 1080.0f;
         ImFont *font       = ImGui::GetFont();
 
-        // Night over Pandora: deep blue-green, a violet glow up right, a teal one down left.
-        draw->AddRectFilledMultiColor(ImVec2(0, 0), size, colour(6, 14, 22), colour(14, 10, 32), colour(4, 8, 12), colour(4, 18, 22));
-        for (int i = 0; i < 3; ++i) {
-            const float pulse = 0.5f + 0.5f * std::sin(t * 0.7f + i * 2.1f);
-            draw->AddCircleFilled(ImVec2(size.x * (0.82f - i * 0.33f), size.y * (0.18f + i * 0.36f)), size.y * (0.45f + 0.05f * pulse), colour(i == 1 ? 54 : 110, i == 1 ? 208 : 90, i == 1 ? 240 : 255, 0.035f), 64);
-        }
-        // Drifting spores.
-        for (int i = 0; i < 70; ++i) {
-            const float seed  = static_cast<float>(i) * 12.9898f;
-            const float x0    = std::fmod(std::sin(seed) * 43758.5453f, 1.0f);
-            const float speed = 0.015f + 0.02f * std::fmod(std::abs(std::sin(seed * 1.7f)) * 1000.0f, 1.0f);
-            const float y     = 1.1f - std::fmod(t * speed + std::abs(std::sin(seed * 3.1f)), 1.2f);
-            const float x     = std::abs(x0) + 0.02f * std::sin(t * 0.6f + i);
-            const float glow  = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(t * 2.0f + i));
-            const bool violet = i % 3 == 0;
-            const ImVec2 at(size.x * x, size.y * y);
-            draw->AddCircleFilled(at, 6.0f * scale, colour(violet ? 123 : 54, violet ? 108 : 208, violet ? 255 : 240, 0.08f * glow));
-            draw->AddCircleFilled(at, 2.0f * scale, colour(violet ? 170 : 120, violet ? 160 : 235, 255, 0.85f * glow));
-        }
+        DrawBackdrop(draw, size, t, scale, alpha);
 
         // Title, with a soft glow.
         const char *title     = "AvatarMP";
@@ -1106,46 +1131,150 @@ namespace AvatarMP::Core {
         const ImVec2 subtitleDim = font->CalcTextSizeA(subtitleSize, FLT_MAX, 0.0f, subtitle);
         draw->AddText(font, subtitleSize, ImVec2((size.x - subtitleDim.x) * 0.5f, titleAt.y + titleDim.y + 6.0f * scale), colour(120, 200, 225), subtitle);
 
-        // Where we are.
-        int step = 0;
-        if (phase == Phase::Connecting || phase == Phase::Authenticating || phase == Phase::Downloading || phase == Phase::Starting) {
-            step = 1;
-        }
-        else if (phase == Phase::InGame) {
-            step = inWorld ? 3 : 2;
-        }
-        const char *steps[] = {"Starting the game", "Joining the server", "Loading Pandora", "Entering the world"};
+        // Where we are: each part of the start as it really stands (none of them waits on the one before: the
+        // server is joined while the game boots), with what the current one is doing and for how long.
         const float textSize = 24.0f * scale;
         const float left     = 90.0f * scale;
-        float y              = size.y - 300.0f * scale;
+        float y              = size.y - 380.0f * scale;
         if (!_loadingError.empty()) {
+            y = size.y - 300.0f * scale;
             draw->AddText(font, 30.0f * scale, ImVec2(left, y), colour(255, 110, 100), _gameSupported ? "Could not join the server" : "Game version not supported");
             draw->AddText(font, textSize, ImVec2(left, y + 44.0f * scale), colour(220, 230, 235), _loadingError.c_str());
             draw->AddText(font, textSize * 0.85f, ImVec2(left, y + 84.0f * scale), colour(130, 160, 170), "The menu opens in a moment (F8).");
         }
         else {
-            const std::string joining = fmt::format("{}  \xC2\xB7  {}:{}", _nickname, _host, _port);
-            draw->AddText(font, textSize * 0.85f, ImVec2(left, y - 44.0f * scale), colour(130, 160, 170), joining.c_str());
-            for (int i = 0; i < 4; ++i) {
-                const ImVec2 dot(left + 8.0f * scale, y + 15.0f * scale + i * 40.0f * scale);
-                if (i < step) {
-                    draw->AddCircleFilled(dot, 7.0f * scale, colour(79, 227, 154));
+            enum class State { Waiting, Active, Done, Failed };
+            struct Step {
+                const char *name;
+                State state;
+                std::string detail;
+            };
+            const bool booted       = Game::BootDone();
+            const bool joined       = phase == Phase::InGame;
+            const int persistence   = Game::LocalPersistenceState();
+            const bool worldStarted = Game::WorldStarted();
+            const bool worldUp      = Game::IsInGameStage();
+            Step steps[5];
+
+            const auto boot = Game::GetBootStatus();
+            steps[0]        = {"Starting the game", booted ? State::Done : boot.stuck ? State::Failed : State::Active, booted ? "" : boot.text.empty() ? "Getting ready" : boot.text};
+
+            std::string serverDetail;
+            switch (phase) {
+            case Phase::Disconnected: serverDetail = "Waiting to connect"; break;
+            case Phase::Connecting: serverDetail = fmt::format("Connecting to {}:{}", _host, _port); break;
+            case Phase::Authenticating: serverDetail = "Checking the account"; break;
+            case Phase::Downloading: {
+                const auto &d = GetAssetDownloadStatus();
+                if (d.waitingForSlot) {
+                    serverDetail = d.queuePosition >= 0 ? fmt::format("Server busy: {} ahead in the download queue", d.queuePosition) : "Server busy: waiting for a download slot";
                 }
-                else if (i == step) {
+                else if (d.filesTotal) {
+                    serverDetail = fmt::format("Downloading the server's files: {}/{}  \xC2\xB7  {:.1f} / {:.1f} MB{}", d.filesDownloaded, d.filesTotal, d.bytesDownloaded / 1048576.0, d.bytesTotal / 1048576.0,
+                        d.bytesPerSecond ? fmt::format("  \xC2\xB7  {:.1f} MB/s", d.bytesPerSecond / 1048576.0) : std::string());
+                }
+                else {
+                    serverDetail = "Checking the server's files";
+                }
+                break;
+            }
+            case Phase::Starting: serverDetail = "Receiving the world"; break;
+            default: break;
+            }
+            steps[1] = {"Joining the server", joined ? State::Done : State::Active, joined ? "" : serverDetail};
+
+            std::string saveDetail;
+            State saveState = State::Waiting;
+            if (persistence >= 4 && persistence != 0xB && persistence != 0xC) {
+                saveState = State::Done;
+            }
+            else if (persistence == 0xB || persistence == 0xC) {
+                saveState  = State::Failed;
+                saveDetail = persistence == 0xB ? "The character could not be read" : "The save could not be read";
+            }
+            else if (persistence >= 0) {
+                saveState  = State::Active;
+                saveDetail = persistence <= 1 ? "Reading the save" : "Reading the character";
+            }
+            else if (worldStarted) {
+                saveState  = State::Active;
+                saveDetail = "Waiting for the game";
+            }
+            steps[2] = {Game::SessionSaveIsBaseline() ? "Loading the shared character" : "Loading the character", saveState, saveDetail};
+
+            // The game's own loading: its phase, the streaming's current step, the fraction its bar shows.
+            static const char *kPhases[15] = {"Starting", "Waiting for the map", "Loading the map", "Loading the terrain", "Loading around you", "Loading the environment", "Loading the sky",
+                "Loading your character", "Finishing paths", "Adding the last objects", "Checking everything is loaded", "Loading vegetation", "Getting the game ready", "Going into the game", "Loaded"};
+            const auto load = Game::GetWorldLoad();
+            std::string worldDetail;
+            if (!worldUp && load.active) {
+                worldDetail = fmt::format("{}  \xC2\xB7  {:.0f} %", kPhases[load.phase], load.progress * 100.0f);
+                if (load.phase == 4 && !load.step.empty() && load.step != "OK") {
+                    worldDetail += "  \xC2\xB7  " + load.step;
+                }
+            }
+            else if (!worldUp && worldStarted) {
+                worldDetail = "Starting the world";
+            }
+            steps[3] = {"Loading Pandora", worldUp ? State::Done : worldStarted || load.active ? State::Active : State::Waiting, worldDetail};
+            steps[4] = {"Entering the world", inWorld ? State::Done : worldUp ? State::Active : State::Waiting, inWorld || !worldUp ? "" : "Placing your character"};
+
+            // How long the current step has run (the first active one).
+            static int timedStep        = -1;
+            static ULONGLONG timedSince = 0;
+            int current                 = -1;
+            for (int i = 0; i < 5 && current < 0; ++i) {
+                if (steps[i].state == State::Active) {
+                    current = i;
+                }
+            }
+            if (current != timedStep) {
+                timedStep  = current;
+                timedSince = now;
+            }
+
+            const std::string joining = fmt::format("{}  \xC2\xB7  {}:{}  \xC2\xB7  {:.0f} s", _nickname, _host, _port, t);
+            draw->AddText(font, textSize * 0.85f, ImVec2(left, y - 44.0f * scale), colour(130, 160, 170), joining.c_str());
+            int done = 0;
+            for (int i = 0; i < 5; ++i) {
+                const Step &step = steps[i];
+                const ImVec2 dot(left + 8.0f * scale, y + 15.0f * scale);
+                switch (step.state) {
+                case State::Done:
+                    ++done;
+                    draw->AddCircleFilled(dot, 7.0f * scale, colour(79, 227, 154));
+                    break;
+                case State::Failed: draw->AddCircleFilled(dot, 7.0f * scale, colour(255, 110, 100)); break;
+                case State::Active: {
                     const float pulse = 0.5f + 0.5f * std::sin(t * 5.0f);
                     draw->AddCircleFilled(dot, (9.0f + 5.0f * pulse) * scale, colour(54, 208, 240, 0.18f));
                     draw->AddCircleFilled(dot, 7.0f * scale, colour(54, 208, 240));
+                    break;
                 }
-                else {
-                    draw->AddCircle(dot, 6.0f * scale, colour(80, 100, 110), 24, 2.0f * scale);
+                default: draw->AddCircle(dot, 6.0f * scale, colour(80, 100, 110), 24, 2.0f * scale); break;
                 }
-                draw->AddText(font, textSize, ImVec2(left + 30.0f * scale, y + i * 40.0f * scale), i <= step ? colour(230, 242, 246) : colour(100, 120, 130), steps[i]);
+                draw->AddText(font, textSize, ImVec2(left + 30.0f * scale, y), step.state == State::Waiting ? colour(100, 120, 130) : colour(230, 242, 246), step.name);
+                y += 36.0f * scale;
+                if (!step.detail.empty()) {
+                    std::string detail = step.detail;
+                    if (i == current && now - timedSince >= 3000) {
+                        detail += fmt::format("  \xC2\xB7  {} s", (now - timedSince) / 1000);
+                    }
+                    draw->AddText(font, textSize * 0.75f, ImVec2(left + 30.0f * scale, y - 4.0f * scale), step.state == State::Failed ? colour(255, 170, 80) : colour(130, 160, 170), detail.c_str());
+                    y += 28.0f * scale;
+                }
             }
-            // The game's own start, step by step (game/session_start.h): orange with what it waits on when it
-            // has not moved for 20 s.
-            if (const auto boot = Game::GetBootStatus(); !boot.text.empty()) {
-                draw->AddText(font, textSize * 0.8f, ImVec2(left + 30.0f * scale, y + 4 * 40.0f * scale + 8.0f * scale), boot.stuck ? colour(255, 170, 80) : colour(130, 160, 170), boot.text.c_str());
+            // Overall: the parts done, the download's share inside its own part.
+            float fraction = done / 5.0f;
+            if (phase == Phase::Downloading) {
+                fraction += std::clamp(GetAssetDownloadStatus().progress, 0.0f, 1.0f) / 5.0f;
             }
+            if (steps[3].state == State::Active && load.active) {
+                fraction += load.progress / 5.0f;
+            }
+            const float barLeft = left, barRight = left + 520.0f * scale, barY0 = y + 14.0f * scale;
+            draw->AddRectFilled(ImVec2(barLeft, barY0), ImVec2(barRight, barY0 + 6.0f * scale), colour(255, 255, 255, 0.08f), 3.0f * scale);
+            draw->AddRectFilled(ImVec2(barLeft, barY0), ImVec2(barLeft + (barRight - barLeft) * fraction, barY0 + 6.0f * scale), colour(54, 208, 240), 3.0f * scale);
         }
 
         // Tips, one every few seconds.

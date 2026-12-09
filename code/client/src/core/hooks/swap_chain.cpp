@@ -45,7 +45,10 @@ namespace {
     CreateSwapChain_t CreateSwapChain_original               = nullptr;
     CreateSwapChainForHwnd_t CreateSwapChainForHwnd_original = nullptr;
 
-    constexpr int kStartFrame = 120;
+    // The loading screen covers the game from this frame on: 120 frames (5 s) showed the game's own boot
+    // screens first (2026-12-09). The game keeps the one swap chain it presents with from its first frame,
+    // and a later one is followed (FollowSwapChain).
+    constexpr int kStartFrame = 3;
 
     // The web views drawn under a guard: a fault there (the F6 panel crashed the game under Proton)
     // turns the panel off for the session instead of ending the game.

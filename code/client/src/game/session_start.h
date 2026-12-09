@@ -24,4 +24,17 @@ namespace AvatarMP::Game {
         bool stuck = false;
     };
     BootStatus GetBootStatus();
+    // The game's own world loading (docs/re/world_load_progress.md): its tracker's phase (0 idle .. 14
+    // finished), the fraction its loading bar shows, and the step the streaming waits on ("Loading terrain").
+    // active is false while its tracker is idle. Read without calling the game; any thread.
+    struct WorldLoad {
+        bool active    = false;
+        int phase      = 0;
+        float progress = 0.0f;
+        std::string step;
+    };
+    WorldLoad GetWorldLoad();
+
+    // The game's boot is over (its main menu or the world reached). Any thread.
+    bool BootDone();
 } // namespace AvatarMP::Game

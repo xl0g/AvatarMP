@@ -14,6 +14,9 @@
 
 #include <MinHook.h>
 
+#include <algorithm>
+
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <mutex>
@@ -331,7 +334,7 @@ namespace AvatarMP::Game {
         // the hold-to-skip input does, or removed before it starts.
         using TimerStart_t           = void(__fastcall *)(uintptr_t);
         TimerStart_t gIntroTimerStart = nullptr;
-        bool gBootSkipped             = false;
+        std::atomic_bool gBootSkipped {false};
 
         void SkipBoot() {
             __try {
@@ -435,6 +438,66 @@ namespace AvatarMP::Game {
     BootStatus GetBootStatus() {
         std::lock_guard lock(gStatusMutex);
         return gStatus;
+    }
+
+    namespace {
+        bool ReadWorldLoad(uintptr_t global, int *phase, float *tracker, float *streaming, char *step, size_t max) {
+            __try {
+                const uintptr_t module = *reinterpret_cast<const uintptr_t *>(global);
+                const uintptr_t game   = module ? *reinterpret_cast<const uintptr_t *>(module + 0x128) : 0;
+                const uintptr_t fe     = game ? *reinterpret_cast<const uintptr_t *>(game + 0xD0) : 0;
+                const uintptr_t t      = fe ? *reinterpret_cast<const uintptr_t *>(fe + 0xC40) : 0;
+                if (!t) {
+                    return false;
+                }
+                *phase              = *reinterpret_cast<const uint8_t *>(t);
+                *tracker            = *reinterpret_cast<const float *>(t + 4);
+                const uintptr_t w   = *reinterpret_cast<const uintptr_t *>(game + 0x240);
+                *streaming          = w ? *reinterpret_cast<const float *>(w + 0x1B4C) : 0.0f;
+                step[0]             = 0;
+                if (w) {
+                    // Engine string, 16 bytes: inline unless its last byte is set, then a pointer.
+                    const uint8_t *s    = reinterpret_cast<const uint8_t *>(w + 0x1A50);
+                    const uint8_t *text = s[0xF] ? *reinterpret_cast<const uint8_t *const *>(s) : s;
+                    size_t n            = 0;
+                    for (; text && n + 1 < max && text[n] >= 0x20 && text[n] < 0x7F; ++n) {
+                        step[n] = static_cast<char>(text[n]);
+                    }
+                    step[n] = 0;
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+    } // namespace
+
+    WorldLoad GetWorldLoad() {
+        WorldLoad load;
+        if (!gClientModuleGlobal) {
+            return load;
+        }
+        int phase       = 0;
+        float tracker   = 0.0f, streaming = 0.0f;
+        char step[64]   = {};
+        if (!ReadWorldLoad(gClientModuleGlobal, &phase, &tracker, &streaming, step, sizeof(step)) || phase <= 0 || phase > 14) {
+            return load;
+        }
+        load.active   = true;
+        load.phase    = phase;
+        load.progress = std::clamp(tracker < 0.99f ? tracker : streaming, 0.0f, 1.0f); // as the game's own bar
+        load.step     = step;
+        static int lastPhase = -1;
+        if (phase != lastPhase) {
+            lastPhase = phase;
+            Core::Trace("world load: phase %d, progress %.2f (tracker %.2f, streaming %.2f), step \"%s\"", phase, load.progress, tracker, streaming, step);
+        }
+        return load;
+    }
+
+    bool BootDone() {
+        return gBootSkipped.load() || gWorldStarted.load();
     }
 
     bool WorldStarted() {
