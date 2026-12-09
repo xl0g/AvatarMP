@@ -9,6 +9,11 @@ namespace AvatarMP::Game {
     // changed in memory.
     void BlockSaving();
 
+    // The local character's persistence state for the loading screen (-1 none yet; 0-3 reading the save, 4
+    // loaded, 0xB/0xC failed), and whether the session plays the shared baseline save. Any thread.
+    int LocalPersistenceState();
+    bool SessionSaveIsBaseline();
+
     // A remote character's persistence component: never run, shown as loaded.
     void SilencePersistence(uintptr_t pc);
     // That component is freed (its character left): a later object at the same address is not ours.
