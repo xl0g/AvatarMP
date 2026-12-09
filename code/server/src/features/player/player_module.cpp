@@ -45,9 +45,11 @@ namespace AvatarMP::Features::Player {
                 relayed.data     = payload.data;
                 net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, sender.Connection(), Framework::Networking::Channel::Presentation);
                 _recording.NotifyAnimationState(senderId, relayed.part, relayed.data);
-                _server.PostToTick([this, senderId, part = relayed.part, data = payload.data]() {
-                    _bot.OnAnimationState(senderId, part, data);
-                });
+                if (_bot.WantsAnimation(senderId, relayed.part)) {
+                    _server.PostToTick([this, senderId, part = relayed.part, data = payload.data]() {
+                        _bot.OnAnimationState(senderId, part, data);
+                    });
+                }
             });
             // A player's look from the appearance editor: kept, and sent to everyone.
             net->RegisterRPC<Shared::RPC::SetLook>([this](const Shared::RPC::SetLook &payload, Sender sender, EntityWorld &world) {

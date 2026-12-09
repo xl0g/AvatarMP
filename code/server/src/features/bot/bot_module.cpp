@@ -25,6 +25,7 @@ namespace AvatarMP::Features::Bot {
     BotModule::BotModule(Server &server, Say say): _server(server), _say(std::move(say)) {}
 
     void BotModule::Update() {
+        _animationWanted.store(_botMode != BotMode::Off || _recordingNow, std::memory_order_relaxed);
         auto *replication = Replication(_server);
         if (!replication) {
             return;
@@ -57,6 +58,7 @@ namespace AvatarMP::Features::Bot {
         const double now = Seconds();
         if (_anchorId != anchor->id) {
             _anchorId = anchor->id;
+            _anchorShared.store(_anchorId, std::memory_order_relaxed);
             for (int part = 0; part < 2; ++part) {
                 _anchorAnimation[part].clear();
                 _anchorAnimationAll[part].reset();

@@ -46,6 +46,11 @@ namespace AvatarMP::Features::Bot {
         uint64_t AnchorId() const {
             return _anchorId;
         }
+        // Packet thread: whether an animation message is of use to the bot (its anchor's, parts 0 and 1, while a
+        // bot runs or records); the others are not copied to the tick thread.
+        bool WantsAnimation(uint64_t senderId, uint8_t part) const {
+            return part <= 1 && _animationWanted.load(std::memory_order_relaxed) && senderId == _anchorShared.load(std::memory_order_relaxed);
+        }
 
         // "bot ..." (chat /bot and the test endpoint).
         void HandleCommand(const std::vector<std::string> &args);
@@ -94,6 +99,8 @@ namespace AvatarMP::Features::Bot {
 
         // Written on the tick thread; read by the damage handler on the packet thread.
         std::atomic<uint64_t> _botId {0};
+        std::atomic<uint64_t> _anchorShared {0};
+        std::atomic<bool> _animationWanted {false};
         BotMode _botMode = BotMode::Off;
         // The animation variables of the player the bot copies (part 0: their character, 1: their
         // mount), as rebuilt from their messages.

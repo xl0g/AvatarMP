@@ -1207,8 +1207,8 @@ namespace AvatarMP::Game {
                 shown.linked        = true;
             }
         }
-        static std::atomic<uintptr_t> traced {0};
-        if (traced.exchange(agent) != agent) {
+        static std::atomic<uintptr_t> traced[64] {};
+        if (Core::FirstSeen(traced, agent)) {
             float where[3] {}, euler[3] {};
             ReadPose(agent, where, euler);
             Core::Trace("mount: replica %p of player %llu's mount found at %.1f %.1f %.1f, %s", reinterpret_cast<void *>(agent), static_cast<unsigned long long>(shown.playerId), where[0], where[1], where[2],

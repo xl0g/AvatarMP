@@ -5,7 +5,9 @@
 #include "application.h"
 
 #include <psapi.h>
+#include <share.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -140,33 +142,38 @@ namespace AvatarMP::Core {
                 tInTrace = false;
             }
         } done;
-        // In the mod's folder, else (a folder Windows keeps read-only) in %TEMP%.
-        static std::string path;
-        if (path.empty()) {
-            path = gProjectPath + "\\trace.log";
-            FILE *probe = nullptr;
-            if (fopen_s(&probe, path.c_str(), "a") != 0 || !probe) {
+        // In the mod's folder, else (a folder Windows keeps read-only) in %TEMP%. Opened once and kept open (an
+        // open and a close per line cost up to a millisecond under Proton, under this lock: perf audit 2026-12-09),
+        // shared for reading, each line flushed so a crash loses nothing.
+        static FILE *file = nullptr;
+        static bool failed = false;
+        if (!file) {
+            if (failed) {
+                return;
+            }
+            file = _fsopen((gProjectPath + "\\trace.log").c_str(), "a", _SH_DENYNO);
+            if (!file) {
                 char temp[MAX_PATH] {};
                 GetTempPathA(MAX_PATH, temp);
-                path = std::string(temp) + "avatarmp_trace.log";
+                file = _fsopen((std::string(temp) + "avatarmp_trace.log").c_str(), "a", _SH_DENYNO);
             }
-            else {
-                fclose(probe);
+            if (!file) {
+                failed = true;
+                return;
             }
         }
-        FILE *file = nullptr;
-        if (fopen_s(&file, path.c_str(), "a") != 0 || !file) {
-            return;
-        }
+        char line[8192];
         SYSTEMTIME now;
         GetLocalTime(&now);
-        fprintf(file, "[%02d:%02d:%02d.%03d] [tid %lu] ", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentThreadId());
+        int used = std::snprintf(line, sizeof(line), "[%02d:%02d:%02d.%03d] [tid %lu] ", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentThreadId());
         va_list args;
         va_start(args, format);
-        vfprintf(file, format, args);
+        const int body = std::vsnprintf(line + used, sizeof(line) - used - 1, format, args);
         va_end(args);
-        fputc('\n', file);
-        fclose(file);
+        used = body < 0 ? used : std::min<int>(used + body, static_cast<int>(sizeof(line)) - 2);
+        line[used++] = '\n';
+        std::fwrite(line, 1, used, file);
+        std::fflush(file);
     }
 
     uint64_t ExceptionsRaised() {

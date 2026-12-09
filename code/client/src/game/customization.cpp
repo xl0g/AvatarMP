@@ -455,7 +455,9 @@ namespace AvatarMP::Game {
                     }
                     LocalPlayerState local;
                     const uintptr_t entity = ReadLocalPlayer(local) ? local.entity : 0;
-                    if (entity != lastLocal || tick - gScannedAt > 10000) {
+                    // A new local character at once; otherwise once a minute (each scan is ~3 ms a frame for
+                    // seconds: every 10 s made it a near constant cost, perf audit 2026-12-09).
+                    if (entity != lastLocal || tick - gScannedAt > 60000) {
                         lastLocal   = entity;
                         gScanWanted = true;
                     }

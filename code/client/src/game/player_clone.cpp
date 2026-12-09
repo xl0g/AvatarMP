@@ -968,8 +968,8 @@ namespace AvatarMP::Game {
             if (!ReadGuid(agent, guid)) {
                 return 0;
             }
-            static std::atomic<uintptr_t> lastTraced {0};
-            if (lastTraced.exchange(agent) != agent) {
+            static std::atomic<uintptr_t> traced[64] {};
+            if (Core::FirstSeen(traced, agent)) {
                 Core::Trace("native: replica %p, GUID %016llX %016llX", reinterpret_cast<void *>(agent), static_cast<unsigned long long>(guid[0]), static_cast<unsigned long long>(guid[1]));
             }
             if (guid[0] != kGuidTag) {
@@ -1249,8 +1249,8 @@ namespace AvatarMP::Game {
             if (ours) {
                 ++(kind == 1 ? gSeenOursRemote : gSeenOursOther);
                 if (kind != 1) {
-                    static std::atomic<uintptr_t> traced {0};
-                    if (traced.exchange(agent) != agent) {
+                    static std::atomic<uintptr_t> traced[64] {};
+                    if (Core::FirstSeen(traced, agent)) {
                         Core::Trace("native: our character's agent %p (index %llu) animated as kind %d (not a remote replica)", reinterpret_cast<void *>(agent), static_cast<unsigned long long>(guid[1]), kind);
                     }
                 }
@@ -1269,8 +1269,29 @@ namespace AvatarMP::Game {
 
         // Every agent the animation update ran for lately (the client's animated world: NPCs,
         // wildlife, players), for the census (AnimatedCensus).
-        std::mutex gAnimatedMutex;
-        std::unordered_map<uintptr_t, ULONGLONG> gAnimated;
+        // A fixed table written without a lock (every animated agent notes itself each update: a mutex and a map
+        // insert each time cost, twice per NPC; perf audit 2026-12-09). An agent takes its hashed slot or one of
+        // the next three, or a slot not updated for 5 s.
+        struct AnimatedSlot {
+            std::atomic<uintptr_t> agent {0};
+            std::atomic<ULONGLONG> at {0};
+        };
+        constexpr size_t kAnimatedSlots = 4096;
+        AnimatedSlot gAnimated[kAnimatedSlots];
+
+        // The agents animated in the last `within` ms (except two).
+        std::vector<uintptr_t> AnimatedSince(ULONGLONG within, uintptr_t except0 = 0, uintptr_t except1 = 0) {
+            std::vector<uintptr_t> agents;
+            const ULONGLONG now = GetTickCount64();
+            for (const auto &slot : gAnimated) {
+                const uintptr_t agent = slot.agent.load(std::memory_order_relaxed);
+                if (agent && agent != except0 && agent != except1 && now - slot.at.load(std::memory_order_relaxed) < within
+                    && std::find(agents.begin(), agents.end(), agent) == agents.end()) {
+                    agents.push_back(agent);
+                }
+            }
+            return agents;
+        }
 
         bool ReadFloats(uintptr_t address, float *out, int n) {
             __try {
@@ -1287,11 +1308,19 @@ namespace AvatarMP::Game {
                 return;
             }
             const ULONGLONG now = GetTickCount64();
-            std::lock_guard lock(gAnimatedMutex);
-            gAnimated[agent] = now;
-            if (gAnimated.size() > 4096) {
-                for (auto it = gAnimated.begin(); it != gAnimated.end();) {
-                    it = now - it->second > 5000 ? gAnimated.erase(it) : std::next(it);
+            const size_t home   = static_cast<size_t>((agent >> 4) * 0x9E3779B97F4A7C15ull >> 52);
+            for (size_t i = 0; i < 4; ++i) {
+                auto &slot      = gAnimated[(home + i) & (kAnimatedSlots - 1)];
+                uintptr_t value = slot.agent.load(std::memory_order_relaxed);
+                if (value == agent) {
+                    if (slot.at.load(std::memory_order_relaxed) != now) {
+                        slot.at.store(now, std::memory_order_relaxed);
+                    }
+                    return;
+                }
+                if ((!value || now - slot.at.load(std::memory_order_relaxed) > 5000) && slot.agent.compare_exchange_strong(value, agent)) {
+                    slot.at.store(now, std::memory_order_relaxed);
+                    return;
                 }
             }
         }
@@ -1569,16 +1598,7 @@ namespace AvatarMP::Game {
     } // namespace
 
     uintptr_t NearestAnimated(const std::string &config, const float *around, size_t rank) {
-        std::vector<uintptr_t> agents;
-        {
-            const ULONGLONG now = GetTickCount64();
-            std::lock_guard lock(gAnimatedMutex);
-            for (const auto &[agent, at] : gAnimated) {
-                if (now - at < 2000) {
-                    agents.push_back(agent);
-                }
-            }
-        }
+        const std::vector<uintptr_t> agents = AnimatedSince(2000);
         std::vector<std::pair<float, uintptr_t>> found;
         for (const uintptr_t agent : agents) {
             char name[128] {};
@@ -1629,16 +1649,7 @@ namespace AvatarMP::Game {
         if (!serverAgent || !ReadEntityGuid(serverAgent, &wanted)) {
             return 0;
         }
-        std::vector<uintptr_t> agents;
-        {
-            const ULONGLONG now = GetTickCount64();
-            std::lock_guard lock(gAnimatedMutex);
-            for (const auto &[agent, at] : gAnimated) {
-                if (now - at < 2000 && agent != serverAgent && agent != except) {
-                    agents.push_back(agent);
-                }
-            }
-        }
+        const std::vector<uintptr_t> agents = AnimatedSince(2000, serverAgent, except);
         for (const uintptr_t agent : agents) {
             EntityGuid guid;
             if (ReadEntityGuid(agent, &guid) && guid == wanted) {
@@ -1649,16 +1660,7 @@ namespace AvatarMP::Game {
     }
 
     std::string AnimatedCensus(const float *around, float radius) {
-        std::vector<uintptr_t> agents;
-        {
-            const ULONGLONG now = GetTickCount64();
-            std::lock_guard lock(gAnimatedMutex);
-            for (const auto &[agent, at] : gAnimated) {
-                if (now - at < 2000) {
-                    agents.push_back(agent);
-                }
-            }
-        }
+        const std::vector<uintptr_t> agents = AnimatedSince(2000);
         std::map<std::string, std::pair<int, float>> byConfig; // count within radius, nearest
         int within = 0;
         for (const uintptr_t agent : agents) {
