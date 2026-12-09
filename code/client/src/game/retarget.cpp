@@ -2108,6 +2108,7 @@ namespace AvatarMP::Game {
         // of the player's controllers show it again.
         std::atomic<uintptr_t> gShowAgain {0}; // the Na'vi to show on its next updates (SetRetargetFollow off)
         std::atomic<int> gShowAgainCount {0};
+        std::atomic<bool> gHideByCheck {true}; // retarget switch hidecheck on|off
 
         void HideAgent(uintptr_t agent, bool hidden) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -2455,6 +2456,9 @@ namespace AvatarMP::Game {
         }
         else if (std::strcmp(name, "outfit") == 0) {
             gOutfitFollow = on;
+        }
+        else if (std::strcmp(name, "hidecheck") == 0) {
+            gHideByCheck = on;
         }
         else if (std::strcmp(name, "bendfix") == 0) {
             gBendFix = on;
@@ -2922,7 +2926,15 @@ namespace AvatarMP::Game {
                 // Whole Na'vi hidden, what hangs from it too: hiding the body alone (HideBodyOnly, for the
                 // weapon) left its braid and tail drawn about the human (dark shapes on its legs and
                 // shoulder, by camera angle), and did not show the weapon anyway.
-                HideAgent(agent, true);
+                if (gHideByCheck.load()) {
+                    // Hidden through the game's hiding check only (SetAgentVisible): side by side, hidden
+                    // that way, the human was clean where, hidden also through the setter every frame, the
+                    // Na'vi's tail and braid showed over it at some body orientations (2026-12-09).
+                    SetAgentVisible(agent, false);
+                }
+                else {
+                    HideAgent(agent, true);
+                }
                 if (gWeaponOnHuman.load()) {
                     ShowAttached(agent);
                 }
