@@ -10,6 +10,7 @@
 #include "features/world/world_service.h"
 #include "game/human_look.h"
 #include "features/player/player_service.h"
+#include "features/voice/voice_service.h"
 #include "shared/features/player/player_entity.h"
 
 #include <atomic>
@@ -44,6 +45,8 @@ namespace AvatarMP::Core {
         void OnConnectionClosed() override;
         // The server's props/ and mods/ asset paks landed or changed (features/assets/streamed_assets.h).
         void OnResourceAssetPaksChanged() override;
+        // We started or stopped talking (features/voice).
+        void OnLocalVoiceStateChanged(bool talking) override;
 
         Framework::Input::IInput *GetBaseInput() const override {
             return _input.get();
@@ -79,6 +82,7 @@ namespace AvatarMP::Core {
       private:
         Features::Player::PlayerService _playerService;
         Features::World::WorldService _worldService;
+        Features::Voice::VoiceService _voiceService;
         void PollKeyboard();
         void PollMouse();
         void HookCursor();
@@ -107,6 +111,7 @@ namespace AvatarMP::Core {
             std::string name;
             glm::vec3 position;
             float healthPercent = -1.0f; // none when negative
+            uint64_t owner      = 0;     // their peer GUID: the voice speaker id
         };
         std::vector<Nametag> _nametags;
         void DrawNametags();

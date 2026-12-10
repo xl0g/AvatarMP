@@ -119,6 +119,8 @@ namespace AvatarMP::Core {
     } // namespace
 
     void Application::PostInit() {
+        // Proximity voice: the player's settings (AvatarMP/voice.json, features/voice).
+        _voiceService.Load();
         // The server the launcher was told about (AvatarMP/server.txt: "host port").
         if (FILE *file = std::fopen((gProjectPath + "\\server.txt").c_str(), "r")) {
             char host[128] {};
@@ -867,7 +869,7 @@ namespace AvatarMP::Core {
             weapons.emplace_back(pose.playerId, player->weapon);
             mounts.emplace_back(pose.playerId, player->mount);
             healths.emplace_back(pose.playerId, player->health);
-            _nametags.push_back({player->nickname, shown.position, player->health >= 0.0f && player->maxHealth > 0.0f ? 100.0f * player->health / player->maxHealth : -1.0f});
+            _nametags.push_back({player->nickname, shown.position, player->health >= 0.0f && player->maxHealth > 0.0f ? 100.0f * player->health / player->maxHealth : -1.0f, static_cast<uint64_t>(player->ownerGUID)});
             std::string sync = "no character";
             Game::PuppetStats stats;
             if (Game::GetPuppetStats(player->GetNetworkID(), stats)) {
@@ -945,6 +947,8 @@ namespace AvatarMP::Core {
         }
         SyncPlayers();
         _worldService.Sync();
+        _voiceService.Update(GetServerConfig(), GetConnectionPhase() != Framework::Integrations::Client::ConnectionPhase::Disconnected, _window && GetForegroundWindow() == _window,
+            ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput);
         Checks::Flush();
         Crash::Poll();
         Watchdog::Start();
@@ -989,6 +993,9 @@ namespace AvatarMP::Core {
                 DrawBackdrop(ImGui::GetBackgroundDrawList(), size, static_cast<float>(GetTickCount64() % 3600000) / 1000.0f, size.y / 1080.0f, 1.0f);
             }
             DrawNametags();
+            if (!out) {
+                _voiceService.DrawLocalIndicator();
+            }
             GetChatBox().Render();
             if (_worldEditorVisible) {
                 DrawWorldGizmo();
@@ -1309,8 +1316,11 @@ namespace AvatarMP::Core {
             if (!Game::WorldToScreen(above, screen.x, screen.y, x, y, depth) || depth > 80.0f) {
                 continue;
             }
-            // The Framework's nametag: name, and a health bar when the player's health is known.
-            Framework::External::ImGUI::Widgets::DrawNameTagAt(draw, ImVec2(x, y), depth, tag.name.c_str(), Framework::Networking::Replication::NametagState::kAllComponents, IM_COL32(255, 255, 255, 255), tag.healthPercent);
+            // The Framework's nametag: name, a health bar when the player's health is known, and a
+            // speaker icon while we hear them (features/voice).
+            Framework::External::ImGUI::Widgets::NameTagStyle style;
+            style.voiceLevel = _voiceService.SpeakerLevel(tag.owner, style.voiceWaves);
+            Framework::External::ImGUI::Widgets::DrawNameTagAt(draw, ImVec2(x, y), depth, tag.name.c_str(), Framework::Networking::Replication::NametagState::kAllComponents, IM_COL32(255, 255, 255, 255), tag.healthPercent, {}, style);
         }
     }
 
@@ -1432,7 +1442,7 @@ namespace AvatarMP::Core {
                     ImGui::TextWrapped("%s", _status.c_str());
                 }
                 ImGui::SeparatorText("Shortcuts");
-                Hint("F8: show / hide this menu\nT: chat\n/bot stand: a still bot to test with\n/bot follow: the bot follows you (3 s behind)\n/bot off: remove the bot");
+                Hint("F8: show / hide this menu\nT: chat\nN (held): talk (push-to-talk; Voice tab)\n/bot stand: a still bot to test with\n/bot follow: the bot follows you (3 s behind)\n/bot off: remove the bot");
                 ImGui::EndTabItem();
             }
 
@@ -1552,6 +1562,12 @@ namespace AvatarMP::Core {
                 Hint("Off: riders are seated on their own mount by the game (co-op way). On: a puppet mount placed by hand, the rider idle on it.");
                 ImGui::SeparatorText("PvP");
                 Hint("Shots between players deal damage (30% of normal). Arrows hit by their path.");
+                ImGui::EndTabItem();
+            }
+
+            // --- Voice ---
+            if (ImGui::BeginTabItem("Voice")) {
+                _voiceService.DrawSettings();
                 ImGui::EndTabItem();
             }
 
@@ -2074,6 +2090,10 @@ namespace AvatarMP::Core {
 
     void Application::OnResourceAssetPaksChanged() {
         Features::Assets::Install();
+    }
+
+    void Application::OnLocalVoiceStateChanged(bool talking) {
+        _voiceService.OnLocalTalking(talking);
     }
 
     void Application::DrawMaterialStudio() {

@@ -14,6 +14,7 @@
 #include "features/rules/rules_module.h"
 #include "features/security/security_module.h"
 #include "features/security/server_player.h"
+#include "features/voice/voice_module.h"
 #include "shared/features/player/player_entity.h"
 
 #include <logging/logger.h>
@@ -45,6 +46,7 @@ namespace AvatarMP {
         _combat           = std::make_unique<Features::Combat::CombatModule>(*this, *_bot, *_recordingService);
         _api              = std::make_unique<Features::Api::ApiModule>(*this, *_player);
         _commands         = std::make_unique<Features::Commands::CommandsModule>(*this, *_api, *_bot, *_rules, *_recordingService, *_world);
+        _voice            = std::make_unique<Features::Voice::VoiceModule>(*this);
 
         ScriptWorld::Attach(*this, *_world);
         _player->ConfigureStreaming();
@@ -89,6 +91,7 @@ namespace AvatarMP {
         _player->UpdateInfo();
         _rules->Update();
         _world->Update();
+        _voice->Update();
         WatchResourceFiles();
     }
 
@@ -127,6 +130,12 @@ namespace AvatarMP {
 
     void Server::OnConsoleCommand(const std::string &, const std::string &command, const std::vector<std::string> &args) {
         _commands->OnConsoleCommand(command, args);
+    }
+
+    void Server::OnPlayerVoiceStateChanged(uint64_t networkId, bool talking) {
+        if (_voice) {
+            _voice->OnTalking(networkId, talking);
+        }
     }
 
     void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info, EntityWorld &world) {

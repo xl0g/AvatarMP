@@ -75,6 +75,13 @@ int main(int argc, char **argv) {
         ConfigField {"loadout", ConfigFieldType::Json,
             nlohmann::json::array({"weapon_item_longbow_v1", "weapon_item_assaultrifle_v1", "weapon_item_shotgun_v1", "weapon_item_precisionrifle_v1", "weapon_item_heavybow_base", "weapon_item_shortbow_base"}), false, false, {},
             "Weapon items given on entering the world (the first three are equipped); every ammo comes with them"},
+        // Proximity voice (docs/design/voice.md). voice, voice_mode and voice_range reach the clients (replicated).
+        ConfigField {"voice", ConfigFieldType::Bool, true, false, true, {}, "Proximity voice chat between players"},
+        ConfigField {"voice_mode", ConfigFieldType::String, std::string("any"), false, true, {"any", "push_to_talk", "voice_activity"},
+            "How players may open their microphone: any (their choice), push_to_talk (a held key only) or voice_activity (open mic only)"},
+        ConfigField {"voice_range", ConfigFieldType::Number, 30.0, false, true, {}, "Metres a normal voice carries (it fades out to silence there)"},
+        ConfigField {"voice_whisper_range", ConfigFieldType::Number, 5.0, false, false, {}, "Metres a whisper carries"},
+        ConfigField {"voice_shout_range", ConfigFieldType::Number, 60.0, false, false, {}, "Metres a shout carries (at most the players' streaming range, 400)"},
     };
 
     opts.argc = argc;

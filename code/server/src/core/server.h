@@ -40,6 +40,9 @@ namespace AvatarMP::Features {
     namespace World {
         class WorldModule;
     }
+    namespace Voice {
+        class VoiceModule;
+    }
 } // namespace AvatarMP::Features
 
 namespace AvatarMP {
@@ -64,6 +67,8 @@ namespace AvatarMP {
         void OnChatCommand(uint64_t senderNetworkId, const std::string &text, const std::string &command, const std::vector<std::string> &args, EntityWorld &world) override;
         // A server console line no built-in command claimed: a chat command with every right.
         void OnConsoleCommand(const std::string &text, const std::string &command, const std::vector<std::string> &args) override;
+        // A player started or stopped talking (features/voice); the tick thread.
+        void OnPlayerVoiceStateChanged(uint64_t networkId, bool talking) override;
 
         // Permissions, message budgets and the server's grants (features/security). Built first in
         // PostInit; any thread.
@@ -102,6 +107,7 @@ namespace AvatarMP {
         std::unique_ptr<Features::Combat::CombatModule> _combat;
         std::unique_ptr<Features::Api::ApiModule> _api;
         std::unique_ptr<Features::Commands::CommandsModule> _commands;
+        std::unique_ptr<Features::Voice::VoiceModule> _voice;
         // Every real player's session on disk, and replays of them (rec ...). Declared last so it is
         // destroyed first, while _commands, which its Say callback reaches, is still there. The
         // modules holding a reference to it do not use it on the way out.
