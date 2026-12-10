@@ -3,8 +3,9 @@
 // reports every change of its character's items (Inventory.call("events")); the server checks each:
 //   gains   - only from sources the server can check (security audit M2). Today: a harvest (reason
 //             0x18) of a harvestable item, at a human rate and a plausible amount, until shared harvest
-//             nodes exist. Every other gain (loot, crafting, rewards, save leftovers) is logged as
-//             unverified and not credited.
+//             nodes exist. Every other gain (loot, crafting, rewards, save leftovers) is unverified:
+//             inventory.json "mode" "lenient" (default) credits it at most 30 a minute and logs it;
+//             "strict" (PvP) does not credit it.
 //   uses    - eating, crafting, cooking take from the server's count; using more than the server knows
 //             is logged as a mismatch.
 // After every change, and when the player joins, the server sends its counts (inv:items) and the client
@@ -132,6 +133,11 @@ function allow(account, kind, n, limit, ms) {
     return true;
 }
 
+// inventory.json "mode": "lenient" (default) or "strict" (security audit M2: only checked gains).
+function strict() {
+    return config().mode === "strict";
+}
+
 function judge(account, e) {
     const item = e.item, delta = e.delta, reason = e.reason;
     if (delta > 0) {
@@ -140,9 +146,12 @@ function judge(account, e) {
             if (!allow(account, "harvest", delta, 20, 10000)) return { verdict: "refused: harvesting too fast" };
             return { verdict: "harvest", added: add(account, item, delta) };
         }
-        // Not a source the server can check (loot, crafting, rewards, save leftovers): not credited. The
-        // sync that follows takes it back out of the game.
-        return { verdict: `unverified gain (reason ${reason}): not credited` };
+        // Not a source the server can check (loot, crafting, rewards, save leftovers). Lenient: credited
+        // at a human rate, logged. Strict: not credited; the sync that follows takes it out of the game.
+        if (!strict() && allow(account, "other", delta, 30, 60000)) {
+            return { verdict: `unverified gain (reason ${reason}): credited (lenient)`, added: add(account, item, delta) };
+        }
+        return { verdict: `unverified gain (reason ${reason}): not credited${strict() ? "" : " (too fast)"}` };
     }
     const wanted = -delta;
     const taken = take(account, item, wanted);
@@ -157,10 +166,20 @@ Events.onClient("inv:hello", (player, payload) => {
     try {
         data = payloadOf(payload);
     } catch {}
-    // A new account: the starter kit. What the game says it owns is never taken (M2); it is only logged.
-    // Accounts already stored (imported before, or with items) keep what they have.
+    // A new account: lenient, its game's stock (capped per item) as before; strict, the starter kit, and
+    // what the game says it owns is never taken (M2). Accounts already stored keep what they have.
     const known = selectAccount.get(account);
-    if (!known) {
+    const stock = data.stock && typeof data.stock === "object" ? data.stock : {};
+    if (!known && !strict() && !items(account).length && Object.keys(stock).length) {
+        let n = 0;
+        for (const [item, amount] of Object.entries(stock)) {
+            const count = Math.floor(Number(amount) || 0);
+            if (isItemName(item) && TRACKED.test(item) && count > 0) n += add(account, item, Math.min(count, MAX_STACK)) ? 1 : 0;
+        }
+        markImported.run(account);
+        console.log(`[INVENTORY] ${account}: new account, ${n} item kinds taken from the game (lenient)`);
+    }
+    else if (!known) {
         if (!items(account).length) {
             let n = 0;
             for (const [item, amount] of Object.entries(starterKit())) {
@@ -171,7 +190,6 @@ Events.onClient("inv:hello", (player, payload) => {
         }
         markImported.run(account);
     }
-    const stock = data.stock && typeof data.stock === "object" ? data.stock : {};
     const claimed = Object.keys(stock).filter((item) => TRACKED.test(item)).length;
     console.log(`[INVENTORY] ${account}: hello, ${items(account).length} item kinds on the server, the game holds ${claimed} tracked kinds (synced to the server's)`);
     sendItems(player, true);
