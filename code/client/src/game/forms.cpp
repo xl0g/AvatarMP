@@ -650,7 +650,7 @@ namespace AvatarMP::Game {
                     continue;
                 }
                 uintptr_t record = 0;
-                SpawnNpcAt(w.form.config, pose.position, pose.heading, &record);
+                SpawnNpcAt(w.form.config, pose.position, pose.heading, &record, "human_resistance_male");
                 if (!record || !ReadNpcGroup(record, state.group)) {
                     state.failedAt = now;
                     Core::Trace("forms: player %llu's %s could not be spawned", static_cast<unsigned long long>(playerId), w.form.config);

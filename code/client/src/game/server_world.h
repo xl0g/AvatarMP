@@ -44,7 +44,10 @@ namespace AvatarMP::Game {
 
     // Game's server thread: an NPC of a config spawned now (its agent, and its spawn record for
     // DespawnNpc), or 0.
+    // The core links this one (delay-loaded by its exact signature): keep it for a hot-reloaded module.
     uintptr_t SpawnNpcAt(const char *config, const float position[3], float heading, uintptr_t *record);
+    // factionOf: spawned with that config's faction instead of its own.
+    uintptr_t SpawnNpcAt(const char *config, const float position[3], float heading, uintptr_t *record, const char *factionOf);
     void DespawnNpc(uintptr_t record);
     // The spawn group of an NPC's record (record+0x50), read while the record is alive, and that
     // group despawned later by its id (the manager looks it up: safe once the record is gone).

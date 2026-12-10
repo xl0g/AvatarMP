@@ -1817,14 +1817,21 @@ namespace AvatarMP::Game {
     }
 
     uintptr_t SpawnNpcAt(const char *config, const float position[3], float heading, uintptr_t *record) {
+        return SpawnNpcAt(config, position, heading, record, nullptr);
+    }
+
+    uintptr_t SpawnNpcAt(const char *config, const float position[3], float heading, uintptr_t *record, const char *factionOf) {
         const uintptr_t manager = CurrentSpawnManager();
         const uintptr_t found   = FindConfig(config);
         *record                 = 0;
         if (!manager || !found || !gSpawnNPC) {
             return 0;
         }
+        // factionOf: another config's faction (a played form takes a friendly one: an RDA AMP suit
+        // spawned with its own shot the player at once, 2026-12-10).
         uint32_t faction = 0;
-        ReadU32(found + kConfigFaction, &faction);
+        const uintptr_t factionConfig = factionOf ? FindConfig(factionOf) : 0;
+        ReadU32((factionConfig ? factionConfig : found) + kConfigFaction, &faction);
         if (!CallSpawn(manager, found, position, heading, static_cast<int>(faction), record) || !*record) {
             return 0;
         }
@@ -2475,7 +2482,7 @@ namespace AvatarMP::Game {
                 ReadFloat(me + 0xA0, &heading);
                 const float at[3] {navi[0] + 1.5f * std::cos(heading), navi[1], navi[2] - 1.5f * std::sin(heading)};
                 uintptr_t record      = 0;
-                const uintptr_t agent = SpawnNpcAt(config.c_str(), at, heading, &record);
+                const uintptr_t agent = SpawnNpcAt(config.c_str(), at, heading, &record, "human_resistance_male");
                 if (!record || !ReadNpcGroup(record, gHuman.group)) {
                     Core::Trace("human: %s could not be spawned", config.c_str());
                     gHuman.wanted = false;
