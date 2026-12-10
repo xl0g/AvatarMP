@@ -10,12 +10,57 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 
 namespace AvatarMP::Features::Api {
+    namespace {
+        // Per source IP: kReportsPerIp in kReportWindow; from everyone: kReportsAll in kReportWindowAll.
+        // Behind a TCP tunnel (playit.gg) every request comes from the tunnel agent's address, so the
+        // per-IP budget is then shared by all players. The players' own IPs are not used: their UDP
+        // address through a tunnel is not the one the report comes from either.
+        constexpr size_t kReportsPerIp                  = 3;
+        constexpr std::chrono::minutes kReportWindow    = std::chrono::minutes(10);
+        constexpr size_t kReportsAll                    = 60;
+        constexpr std::chrono::minutes kReportWindowAll = std::chrono::minutes(60);
+
+        bool SameToken(const std::string &a, const std::string &b) {
+            unsigned char diff = a.size() == b.size() ? 0 : 1;
+            for (size_t i = 0; i < a.size(); ++i) {
+                diff |= static_cast<unsigned char>(a[i] ^ (i < b.size() ? b[i] : 0));
+            }
+            return diff == 0;
+        }
+    } // namespace
+
+    bool ApiModule::AllowReport(const std::string &ip) {
+        const auto now = std::chrono::steady_clock::now();
+        while (!_reportsAll.empty() && now - _reportsAll.front() > kReportWindowAll) {
+            _reportsAll.pop_front();
+        }
+        for (auto it = _reportsByIp.begin(); it != _reportsByIp.end();) {
+            auto &times = it->second;
+            while (!times.empty() && now - times.front() > kReportWindow) {
+                times.pop_front();
+            }
+            it = times.empty() ? _reportsByIp.erase(it) : std::next(it);
+        }
+        auto &times = _reportsByIp[ip];
+        if (times.size() >= kReportsPerIp || _reportsAll.size() >= kReportsAll) {
+            if (times.empty()) {
+                _reportsByIp.erase(ip);
+            }
+            return false;
+        }
+        times.push_back(now);
+        _reportsAll.push_back(now);
+        return true;
+    }
+
     ApiModule::ApiModule(Server &server, Player::PlayerModule &player): _server(server), _player(player) {}
 
     void ApiModule::RegisterEndpoints() {
@@ -34,8 +79,12 @@ namespace AvatarMP::Features::Api {
                 res.set_content(root.dump(), "application/json");
                 res.status = 200;
             });
-            // Tests run from this machine (scripts, never players): bot commands and bot items.
-            web->RegisterPostRequest("/avatarmp/test", [this](const httplib::Request &req, httplib::Response &res, const httplib::ContentReader &reader) {
+            // Tests run from this machine (scripts, never players): bot commands and bot items. With
+            // AVATARMP_TEST_TOKEN set (a reverse proxy would make every request look local), the
+            // request must also carry it in X-AvatarMP-Test-Token.
+            const char *tokenEnv    = std::getenv("AVATARMP_TEST_TOKEN");
+            const std::string token = tokenEnv ? tokenEnv : "";
+            web->RegisterPostRequest("/avatarmp/test", [this, token](const httplib::Request &req, httplib::Response &res, const httplib::ContentReader &reader) {
                 std::string body;
                 reader([&body](const char *data, size_t length) {
                     if (body.size() < 64 * 1024) {
@@ -44,6 +93,10 @@ namespace AvatarMP::Features::Api {
                     return true;
                 });
                 if (req.remote_addr != "127.0.0.1" && req.remote_addr != "::1") {
+                    res.status = 403;
+                    return;
+                }
+                if (!token.empty() && !SameToken(req.get_header_value("X-AvatarMP-Test-Token"), token)) {
                     res.status = 403;
                     return;
                 }
@@ -57,10 +110,25 @@ namespace AvatarMP::Features::Api {
                 res.set_content("ok", "text/plain");
                 res.status = 200;
             });
-            // The launcher sends the mod's trace of each session when the game closes (crash or
-            // not): kept in reports/ beside the server, the newest 200, each cut to 2 MB.
+            // The launcher sends the mod's trace of a session when the game closes (crash or not),
+            // if its player turned reports on, or on its "Send logs" button: kept in reports/ beside
+            // the server, the newest 200, each cut to 2 MB. Unauthenticated, so rate limited.
             web->RegisterPostRequest("/avatarmp/report", [this](const httplib::Request &req, httplib::Response &res, const httplib::ContentReader &reader) {
                 constexpr size_t kMaxReport = 2u << 20;
+                bool allowed = false;
+                {
+                    std::lock_guard lock(_reportsMutex);
+                    allowed = AllowReport(req.remote_addr);
+                }
+                if (!allowed) {
+                    reader([](const char *, size_t) {
+                        return true;
+                    });
+                    Framework::Logging::GetLogger("AvatarMP")->warn("report from {} refused: too many reports", req.remote_addr);
+                    res.set_content("too many reports", "text/plain");
+                    res.status = 429;
+                    return;
+                }
                 std::string body;
                 reader([&body](const char *data, size_t length) {
                     if (body.size() < kMaxReport) {

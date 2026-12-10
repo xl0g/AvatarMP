@@ -9,6 +9,12 @@
 # AVATARMP_R2_REMOTE      rclone destination, e.g. r2:avatarmp-beta (see docs/BETA.md)
 # AVATARMP_UPDATE_URL     public URL of that bucket, e.g. https://pub-xxxx.r2.dev (baked into the launcher)
 # AVATARMP_PUBLIC_SERVER  "host port" the testers connect to, e.g. "abc.ply.gg 12345"
+# AVATARMP_SIGNING_KEY    the update signing key (ECDSA P-256, PEM), default
+#                         ~/.config/avatarmp/update_signing.pem: manifest.txt is signed into manifest.sig,
+#                         which launchers check against the public key in code/launcher/src/update_key.h
+# AVATARMP_REPORT_URL     where launchers send session traces (opt-in), e.g.
+#                         https://reports.example/avatarmp/report (baked into the launcher; default: the
+#                         update host's game API on port 27015 when the update URL is http, else none)
 #
 # A local folder as AVATARMP_R2_REMOTE (a path starting with /) publishes there without rclone, e.g.
 # for a LAN test served by `python3 -m http.server` (see docs/BETA.md, "Testing on the LAN").
@@ -19,6 +25,12 @@ remote=${AVATARMP_R2_REMOTE:?set AVATARMP_R2_REMOTE (rclone remote:bucket, or a 
 url=${AVATARMP_UPDATE_URL:?set AVATARMP_UPDATE_URL (public bucket URL)}
 server=${AVATARMP_PUBLIC_SERVER:?set AVATARMP_PUBLIC_SERVER (\"host port\")}
 servers_file=${AVATARMP_SERVERS_FILE:-$repo/scripts/servers.txt}
+signing_key=${AVATARMP_SIGNING_KEY:-$HOME/.config/avatarmp/update_signing.pem}
+[[ -r $signing_key ]] || { echo "no update signing key at $signing_key (docs/BETA.md, \"The update signing key\")" >&2; exit 1; }
+# The key must be the one the launcher checks: its public half, as the hex in update_key.h.
+key_hex=$(openssl ec -in "$signing_key" -pubout -outform DER 2>/dev/null | tail -c 64 | od -An -v -tx1 | tr -d ' \n')
+launcher_hex=$(grep -o '0x[0-9a-f][0-9a-f]' "$repo/code/launcher/src/update_key.h" | sed 's/^0x//' | tr -d '\n')
+[[ -n $key_hex && $key_hex == "$launcher_hex" ]] || { echo "$signing_key is not the key in code/launcher/src/update_key.h" >&2; exit 1; }
 if [[ $remote == /* ]]; then
     mkdir -p "$remote/files"
     put()      { cp "$1" "$2"; }
@@ -37,6 +49,7 @@ if [[ ${1:-} != --no-build ]]; then
     done
     "$repo/scripts/fetch_webview2.sh"
     printf '%s\n' "$url" > "$repo/code/launcher/update_url.txt"
+    printf '%s\n' "${AVATARMP_REPORT_URL:-}" > "$repo/code/launcher/report_url.txt"
     "$repo/scripts/build_windows_container.sh" AvatarMPLauncher Release
 fi
 [[ -f "$repo/_external/redist/msvcp140.dll" ]] || { echo "Run scripts/deploy_game.sh once first (it fetches the C++ runtime)" >&2; exit 1; }
@@ -57,6 +70,8 @@ done
 version="$(git -C "$repo" describe --always --dirty) $(date -u +%Y-%m-%dT%H:%MZ)"
 manifest=$stage.manifest
 {
+    # Launchers never accept a manifest with a lower serial than one they already took.
+    echo "serial $(date -u +%s)"
     echo "version $version"
     echo "server $server"
     echo "launcher $(sha256sum "$bin/AvatarMPLauncher.exe" | cut -d' ' -f1) $(stat -c %s "$bin/AvatarMPLauncher.exe")"
@@ -97,6 +112,10 @@ if [[ -f "$servers_file" ]]; then
     put "$stage.servers" "$remote/servers.txt" --header-upload "Cache-Control: no-cache"
     rm -f "$stage.servers"
 fi
+# The signature goes up first: a launcher that fetches the pair in between retries a moment later.
+openssl dgst -sha256 -sign "$signing_key" -out "$manifest.sig" "$manifest"
+openssl dgst -sha256 -verify <(openssl ec -in "$signing_key" -pubout 2>/dev/null) -signature "$manifest.sig" "$manifest" >/dev/null
+put "$manifest.sig" "$remote/manifest.sig" --header-upload "Cache-Control: no-cache"
 put "$manifest" "$remote/manifest.txt" --header-upload "Cache-Control: no-cache"
-rm -f "$manifest"
+rm -f "$manifest" "$manifest.sig"
 echo "Published $version: $uploaded new file(s). Launcher: $url/AvatarMPLauncher.exe"

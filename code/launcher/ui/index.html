@@ -284,8 +284,10 @@
           <div class="ctl"><div class="seg"><button id="minimizeOn">Minimize the launcher</button><button id="minimizeOff">Keep it open</button></div></div></div>
       </div>
       <div class="panel">
+        <div class="set"><div class="lbl"><b>Crash reports</b><span>The session's log, user paths removed, to the AvatarMP team when the game closes</span></div>
+          <div class="ctl"><div class="seg"><button id="reportsOff">Don't send</button><button id="reportsOn">Send automatically</button></div></div></div>
         <div class="set"><div class="lbl"><b>Logs</b><span>When something went wrong</span></div>
-          <div class="ctl"><button class="btn" id="sendLogs">Send logs to the server</button></div></div>
+          <div class="ctl"><button class="btn" id="sendLogs">Send logs to the AvatarMP team</button></div></div>
         <div class="set"><div class="lbl"><b>Build</b><span>The mod you have</span></div>
           <div class="ctl"><input class="input" id="buildInfo" readonly></div></div>
       </div>
@@ -595,6 +597,8 @@
     const minimize = state.minimizeWhilePlaying !== false;
     $("minimizeOn").classList.toggle("on", minimize);
     $("minimizeOff").classList.toggle("on", !minimize);
+    $("reportsOn").classList.toggle("on", state.reports === true);
+    $("reportsOff").classList.toggle("on", state.reports !== true);
     $("meName").textContent = state.nickname || "Player";
     $("meInitial").textContent = (state.nickname || "?").trim().charAt(0).toUpperCase() || "?";
 
@@ -633,6 +637,8 @@
   $("launchUplay").addEventListener("click", () => { send({ type: "launchMode", value: "uplay" }); if (!host) { state.launchMode = "uplay"; render(); } });
   $("minimizeOn").addEventListener("click", () => { send({ type: "minimize", value: "on" }); if (!host) { state.minimizeWhilePlaying = true; render(); } });
   $("minimizeOff").addEventListener("click", () => { send({ type: "minimize", value: "off" }); if (!host) { state.minimizeWhilePlaying = false; render(); } });
+  $("reportsOn").addEventListener("click", () => { send({ type: "reports", value: "on" }); if (!host) { state.reports = true; render(); } });
+  $("reportsOff").addEventListener("click", () => { send({ type: "reports", value: "off" }); if (!host) { state.reports = false; render(); } });
   $("nickname").addEventListener("change", () => send({ type: "nickname", value: $("nickname").value.trim() }));
   document.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && document.activeElement.tagName !== "INPUT" && $("view-servers").classList.contains("on")) connect(current());

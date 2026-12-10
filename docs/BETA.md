@@ -41,7 +41,38 @@ export AVATARMP_UPDATE_URL=https://pub-xxxx.r2.dev
 export AVATARMP_PUBLIC_SERVER="abc-def.gl.at.ply.gg 12345"
 ```
 
-### 4. The server list
+### 4. The update signing key
+Launchers install nothing from a `manifest.txt` that does not carry a valid `manifest.sig`: an ECDSA
+P-256 / SHA-256 signature (DER, as `openssl dgst -sign` writes it) by the update key, whose public half
+is compiled in (`code/launcher/src/update_key.h`). The manifest's `serial` line (the publish time) may
+never go back: a launcher refuses a build older than the last one it took (`manifest_serial` in its
+`launcher.ini`). This holds over plain HTTP too (the LAN host has no certificate); an `https://` update
+URL is checked by WinHTTP as usual.
+
+The private key lives outside the repository, by default `~/.config/avatarmp/update_signing.pem`
+(`AVATARMP_SIGNING_KEY` to use another path). `scripts/publish_beta.sh` signs with it and stops when it
+is missing or is not the key in `update_key.h`. Keep a copy offline: without it, no published launcher
+accepts another update. To make a key (first setup only, or to replace a lost or leaked one):
+```bash
+mkdir -p ~/.config/avatarmp && chmod 700 ~/.config/avatarmp
+(umask 077; openssl ecparam -name prime256v1 -genkey -noout -out ~/.config/avatarmp/update_signing.pem)
+# the 64 bytes X||Y to paste into code/launcher/src/update_key.h:
+openssl ec -in ~/.config/avatarmp/update_signing.pem -pubout -outform DER | tail -c 64 | od -An -v -tx1
+```
+A new key needs a new launcher in the testers' hands: launchers built with the old key refuse
+manifests signed with the new one (hand out `AvatarMPLauncher.exe` again).
+
+### 5. Crash reports
+Reports are opt-in: the launcher's Settings has "Crash reports" (off by default; "Send logs" sends
+once, on demand). They go to one URL built into the launcher, never to a server of the list:
+`AVATARMP_REPORT_URL` when publishing (e.g. `https://reports.example/avatarmp/report`, written to
+`code/launcher/report_url.txt`), else, for an `http://` update URL, the game API on port 27015 of the
+update host. User paths are replaced before sending (`C:\Users\<name>` by `%USERPROFILE%`,
+`/home/<name>` by `~`, the Windows user name by `<user>`). The server keeps at most 3 reports per IP
+per 10 minutes and 60 an hour in all (`features/api`); behind a TCP tunnel every report comes from the
+tunnel's address, so that budget is shared. The default nickname is `Player####` (random, kept).
+
+### 6. The server list
 Edit `scripts/servers.txt` (one server per line: `host|port|api|name|description|tags`). For live
 players and ping, add a playit.gg **TCP** tunnel to the server's HTTP API, served on the game port **27015** over TCP since Framework 44, and put its
 address in the `api` field; the server answers `GET /avatarmp` (players, names, max).
@@ -54,6 +85,10 @@ scripts/publish_beta.sh --no-build # uploads the current build
 Only files whose content changed are uploaded (each is stored under its SHA-256). Testers get the new
 build the next time they start the launcher. The first install is about 500 MB (mostly the CEF
 browser the Framework UI uses); later updates are usually just `AvatarMPClient.dll`.
+
+The manifest is signed with the update key (section 4) and uploaded after its `manifest.sig`.
+Launchers released before signing (2026-12-10) do not check it; they update to the signing launcher on
+their next start, which checks from then on.
 
 Before publishing, edit `scripts/beta_notes.txt`: its lines are the launcher's "What's new".
 

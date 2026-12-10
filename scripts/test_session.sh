@@ -27,6 +27,8 @@
 # AVATARMP_REPO      the checkout tested, when this script runs from a copy (scripts/bisect_step.sh)
 # AVATARMP_RESULTS   the folder for this session's results (default builds/test-sessions/<stamp>)
 # AVATARMP_TRACE_FROM  wait for a game start after this byte of trace.log (default: its size now)
+# AVATARMP_TEST_TOKEN  sent as X-AvatarMP-Test-Token: a server started with this variable set
+#                      refuses /avatarmp/test without it (without it set, localhost alone is enough)
 set -euo pipefail
 repo=${AVATARMP_REPO:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
 prefix=${AVATARMP_PREFIX:-$HOME/Games/Heroic/Prefixes/default/Title}
@@ -92,7 +94,7 @@ look_c=(9E5631E9619BBAD1000041E01017166F 9E5631E9619BBA3D000041C8A4231218 1F5D8B
 say() { printf '%s %s\n' "$(date +%T)" "$*"; }
 send() {
     local reply
-    reply=$(curl -s --max-time 5 -X POST --data "$1" "$api/avatarmp/test") || { say "server unreachable at $api"; exit 2; }
+    reply=$(curl -s --max-time 5 -X POST ${AVATARMP_TEST_TOKEN:+-H "X-AvatarMP-Test-Token: $AVATARMP_TEST_TOKEN"} --data "$1" "$api/avatarmp/test") || { say "server unreachable at $api"; exit 2; }
     if [[ "$reply" != ok* ]]; then
         say "server answered '$reply' to '$1'"
         printf '%s\t%s\n' "$1" "$reply" >> "$results/refused.txt"

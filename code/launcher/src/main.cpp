@@ -13,6 +13,12 @@
 // keep the first AvatarMPLauncher.exe they were given. launcher.ini beside the launcher keeps url=
 // (the update server), game= (the game folder) and nickname=; launcher.log says what it did.
 //
+// manifest.sig is the publisher's ECDSA P-256 / SHA-256 signature of manifest.txt (DER, as openssl
+// writes it), checked against the key built in (update_key.h) before the manifest is read: an
+// unsigned or altered manifest updates nothing. Its "serial" (the publish time) may never go back
+// (launcher.ini manifest_serial), so an older signed build is not installed over a newer one.
+// Session traces go only to the report URL built in, and only when the player turned reports on.
+//
 // --update-only: the update without a window (exit 0 ready, 3 launcher replaced, 1 failed).
 
 #include <windows.h>
@@ -30,6 +36,7 @@
 #include "WebView2.h"
 
 #include "shared/constants.h"
+#include "update_key.h"
 
 #include <algorithm>
 #include <atomic>
@@ -43,6 +50,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -310,6 +318,105 @@ namespace {
         return std::string(hex, 64);
     }
 
+    bool Sha256Of(const std::string &data, unsigned char digest[32]) {
+        BCRYPT_ALG_HANDLE algorithm = nullptr;
+        if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) {
+            return false;
+        }
+        const bool ok = BCryptHash(algorithm, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char *>(data.data())), static_cast<ULONG>(data.size()), digest, 32) == 0;
+        BCryptCloseAlgorithmProvider(algorithm, 0);
+        return ok;
+    }
+
+    // An ECDSA signature as openssl writes it (DER: SEQUENCE { INTEGER r, INTEGER s }) to the raw
+    // r || s that BCrypt takes, each 32 bytes for P-256.
+    bool SignatureToRaw(const std::string &der, unsigned char raw[64]) {
+        const auto *d = reinterpret_cast<const unsigned char *>(der.data());
+        const size_t n = der.size();
+        if (n < 8 || d[0] != 0x30) {
+            return false;
+        }
+        size_t at = 2;
+        if (d[1] & 0x80) {
+            if (d[1] != 0x81 || n < 3) {
+                return false;
+            }
+            at = 3;
+        }
+        for (int part = 0; part < 2; ++part) {
+            if (at + 2 > n || d[at] != 0x02) {
+                return false;
+            }
+            size_t length = d[at + 1];
+            at += 2;
+            if (length == 0 || at + length > n) {
+                return false;
+            }
+            size_t from = at;
+            while (length > 32 && d[from] == 0) { // the sign byte DER puts before a high bit
+                ++from;
+                --length;
+            }
+            if (length > 32) {
+                return false;
+            }
+            unsigned char *out = raw + part * 32;
+            std::memset(out, 0, 32);
+            std::memcpy(out + (32 - length), d + from, length);
+            at = from + length;
+        }
+        return at == n;
+    }
+
+    // True when signature (manifest.sig) is the update key's signature of text (manifest.txt).
+    bool VerifyManifest(const std::string &text, const std::string &signature) {
+        unsigned char digest[32], raw[64];
+        if (!Sha256Of(text, digest) || !SignatureToRaw(signature, raw)) {
+            return false;
+        }
+        struct {
+            BCRYPT_ECCKEY_BLOB header;
+            unsigned char xy[64];
+        } blob {};
+        blob.header.dwMagic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
+        blob.header.cbKey   = 32;
+        std::memcpy(blob.xy, AvatarMP::Launcher::kUpdatePublicKey, 64);
+        BCRYPT_ALG_HANDLE algorithm = nullptr;
+        BCRYPT_KEY_HANDLE key       = nullptr;
+        bool ok                     = false;
+        if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) == 0) {
+            if (BCryptImportKeyPair(algorithm, nullptr, BCRYPT_ECCPUBLIC_BLOB, &key, reinterpret_cast<PUCHAR>(&blob), sizeof(blob), 0) == 0) {
+                ok = BCryptVerifySignature(key, nullptr, digest, sizeof(digest), raw, sizeof(raw), 0) == 0;
+                BCryptDestroyKey(key);
+            }
+            BCryptCloseAlgorithmProvider(algorithm, 0);
+        }
+        return ok;
+    }
+
+    struct UrlParts {
+        bool https = false;
+        std::wstring host;
+        INTERNET_PORT port = 0;
+    };
+
+    bool CrackUrl(const std::string &url, UrlParts &out) {
+        const std::wstring wide = Wide(url);
+        URL_COMPONENTS parts {};
+        parts.dwStructSize     = sizeof(parts);
+        wchar_t host[256] {};
+        parts.lpszHostName     = host;
+        parts.dwHostNameLength = 256;
+        parts.dwUrlPathLength  = static_cast<DWORD>(-1);
+        if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &parts) || (parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS)) {
+            return false;
+        }
+        out.https = parts.nScheme == INTERNET_SCHEME_HTTPS;
+        out.host  = host;
+        out.port  = parts.nPort;
+        return !out.host.empty();
+    }
+
     struct Entry {
         std::string sha;
         uint64_t size = 0;
@@ -317,6 +424,7 @@ namespace {
     };
 
     struct Manifest {
+        uint64_t serial = 0; // the publish time (Unix seconds): never lower than the last accepted
         std::string version;
         std::string host;
         int port = 0;
@@ -336,7 +444,10 @@ namespace {
             std::istringstream words(line);
             std::string kind;
             words >> kind;
-            if (kind == "version") {
+            if (kind == "serial") {
+                words >> manifest.serial;
+            }
+            else if (kind == "version") {
                 std::getline(words >> std::ws, manifest.version);
             }
             else if (kind == "server") {
@@ -487,6 +598,7 @@ namespace {
         const std::string nickname   = Setting("nickname");
         const std::string launchMode = Setting("launch") == "uplay" ? "uplay" : "direct";
         const bool minimize          = Setting("minimize") != "off";
+        const bool reports           = Setting("reports") == "on";
         std::lock_guard lock(gState.mutex);
         std::string json = "{";
         json += "\"phase\":" + JsonString(gState.phase);
@@ -499,6 +611,7 @@ namespace {
         json += ",\"nickname\":" + JsonString(nickname);
         json += ",\"launchMode\":" + JsonString(launchMode);
         json += std::string(",\"minimizeWhilePlaying\":") + (minimize ? "true" : "false");
+        json += std::string(",\"reports\":") + (reports ? "true" : "false");
         json += ",\"game\":" + JsonString(Narrow(gGame.wstring()));
         json += ",\"joining\":" + JsonString(gState.joining);
         json += std::string(",\"gameStarted\":") + (gState.gameStarted ? "true" : "false");
@@ -638,6 +751,44 @@ namespace {
     // Updating
     // ------------------------------------------------------------------------------------------
 
+    // manifest.txt and manifest.sig, checked: false with the reason when the manifest is missing,
+    // unsigned, signed by another key, or older than the last one accepted. A publish uploads the
+    // signature just before the manifest, so a mismatched pair is fetched again after a moment.
+    bool FetchManifest(Manifest &out, std::string &reason, DWORD timeoutMs) {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (attempt) {
+                Sleep(3000);
+            }
+            const std::string stamp = std::to_string(GetTickCount64());
+            std::string text, signature;
+            if (!Download(gBase + "/manifest.txt?t=" + stamp, &text, nullptr, nullptr, timeoutMs)) {
+                reason = "unreachable";
+                return false;
+            }
+            if (!Download(gBase + "/manifest.sig?t=" + stamp, &signature, nullptr, nullptr, timeoutMs)) {
+                reason = "unsigned";
+                continue;
+            }
+            if (!VerifyManifest(text, signature)) {
+                reason = "bad signature";
+                continue;
+            }
+            Manifest manifest = Parse(text);
+            const uint64_t accepted = std::strtoull(Setting("manifest_serial").c_str(), nullptr, 10);
+            if (manifest.serial == 0) {
+                reason = "no serial";
+                return false;
+            }
+            if (manifest.serial < accepted) {
+                reason = "older build (serial " + std::to_string(manifest.serial) + " < " + std::to_string(accepted) + ")";
+                return false;
+            }
+            out = std::move(manifest);
+            return true;
+        }
+        return false;
+    }
+
     // The launcher replaces itself: Windows lets a running exe be renamed, not overwritten.
     bool UpdateLauncher() {
         const Entry &published = gManifest.launcher;
@@ -678,14 +829,23 @@ namespace {
 
     void UpdateThread() {
         gUpdating = true;
-        std::string text;
         // The time in the query keeps any cache from handing out an old manifest.
-        if (!Download(gBase + "/manifest.txt?t=" + std::to_string(GetTickCount64()), &text, nullptr, nullptr)) {
-            Set("failed", "Cannot reach the update server. Check your connection, then refresh.");
+        std::string reason;
+        if (!FetchManifest(gManifest, reason, 0)) {
+            Log("manifest refused: " + reason);
+            if (reason == "unreachable") {
+                Set("failed", "Cannot reach the update server. Check your connection, then refresh.");
+            }
+            else if (reason.rfind("older build", 0) == 0) {
+                Set("failed", "The update server offers an older build than the one installed: not installed. Refresh later.");
+            }
+            else {
+                Set("failed", "The published build is not signed by AvatarMP (" + reason + "): nothing was updated. Refresh later.");
+            }
             gUpdating = false;
             return;
         }
-        gManifest = Parse(text);
+        SetSetting("manifest_serial", std::to_string(gManifest.serial));
         if (gManifest.files.empty()) {
             Set("failed", "The published build is empty or unreadable.");
             gUpdating = false;
@@ -789,17 +949,17 @@ namespace {
                 std::lock_guard lock(gState.mutex);
                 watching = gState.phase == "launching" || gState.phase == "ingame";
             }
-            if (!watching && !Setting("report_api").empty() && !GameRunning()) {
+            if (!watching && Setting("report_pending") == "1" && !GameRunning()) {
                 SendReport();
             }
             if (tick % 6 != 0 || gUpdating) {
                 continue;
             }
-            std::string text;
-            if (!Download(gBase + "/manifest.txt?t=" + std::to_string(GetTickCount64()), &text, nullptr, nullptr, 8000)) {
+            Manifest published;
+            std::string reason;
+            if (!FetchManifest(published, reason, 8000)) {
                 continue;
             }
-            const Manifest published = Parse(text);
             bool changed = false;
             {
                 std::lock_guard lock(gState.mutex);
@@ -827,9 +987,11 @@ namespace {
     // Playing
     // ------------------------------------------------------------------------------------------
 
-    // The mod's trace of a session goes to the server it joined when the game closes (crash or
-    // not), so testers have nothing to send by hand. Where the trace stood at launch is kept in
-    // launcher.ini (report_*), so a session the launcher did not see end is sent on its next start.
+    // The mod's trace of a session goes to the report URL built in (AVATARMP_REPORT_URL, or the
+    // update host's game API) when the game closes, crash or not, if the player turned reports on
+    // in Settings (reports=on, off by default); "Send logs" sends on demand. Never to a server from
+    // the list: those are anyone's. Where the trace stood at launch is kept in launcher.ini
+    // (report_*), so a session the launcher did not see end is sent on its next start.
     std::vector<fs::path> TraceFiles() {
         std::vector<fs::path> files {gGame / L"AvatarMP" / L"trace.log"};
         wchar_t temp[MAX_PATH] {};
@@ -839,34 +1001,116 @@ namespace {
         return files;
     }
 
-    void MarkReport(const std::string &api) {
+    void MarkReport() {
         const auto files = TraceFiles();
         std::error_code error;
         for (size_t i = 0; i < files.size(); ++i) {
             const auto size = fs::exists(files[i], error) ? fs::file_size(files[i], error) : 0;
             SetSetting("report_from" + std::to_string(i), std::to_string(error ? 0 : size));
         }
-        SetSetting("report_api", api);
+        SetSetting("report_pending", "1");
+    }
+
+    // The one place reports go: AVATARMP_REPORT_URL (code/launcher/report_url.txt), else, for an
+    // http update host (a LAN or home server that also runs the game server), its game API.
+    std::string ReportUrl() {
+        if (const std::string url = AVATARMP_REPORT_URL; !url.empty()) {
+            return url;
+        }
+        UrlParts update;
+        if (!CrackUrl(AVATARMP_UPDATE_URL, update) || update.https) {
+            return {};
+        }
+        return "http://" + Narrow(update.host) + ":27015/avatarmp/report";
+    }
+
+    bool StartsWithNoCase(const std::string &text, size_t at, const std::string &prefix) {
+        if (at + prefix.size() > text.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < prefix.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(text[at + i])) != std::tolower(static_cast<unsigned char>(prefix[i]))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void ReplaceNoCase(std::string &text, const std::string &what, const std::string &with) {
+        if (what.empty()) {
+            return;
+        }
+        for (size_t at = 0; at < text.size();) {
+            if (StartsWithNoCase(text, at, what)) {
+                text.replace(at, what.size(), with);
+                at += with.size();
+            }
+            else {
+                ++at;
+            }
+        }
+    }
+
+    // What is sent never names the player's account: C:\Users\<name> becomes %USERPROFILE%,
+    // Z:\home\<name> and /home/<name> (Wine, Proton) become ~, and the Windows user name <user>.
+    std::string ScrubUserPaths(std::string text) {
+        wchar_t profile[MAX_PATH] {};
+        if (GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH)) {
+            ReplaceNoCase(text, Narrow(profile), "%USERPROFILE%"); // a name with spaces included
+        }
+        struct Pattern {
+            const char *marker;
+            const char *with;
+        };
+        for (const Pattern &pattern : {Pattern {"\\users\\", "%USERPROFILE%"}, Pattern {"/users/", "%USERPROFILE%"}, Pattern {"\\home\\", "~"}, Pattern {"/home/", "~"}}) {
+            const std::string marker = pattern.marker;
+            for (size_t at = 0; at < text.size();) {
+                if (!StartsWithNoCase(text, at, marker)) {
+                    ++at;
+                    continue;
+                }
+                size_t start = at;
+                if (start >= 2 && text[start - 1] == ':' && std::isalpha(static_cast<unsigned char>(text[start - 2]))) {
+                    start -= 2; // the drive letter
+                }
+                size_t end = at + marker.size();
+                while (end < text.size() && std::strchr("\\/\"'\r\n\t :;|<>", text[end]) == nullptr) {
+                    ++end;
+                }
+                if (end == at + marker.size()) {
+                    at = end;
+                    continue;
+                }
+                text.replace(start, end - start, pattern.with);
+                at = start + std::strlen(pattern.with);
+            }
+        }
+        wchar_t user[256] {};
+        DWORD size = 256;
+        if (GetUserNameW(user, &size)) {
+            const std::string name = Narrow(user);
+            if (name.size() >= 3) {
+                ReplaceNoCase(text, name, "<user>");
+            }
+        }
+        return text;
     }
 
     // force (the Send logs button): the end of the traces and of launcher.log, whatever was sent
-    // before, to the server last joined (or the first listed with an API).
+    // before. Without force, only when the player turned reports on.
     void SendReport(bool force) {
         static std::mutex sending;
         std::lock_guard lock(sending);
-        std::string api = Setting(force ? "last_api" : "report_api");
-        if (force && api.empty()) {
-            std::lock_guard stateLock(gState.mutex);
-            for (const auto &server : gState.servers) {
-                if (!server.api.empty()) {
-                    api = server.api;
-                    break;
-                }
+        const std::string url = ReportUrl();
+        if (!force && Setting("reports") != "on") {
+            if (Setting("report_pending") == "1") {
+                SetSetting("report_pending", "");
             }
+            return;
         }
-        if (api.empty() || (!force && GameRunning())) {
+        if (url.empty() || (!force && GameRunning())) {
             if (force) {
-                Set("ready", "No server to send the logs to.", 1.0);
+                Set("ready", "This launcher has no report server set.", 1.0);
             }
             return;
         }
@@ -943,14 +1187,14 @@ namespace {
         if (trace.empty()) {
             Log("no trace to report");
             if (!force) {
-                SetSetting("report_api", "");
+                SetSetting("report_pending", "");
             }
             return;
         }
         // Rough guess for the file name; the trace says what happened.
         const bool crash = crashReport || trace.find("exception c0000005") != std::string::npos || trace.find("exception c0000409") != std::string::npos ||
                            trace.find("exception c00000fd") != std::string::npos;
-        std::string head = "launcher " + gState.version + ", game folder " + gGame.string() + "\n";
+        std::string head = "launcher " + gState.version + ", game folder " + Narrow(gGame.wstring()) + "\n";
         std::string nickname = Setting("nickname");
         std::string query;
         for (const unsigned char c : nickname) {
@@ -958,14 +1202,14 @@ namespace {
                 query += static_cast<char>(c);
             }
         }
-        const bool sent = Post("http://" + api + "/avatarmp/report?name=" + (query.empty() ? "player" : query) + (force ? "_manual" : "") + "&crash=" + (crash ? "1" : "0"), head + trace, 15000);
-        Log(std::string(sent ? "sent" : "could not send") + " the session's trace (" + std::to_string(trace.size()) + " bytes) to " + api);
+        const bool sent = Post(url + "?name=" + (query.empty() ? "player" : query) + (force ? "_manual" : "") + "&crash=" + (crash ? "1" : "0"), ScrubUserPaths(head + trace), 15000);
+        Log(std::string(sent ? "sent" : "could not send") + " the session's trace (" + std::to_string(trace.size()) + " bytes) to " + url);
         // Kept for another try (every 10 s) until it went.
         if (sent) {
             SetSetting("report_crash_time", std::to_string(newestCrash));
         }
         if (sent && !force) {
-            SetSetting("report_api", "");
+            SetSetting("report_pending", "");
         }
         if (force) {
             Set("ready", sent ? "Logs sent. Thank you!" : "Could not send the logs: is the server up?", 1.0);
@@ -1166,19 +1410,7 @@ namespace {
             gState.joining     = name;
             gState.gameStarted = GameRunning();
         }
-        std::string api;
-        {
-            std::lock_guard lock(gState.mutex);
-            for (const auto &server : gState.servers) {
-                if (server.host == host && server.port == port) {
-                    api = server.api;
-                }
-            }
-        }
-        if (!api.empty()) {
-            MarkReport(api);
-            SetSetting("last_api", api);
-        }
+        MarkReport();
         Log("connect to " + name + " (" + host + ":" + std::to_string(port) + ") as " + nickname);
         // A game this build was not made for crashes on its first hooked function: said here instead.
         if (const uint32_t build = GameBuildOnDisk(), wanted = static_cast<uint32_t>(std::strtoul(AvatarMP::Shared::kGameVersion, nullptr, 16)); build && build != wanted) {
@@ -1280,6 +1512,7 @@ namespace {
                 name.resize(32);
             }
             SetSetting("nickname", name);
+            SetSetting("nickname_chosen", "1");
             Refresh();
         }
         else if (type == "chooseFolder") {
@@ -1295,6 +1528,11 @@ namespace {
         else if (type == "minimize") {
             // minimize=on (the default): the window gets out of the way while the game runs.
             SetSetting("minimize", JsonField(json, "value") == "off" ? "off" : "on");
+            Refresh();
+        }
+        else if (type == "reports") {
+            // reports=on: each session's trace goes to the report server when the game closes.
+            SetSetting("reports", JsonField(json, "value") == "on" ? "on" : "off");
             Refresh();
         }
         else if (type == "back") {
@@ -1322,6 +1560,17 @@ namespace {
             GetClientRect(gWindow, &bounds);
             gController->put_Bounds(bounds);
         }
+    }
+
+    bool OpenableLink(const std::string &uri) {
+        UrlParts link, update;
+        if (!CrackUrl(uri, link)) {
+            return false;
+        }
+        if (link.https) {
+            return StartsWithNoCase(uri, 0, "https://");
+        }
+        return StartsWithNoCase(uri, 0, "http://") && CrackUrl(gBase, update) && !update.https && _wcsicmp(link.host.c_str(), update.host.c_str()) == 0;
     }
 
     void CreateWebView() {
@@ -1359,11 +1608,17 @@ namespace {
                         }
                         return S_OK;
                     }).Get(), &token);
-                    // Links open in the browser, not here.
+                    // Links open in the browser, not here: https only, or http to the update host (a LAN
+                    // server without a certificate). Never another scheme (file:, ms-*:, a program).
                     gWebView->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>([](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
                         LPWSTR uri = nullptr;
                         if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
-                            ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
+                            if (OpenableLink(Narrow(uri))) {
+                                ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
+                            }
+                            else {
+                                Log("link not opened: " + Narrow(uri));
+                            }
                             CoTaskMemFree(uri);
                         }
                         args->put_Handled(TRUE);
@@ -1468,11 +1723,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             }
         }
     }
-    if (!gSettings.count("nickname")) {
-        wchar_t user[64] {};
-        DWORD size = 64;
+    // The default nickname is Player#### (kept), not the Windows user name (which earlier launchers
+    // used: replaced unless the player typed it).
+    {
+        wchar_t user[256] {};
+        DWORD size = 256;
         GetUserNameW(user, &size);
-        gSettings["nickname"] = Narrow(user);
+        const auto it      = gSettings.find("nickname");
+        const bool chosen  = gSettings.count("nickname_chosen") && gSettings.at("nickname_chosen") == "1";
+        if (it == gSettings.end() || it->second.empty() || (it->second == Narrow(user) && !chosen)) {
+            std::random_device random;
+            char name[16];
+            std::snprintf(name, sizeof(name), "Player%04u", static_cast<unsigned>(random() % 10000));
+            gSettings["nickname"] = name;
+        }
     }
     WriteSettings(gIni, gSettings);
 
