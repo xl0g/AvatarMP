@@ -1397,8 +1397,10 @@ if (words.size() > 3 && words[1] == "lift") {
                     Out("  human turned %s degrees", words[2].c_str());
                 }
                 else if (words.size() > 1 && words[1] == "only") {
-                    // retarget only [a | a..b | !a | !a..b]...: with an exclusion, all others (0..1023)
-                    std::vector<char> in(1024, 0);
+                    // retarget only [a | a..b | !a | !a..b]...: with an exclusion, all others (0..2047, the
+                    // retarget's bone table). A bone no skeleton has (only 2000) leaves none, not all.
+                    constexpr int kBones = 2048;
+                    std::vector<char> in(kBones, 0);
                     bool any = false;
                     for (size_t i = 2; i < words.size(); ++i) {
                         any |= words[i][0] == '!';
@@ -1411,15 +1413,18 @@ if (words.size() > 3 && words[1] == "lift") {
                         const std::string w = out ? words[i].substr(1) : words[i];
                         const size_t dots = w.find("..");
                         const int a = std::atoi(w.c_str()), b = dots == std::string::npos ? a : std::atoi(w.c_str() + dots + 2);
-                        for (int k = std::max(0, a); k <= b && k < 1024; ++k) {
+                        for (int k = std::max(0, a); k <= b && k < kBones; ++k) {
                             in[k] = out ? 0 : 1;
                         }
                     }
                     std::vector<int> bones;
-                    for (int k = 0; k < 1024; ++k) {
+                    for (int k = 0; k < kBones; ++k) {
                         if (in[k]) {
                             bones.push_back(k);
                         }
+                    }
+                    if (bones.empty() && words.size() > 2) {
+                        bones.push_back(kBones); // nothing in range: an empty filter would mean all bones
                     }
                     Game::SetRetargetOnly(bones);
                     Out("  retarget only %zu bones", bones.size());

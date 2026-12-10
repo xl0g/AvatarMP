@@ -170,24 +170,34 @@ All of these default off. "Cost when off" is what still runs per call.
 
 | Switch / code | Where | Cost when off |
 |---|---|---|
-| `wlift` (gWeaponLiftTest) | 1148, 1242 | 1 load per evaluation, under gEvalMutex |
-| `weaponfinal` (gWeaponFinal) + PlaceWeaponFinal | 1178-1240 | 1-3 loads per evaluation under the lock; writes `gWeaponWrittenValid` every evaluation |
-| `weapongrip` + `gripwrite` (CollectGripChildren, GripOnHuman, NearNaviHand, "small instance" list) | 1016-1144, 1245-1295 | 1 load per evaluation (the scan runs only when on) |
-| `weaponpal` (palette root rewrite) | 2228-2341 | only inside PaletteBuildHook's weaponhand+follow path |
-| `wpal<k>` (gPalBoneTest) | 2083, 2361 | 1 load per palette build on the weaponhand path |
-| `wpalin<k>` (gPalInputLift) | 2014, 2342 | same. **Bug:** it never matches because `strncmp(name,"wpal",4)` (3607) catches `wpalin…` first, so it is unreachable as written. |
-| `wupdlift` | 1991, 2868 | only on the Na'vi weapon swap path |
-| `weaponbyhand` | 1021, 1492 | only inside PlaceWeaponMain (weaponhand on, the other weapon modes off) |
-| `weaponprobe` + ProbeWeaponHand/Entity | 1963-1975, 2381-2491 | 1 relaxed load per SetEntityMatrix call; ProbeWeaponEntity also traces every 3 s whenever the Na'vi weapon swap runs (2408-2413) |
-| "small instance" palette scan | 2205-2227 | runs whenever weaponhand+follow is on; not switchable |
-| `wbone`, `hidetail`, `keepweapon`, `npcweapon`, `thighroll`, `lift`, `outfit` | 1560-1599, 1614-1626, 1642-1649, 1752-1795 | a load each per target evaluation; `keptWeapon` is an empty std::vector, no allocation |
-| `simprobe` / `simskip` | 3410-3451 | hooked only on first use |
-| `drawncopy`, matrix copy `Apply`, gKept/gChanged probe | 144-290, 4197-4215 | gMutex per agent (finding 4); otherwise dead because gTarget is always 0 |
-| `rebuild`, `bendfix` | 3143-3257, 4192 | 1 load per frame for the target |
-| `[[maybe_unused]]` PlaceWeaponOnHuman, PlaceCarriers, HideBodyOnly, MoveWeaponCarriers | 1375-1458, 3091-3141 | none (dead; can be deleted) |
-| Retarget modes 0-4 and `gDebugBone` | 1650-1685, 1313-1330 | only the user-verified mode 5 is in use; the mode branches cost a compare per bone |
+| `weaponprobe` + ProbeWeaponHand/Entity | SetEntityMatrixHook, RetargetAfterUpdate | 1 relaxed load per SetEntityMatrix call; ProbeWeaponEntity now traces only with `weaponprobe` |
+| `wbone`, `hidetail`, `keepweapon`, `npcweapon`, `thighroll`, `lift`, `outfit` | ApplyAfterGraph | a load each per target evaluation; `keptWeapon` is an empty std::vector, no allocation |
+| `simprobe` / `simskip` | SimUpdateHook | hooked only on first use |
+| `rebuild`, `bendfix` | RebuildDrawn, RetargetAfterUpdate | 1 load per frame for the target |
+| Retarget modes 0-4 and `gDebugBone` | WorldRetarget, EvalHook | only the user-verified mode 5 is in use; the mode branches cost a compare per bone |
 
-When the weapon-on-human experiments are settled, delete the losing variants (`wlift`, `wpal`, `wpalin`, `wupdlift`, `weaponfinal`, `weapongrip`/`gripwrite`, the small-instance scans, `weaponprobe`) rather than keep them behind switches. They make up most of the 844 uncommitted lines and add loads and branches in EvalHook and PaletteBuildHook.
+### Removed 2026-12-10 (after the weaponattach path was verified, b5f6aab)
+
+retarget.cpp went from 4257 to about 3200 lines. Nothing removed ran with the default switches.
+
+- `weaponfinal` (PlaceWeaponFinal, UnscaledRows, gWeaponWritten*), `wlift` (LiftWeaponRoot), `weapongrip`/`gripwrite`
+  (CollectGripChildren, NearNaviHand, GripOnHuman, the GripRigid helpers, the small-instance list). EvalHook no
+  longer locks for every instance: only the source and the target pass its early return.
+- `weaponpal`, `wpal<k>`, `wpalin<k>`: PaletteBuildHook and its hook (0x142C2CB80) are gone, with MoveRootRow,
+  SwapRootRow, RecordPaletteHand, MoveNaviWeaponBones, Read/WritePaletteBones, gPal*, gWeaponPalInstance. MatMul and
+  MatInverseAffine stay (WeaponOnHumanHand). The weapon owner-instance redirect and AttachOnHuman still run with
+  `weaponhand` on, as they did with `weaponpal` off.
+- `wupdlift`; `weaponbyhand` (PlaceWeaponMain always takes the hands, the chests only when a hand bone is missing).
+- The measure/correct path of SetEntityMatrixHook: tWeaponOnHuman (never set), CorrectWeaponMatrix,
+  MeasureWeaponMatrix (wrote gWeaponK, never read), the `gWeaponTest` override matrix, WeaponPlaceFromDrawn,
+  WeaponHandWorld, ReadEntity. Side by side, the shown Na'vi's weapon update runs untouched as before.
+- `drawncopy`, the matrix-copy `Apply` and gTarget/gSource/gFrames/gWritten/gKept/gChanged/gBeforeUpdate (gMutex
+  stays: it guards gScale and the follow agents).
+- The `[[maybe_unused]]` PlaceWeaponOnHuman, PlaceCarriers, HideBodyOnly, MoveWeaponCarriers and gEvalWeaponCarriers;
+  the unused CopyBone; write-only state (gWrotePelvis/gWroteCount, gSourceMarkerLocal, gEvalCorrectionsReady,
+  gEvalTargetRestTranslations, gEvalWeaponScale).
+- Bug fixed: `retarget only <n>` dropped bones from 1024 up, so `only 2000` became an empty filter (all bones). It
+  now covers the retarget's 2048-bone table, and a filter that selects nothing stays "none".
 
 ## Suggested order
 

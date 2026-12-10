@@ -77,18 +77,10 @@ namespace AvatarMP::Game {
         float gHeightRatio = 0.72f;                  // target pelvis rest offset / source's
 
         std::mutex gMutex;
-        uintptr_t gTarget = 0, gSource = 0;
         float gScale      = 0.72f;
         std::vector<Pair> gPairs; // shared bones, by index in each skeleton
         int gSourcePelvis = -1, gTargetPelvis = -1;
-        uint32_t gFrames  = 0;
         uintptr_t gTargetForFollow = 0, gSourceForFollow = 0; // the last SetRetargetTest's client agents
-        // What we wrote into one target bone last frame, and how often it was still there before the
-        // next update (else something else wrote the pose in between).
-        float gWritten[16] {};
-        bool gHasWritten   = false;
-        uint32_t gKept = 0, gChanged = 0, gChangedByUpdate = 0;
-        float gBeforeUpdate[16] {};
 
         // The skeleton's sorted {name id, bone} pairs (global name ids): where they are, or false.
         bool FindNameMap(uintptr_t agent, const int **pairs, uint32_t *count) {
@@ -261,43 +253,6 @@ namespace AvatarMP::Game {
             }
         }
 
-        void Apply(uintptr_t target, uintptr_t source, float scale) {
-            const uintptr_t base    = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            const float sectorScale = *reinterpret_cast<const float *>(base + kSectorScaleRva);
-            Bones from {}, to {};
-            const bool readFrom = ReadBones(source, from, sectorScale), readTo = ReadBones(target, to, sectorScale);
-            if (!readFrom || !readTo || gSourcePelvis < 0 || gSourcePelvis >= from.count || gTargetPelvis < 0 || gTargetPelvis >= to.count) {
-                static int traces = 0;
-                if (traces++ < 3) {
-                    Core::Trace("retarget: not applied: source read %d (%p, %d bones), target read %d (%p, %d bones), pelvis %d / %d", readFrom, static_cast<void *>(from.matrices), from.count, readTo,
-                        static_cast<void *>(to.matrices), to.count, gSourcePelvis, gTargetPelvis);
-                }
-                return;
-            }
-            __try {
-                const float *sourcePelvis = from.matrices + gSourcePelvis * 16 + 12;
-                const float *targetPelvis = to.matrices + gTargetPelvis * 16 + 12;
-                float anchor[3], origin[3];
-                for (int i = 0; i < 3; ++i) {
-                    origin[i] = sourcePelvis[i] + from.sector[i]; // world
-                    anchor[i] = targetPelvis[i] + to.sector[i];
-                }
-                for (const Pair &pair : gPairs) {
-                    if (pair.source >= from.count || pair.target >= to.count) {
-                        continue;
-                    }
-                    const float *s = from.matrices + pair.source * 16;
-                    float *t       = to.matrices + pair.target * 16;
-                    std::memcpy(t, s, sizeof(float) * 12); // rotation rows (and their w)
-                    for (int i = 0; i < 3; ++i) {
-                        const float world = anchor[i] + (s[12 + i] + from.sector[i] - origin[i]) * scale;
-                        t[12 + i]         = world - to.sector[i];
-                    }
-                }
-            }
-            __except (AVATARMP_EXCEPT) {
-            }
-        }
     } // namespace
 
     // --- The animated pose: the animation instance's local pose after its evaluation ---
@@ -328,7 +283,6 @@ namespace AvatarMP::Game {
         std::vector<Pair> gEvalPairs;        // gPairs as of the last SetRetargetTest, under gEvalMutex
         std::vector<Quat> gEvalSourceRest, gEvalTargetRest;
         std::vector<float> gSourceTranslations;          // the source's last local translations, 4 a bone
-        std::vector<float> gEvalTargetRestTranslations;  // as gTargetRestTranslations
         float gEvalHeightRatio = 0.72f;
         int gEvalTargetPelvis = -1, gEvalSourceRoot = -1;
         uint32_t gEvalApplied = 0;
@@ -353,7 +307,6 @@ namespace AvatarMP::Game {
         // scaled by the legs' length ratio, read from the live poses (0.623 for the human against the
         // Na'vi). The skeleton rest offsets gave 1.0 and the human's feet hung 55 cm above the ground.
         int gEvalSourceLeg[2] = {-1, -1}, gEvalTargetLeg[2] = {-1, -1};
-        float gEvalWeaponScale = 0.72f;
         // 0: the source's local rotation as it is; 1: its motion from its rest pose onto the target's.
         // Switched live (console: wi <traced address> 0|1).
         uint32_t gRetargetMode = 5; // 0 local copy, 1 rest-relative, 2 world (WorldRetarget)
@@ -508,11 +461,8 @@ namespace AvatarMP::Game {
         std::vector<int> gEvalTargetToSource;  // by target bone: its source bone, or -1
         std::vector<int> gEvalMainChild;       // by target bone: the child its correction aims, or -1
         std::vector<Quat> gEvalCorrections;    // by target bone, worked out on the first frame
-        bool gEvalCorrectionsReady = false;
         std::vector<Quat> gSourceWorld, gTargetWorld;
         std::vector<char> gEvalAllowed;
-        float gWrotePelvis[4] {};       // the pelvis local we wrote last (as stored)
-        uint32_t gWroteCount = 0;
         // Each paired target bone's main child direction at rest: the target's (its child's reference
         // local translation) and the source's (its paired child's), true axes, 3 a bone (0: none).
         std::vector<float> gEvalChildTarget, gEvalChildSource;
@@ -538,27 +488,12 @@ namespace AvatarMP::Game {
         std::vector<float> gTargetSnapshot;
         std::atomic<bool> gWeaponOnHuman {false}; // retarget weaponhand on|off: the Na'vi's weapon bones on the human's
         float gSourceSnapshotHeading = 0.0f; // the source entity's heading at that moment (agent+0xA0)
-        // The Na'vi's weapon bones and the human's namesakes: {source bone, target bone}. After the
-        // Na'vi's update, its drawn matrices for these bones (what its weapon hangs from) are replaced by
-        // the human's, scaled to the human's size, so its weapon is drawn in the human's hands.
-        std::vector<std::pair<int, int>> gEvalWeaponCarriers;
-        float gEvalWeaponCarrierScale = 0.62f;
-        float gSourceMarkerLocal[4] = {1, 0, 0, 0}; // its marker's local rotation, as stored, from the graph output // test filter by target bone (empty: all), retarget only <words>
         std::vector<float> gSourcePositions; // the source's model-space bone positions, 3 a bone
         // The root markers. The Na'vi's pelvis is a root beside its marker, the human's hangs from
         // its marker; the Na'vi's marker (turns, root motion) is drawn over its whole model, so the
         // human's takes it and the Na'vi's other trees get it in front (play_as_human.md 11.5).
         int gEvalTargetMarker = -1, gEvalSourceMarker = -1;
         int gEvalSourceWeaponHand = -1, gEvalTargetWeaponHand = -1; // R_handWeapon in each skeleton
-        // Worked out after each update from the drawn snapshots (WeaponPlaceFromDrawn): the Na'vi's weapon hand
-        // in its model, and where the weapon's grip goes (the Na'vi hand's rotation at the human's hand).
-        struct WeaponPlace {
-            float naviModel[16];
-            float place[16];
-            bool valid;
-        };
-        WeaponPlace gWeaponPlace {};
-        std::mutex gWeaponPlaceMutex;
         std::vector<int> gEvalSourceWeaponBones; // the Na'vi's weapon bones (moved away while followed)
         std::vector<int> gEvalSourceRootOf; // by source bone: its root ancestor
         int gEvalSourceFeet[2] = {-1, -1}, gEvalSourcePelvis = -1;
@@ -998,10 +933,6 @@ namespace AvatarMP::Game {
                     }
                 }
                 ToPose(local, tq);
-                if (b == gEvalTargetPelvis) {
-                    std::memcpy(gWrotePelvis, tq, sizeof(gWrotePelvis));
-                    ++gWroteCount;
-                }
                 if (b == gDebugBone) {
                     std::memcpy(gDebugWritten, tq, sizeof(gDebugWritten));
                 }
@@ -1029,17 +960,9 @@ namespace AvatarMP::Game {
             }
         }
 
-        // The held weapon on the human's hand (retarget switch weaponhand): the weapon is a child animation
-        // instance whose root bone holds its world placement, written by its owner's evaluation from the
-        // owner's sub-poses (docs/re/weapon_render_attach.md). Its root is re-expressed from the Na'vi's
-        // R_handWeapon to the human's, at the human's size, once the child has evaluated.
-        std::atomic<bool> gWeaponGrip {false};
-        std::atomic<bool> gWeaponPalette {false}; // retarget switch weaponpal
+        // The held weapon on the human's hand (retarget switch weaponhand).
         int gWeaponMainSource = -1; // the Na'vi's C_weaponAttachmentWorld
-        int gWeaponBackSource[2] = {-1, -1}; // its C_weaponMain, C_weaponAttachmentChest
         int gWeaponChestSource = -1, gWeaponChestTarget = -1;
-        std::atomic<bool> gWeaponByHand {true}; // retarget switch weaponbyhand: the weapon root placed from the hands, not the chests
-        std::atomic<bool> gGripWrite {false}; // retarget switch gripwrite
         std::atomic<uintptr_t> gFollowTarget {0}, gFollowSource {0}; // client agents
         // The weapon hand's rest axes from the Na'vi's to the human's (rows of conj(Qn) * Qh, rotation only): the
         // two skeletons' R_handWeapon bones are not oriented alike, and the grip measured in the Na'vi's hand
@@ -1048,283 +971,15 @@ namespace AvatarMP::Game {
         std::atomic<bool> gWeaponHandFixValid {false};
         std::atomic<bool> gWeaponHandFixOn {true};
         std::atomic<int> gStepLog {0};
-        uintptr_t gGripChildren[8] {};
-        int gGripChildCount = 0;
-        void CollectGripChildren(uintptr_t owner) {
-            int n = 0;
-            __try {
-                // The owner's sub-poses, filled by its graph (instance+0x1500, 0x860 each; read right after
-                // the graph, they are gone after the evaluation): the link at +0x2D8 holds the child at +0x10.
-                const uint64_t *raw = reinterpret_cast<const uint64_t *>(owner + 0x1500);
-                static ULONGLONG at = 0;
-                if (GetTickCount64() - at > 3000) {
-                    at = GetTickCount64();
-                    Core::Trace("retarget: weapon grip: sub-pose list %llx %llx %llx %llx", raw[0], raw[1], raw[2], raw[3]);
-                }
-                const bool shifted = raw[0] == 0 && raw[2] != 0;
-                const uintptr_t list = static_cast<uintptr_t>(shifted ? raw[2] : raw[0]);
-                const uint32_t count = static_cast<uint32_t>(shifted ? raw[3] : raw[1]);
-                for (uint32_t i = 0; list && i < count && i < 16 && n < 8; ++i) {
-                    const uintptr_t link = *reinterpret_cast<const uintptr_t *>(list + i * 0x860 + 0x2D8);
-                    const uintptr_t child = link ? *reinterpret_cast<const uintptr_t *>(link + 0x10) : 0;
-                    if (child) {
-                        gGripChildren[n++] = child;
-                    }
-                }
-            }
-            __except (AVATARMP_EXCEPT) {
-            }
-            gGripChildCount = n;
-        }
-        // The weapon's instance found by place: a small skeleton (<= 16 bones) whose root's local translation
-        // (its world placement, sector frame) lies within 1.5 m of the Na'vi's drawn R_handWeapon.
-        bool NearNaviHand(uintptr_t instance, const float *hand, float *rootOut, uint32_t *bonesOut) {
-            __try {
-                const float *t = *reinterpret_cast<const float *const *>(instance + 0x1410);
-                const uint32_t n = *reinterpret_cast<const uint32_t *>(instance + 0x1418);
-                if (!t || n < 2 || n > 16) {
-                    return false;
-                }
-                float v[3];
-                VecFromPose(t, v);
-                const float dx = v[0] - hand[12], dy = v[1] - hand[13], dz = v[2] - hand[14];
-                rootOut[0] = v[0], rootOut[1] = v[1], rootOut[2] = v[2];
-                *bonesOut = n;
-                return dx * dx + dy * dy + dz * dz < 1.5f * 1.5f;
-            }
-            __except (AVATARMP_EXCEPT) {
-                return false;
-            }
-        }
-
-        struct GripRigid {
-            Quat q;
-            float p[3];
-        };
-        GripRigid GripCompose(const GripRigid &a, const GripRigid &b) {
-            GripRigid r {Normalized(Mul(a.q, b.q)), {}};
-            float t[3];
-            Rotate(a.q, b.p, t);
-            for (int c = 0; c < 3; ++c) {
-                r.p[c] = a.p[c] + t[c];
-            }
-            return r;
-        }
-        GripRigid GripInverse(const GripRigid &x) {
-            GripRigid r {Conj(x.q), {}};
-            float t[3];
-            Rotate(r.q, x.p, t);
-            r.p[0] = -t[0], r.p[1] = -t[1], r.p[2] = -t[2];
-            return r;
-        }
-        GripRigid GripFromRows(const float *m) {
-            return {Normalized(FromRestRows(m)), {m[12], m[13], m[14]}};
-        }
-        void RowsFromQuat(const Quat &q, float *r);
-        uint32_t gGripApplied = 0;
-        void GripOnHuman(uintptr_t child, const float *naviHand, const float *humanHand, float scale) {
-            __try {
-                float *rows = *reinterpret_cast<float *const *>(child + 0x2840);
-                const uint32_t count = *reinterpret_cast<const uint32_t *>(child + 0x2848);
-                if (!rows || !count || count > 64) {
-                    return;
-                }
-                float *lt = *reinterpret_cast<float *const *>(child + 0x1410);
-                float *lr = *reinterpret_cast<float *const *>(child + 0x1420);
-                float *ls = *reinterpret_cast<float *const *>(child + 0x1430);
-                if (!lt || !lr) {
-                    return;
-                }
-                GripRigid w {Normalized(FromPose(lr)), {}};
-                VecFromPose(lt, w.p);
-                const GripRigid nh = GripFromRows(naviHand), hh = GripFromRows(humanHand);
-                static ULONGLONG at = 0;
-                if (GetTickCount64() - at > 3000) {
-                    at = GetTickCount64();
-                    Core::Trace("retarget: weapon grip: child %p (%u bones) root %.2f %.2f %.2f, Na'vi hand %.2f %.2f %.2f, human hand %.2f %.2f %.2f", reinterpret_cast<void *>(child), count,
-                        w.p[0], w.p[1], w.p[2], nh.p[0], nh.p[1], nh.p[2], hh.p[0], hh.p[1], hh.p[2]);
-                }
-                if (!gGripWrite.load()) {
-                    return;
-                }
-                GripRigid rel = GripCompose(GripInverse(nh), w);
-                rel.p[0] *= scale, rel.p[1] *= scale, rel.p[2] *= scale;
-                const GripRigid out = GripCompose(hh, rel);
-                float r[16] {};
-                RowsFromQuat(out.q, r);
-                for (int k = 0; k < 12; ++k) {
-                    if (k % 4 != 3) {
-                        rows[k] = r[k] * scale;
-                    }
-                }
-                rows[12] = out.p[0], rows[13] = out.p[1], rows[14] = out.p[2];
-                ToPose(out.q, lr);
-                VecToPose(out.p, lt);
-                if (ls) {
-                    ls[1] = ls[2] = ls[3] = scale;
-                }
-                ++gGripApplied;
-            }
-            __except (AVATARMP_EXCEPT) {
-            }
-        }
-
-        // Test (retarget switch wlift<mode>): the Na'vi's C_weaponAttachmentWorld moved 1 m after its whole evaluation:
-        // 1 final row +y, 2 final row +z, 3 local translation +y, 4 local +z.
-        std::atomic<int> gWeaponLiftTest {0};
-        void LiftWeaponRoot(uintptr_t instance, int bone, int mode) {
-            __try {
-                if (mode <= 2) {
-                    float *rows = *reinterpret_cast<float *const *>(instance + 0x2840);
-                    const uint32_t n = *reinterpret_cast<const uint32_t *>(instance + 0x2848);
-                    if (rows && static_cast<uint32_t>(bone) < n) {
-                        rows[bone * 20 + (mode == 1 ? 13 : 14)] += 1.0f;
-                    }
-                }
-                else {
-                    float *t = *reinterpret_cast<float *const *>(instance + 0x1410);
-                    const uint32_t n = *reinterpret_cast<const uint32_t *>(instance + 0x1418);
-                    if (t && static_cast<uint32_t>(bone) < n) {
-                        float v[3];
-                        VecFromPose(t + bone * 4, v);
-                        v[mode == 3 ? 1 : 2] += 1.0f;
-                        VecToPose(v, t + bone * 4);
-                    }
-                }
-            }
-            __except (AVATARMP_EXCEPT) {
-            }
-        }
-
-        // The held weapon on the human (retarget switch weaponhand): the Na'vi's weapon is drawn from its
-        // C_weaponAttachmentWorld as left by its whole evaluation (graph, IK, aim), so that root's final row is
-        // rewritten once the evaluation is done: the weapon keeps its place relative to the Na'vi's R_handWeapon,
-        // moved onto the human's and at its size. Hands are taken in the Na'vi's model space from last frame's
-        // drawn matrices (sector frame), where both bodies move together.
-        std::atomic<bool> gWeaponFinal {false}; // retarget switch weaponfinal
-        GripRigid gWeaponWrittenPrev {};
-        bool gWeaponWrittenValid = false;
-        GripRigid UnscaledRows(const float *m) {
-            float r[16];
-            std::memcpy(r, m, sizeof(r));
-            for (int row = 0; row < 3; ++row) {
-                const float l = std::sqrt(r[row * 4] * r[row * 4] + r[row * 4 + 1] * r[row * 4 + 1] + r[row * 4 + 2] * r[row * 4 + 2]);
-                if (l > 1e-6f) {
-                    r[row * 4] /= l, r[row * 4 + 1] /= l, r[row * 4 + 2] /= l;
-                }
-            }
-            return GripFromRows(r);
-        }
-        void PlaceWeaponFinal(uintptr_t instance, int wb, const float *naviDrawn, const float *humanDrawn, const float *rootDrawn, float scale) {
-            __try {
-                float *rows = *reinterpret_cast<float *const *>(instance + 0x2840);
-                const uint32_t n = *reinterpret_cast<const uint32_t *>(instance + 0x2848);
-                if (!rows || static_cast<uint32_t>(wb) >= n) {
-                    return;
-                }
-                float *row = rows + wb * 20;
-                const GripRigid now = UnscaledRows(row);
-                if (gWeaponWrittenValid) {
-                    // The model's frame in the sector: last frame's drawn root over the row we wrote then.
-                    const GripRigid world = GripCompose(UnscaledRows(rootDrawn), GripInverse(gWeaponWrittenPrev));
-                    const GripRigid toModel = GripInverse(world);
-                    const GripRigid naviHand = GripCompose(toModel, UnscaledRows(naviDrawn)), humanHand = GripCompose(toModel, UnscaledRows(humanDrawn));
-                    GripRigid rel = GripCompose(GripInverse(naviHand), now);
-                    rel.p[0] *= scale, rel.p[1] *= scale, rel.p[2] *= scale;
-                    const GripRigid wanted = GripCompose(humanHand, rel);
-                    float r[16] {};
-                    RowsFromQuat(wanted.q, r);
-                    for (int k = 0; k < 12; ++k) {
-                        if (k % 4 != 3) {
-                            row[k] = r[k] * scale;
-                        }
-                    }
-                    row[12] = wanted.p[0], row[13] = wanted.p[1], row[14] = wanted.p[2];
-                    gWeaponWrittenPrev = wanted;
-                    ++gGripApplied;
-                }
-                else {
-                    gWeaponWrittenPrev  = now;
-                    gWeaponWrittenValid = true;
-                }
-            }
-            __except (AVATARMP_EXCEPT) {
-            }
-        }
 
         void __fastcall EvalHook(uintptr_t instance, uintptr_t frame, uintptr_t a3, uintptr_t a4) {
             Eval_original(instance, frame, a3, a4);
             NoteSeen(instance);
-            // Only the source and the target are ours (and every instance while the grip test runs): the other
-            // instances of the world leave without the lock.
-            if (instance != gSourceInstance.load(std::memory_order_relaxed) && instance != gTargetInstance.load(std::memory_order_relaxed) && !gWeaponGrip.load(std::memory_order_relaxed)) {
+            // Only the source and the target are ours: the other instances of the world leave without the lock.
+            if (instance != gSourceInstance.load(std::memory_order_relaxed) && instance != gTargetInstance.load(std::memory_order_relaxed)) {
                 return;
             }
             std::lock_guard lock(gEvalMutex);
-            if (gWeaponOnHuman.load() && gWeaponFinal.load() && gFollowSource.load() && instance == gSourceInstance) {
-                const int wb = gWeaponMainSource, sh = gEvalSourceWeaponHand, th = gEvalTargetWeaponHand;
-                const size_t nCount = gSourceSnapshot.size() / 16, hCount = gTargetSnapshot.size() / 16;
-                if (wb >= 0 && sh >= 0 && th >= 0 && static_cast<size_t>(std::max(wb, sh)) < nCount && static_cast<size_t>(th) < hCount) {
-                    PlaceWeaponFinal(instance, wb, gSourceSnapshot.data() + sh * 16, gTargetSnapshot.data() + th * 16, gSourceSnapshot.data() + wb * 16, gWeaponOnHumanScale.load());
-                }
-            }
-            else if (!gWeaponOnHuman.load() || !gWeaponFinal.load()) {
-                gWeaponWrittenValid = false;
-            }
-            if (const int mode = gWeaponLiftTest.load(); mode > 0 && instance == gSourceInstance && gWeaponMainSource >= 0) {
-                LiftWeaponRoot(instance, gWeaponMainSource, mode);
-            }
-            if (gWeaponOnHuman.load() && gWeaponGrip.load() && gFollowSource.load()) {
-                if (instance != gSourceInstance && instance != gTargetInstance && gGripChildCount < 8) {
-                    const int sh = gEvalSourceWeaponHand;
-                    bool known = false;
-                    for (int i = 0; i < gGripChildCount; ++i) {
-                        known = known || gGripChildren[i] == instance;
-                    }
-                    float root[3] {};
-                    uint32_t bones = 0;
-                    static ULONGLONG listAt = 0;
-                    static uintptr_t listed[64] {};
-                    static int listedCount = 0;
-                    if (GetTickCount64() - listAt > 10000) {
-                        listAt = GetTickCount64();
-                        listedCount = 0;
-                        if (sh >= 0 && static_cast<size_t>(sh) < gSourceSnapshot.size() / 16) {
-                            const float *h = gSourceSnapshot.data() + sh * 16;
-                            Core::Trace("retarget: weapon grip: Na'vi hand drawn at %.2f %.2f %.2f", h[12], h[13], h[14]);
-                        }
-                    }
-                    bool wasListed = false;
-                    for (int i = 0; i < listedCount; ++i) {
-                        wasListed = wasListed || listed[i] == instance;
-                    }
-                    if (!wasListed && listedCount < 64 && sh >= 0 && static_cast<size_t>(sh) < gSourceSnapshot.size() / 16) {
-                        listed[listedCount++] = instance;
-                        const bool nearHand = NearNaviHand(instance, gSourceSnapshot.data() + sh * 16, root, &bones);
-                        if (bones) {
-                            Core::Trace("retarget: weapon grip: small instance %p (%u bones) root %.2f %.2f %.2f%s", reinterpret_cast<void *>(instance), bones, root[0], root[1], root[2], nearHand ? " NEAR" : "");
-                        }
-                    }
-                    if (!known && sh >= 0 && static_cast<size_t>(sh) < gSourceSnapshot.size() / 16 && NearNaviHand(instance, gSourceSnapshot.data() + sh * 16, root, &bones)) {
-                        gGripChildren[gGripChildCount++] = instance;
-                        Core::Trace("retarget: weapon grip: instance %p (%u bones) at %.2f %.2f %.2f, by the Na'vi's hand", reinterpret_cast<void *>(instance), bones, root[0], root[1], root[2]);
-                    }
-                }
-                if (instance != gSourceInstance) {
-                    const int sh = gEvalSourceWeaponHand, th = gEvalTargetWeaponHand;
-                    for (int i = 0; i < gGripChildCount; ++i) {
-                        if (gGripChildren[i] == instance && sh >= 0 && th >= 0 && static_cast<size_t>(sh) < gSourceSnapshot.size() / 16
-                            && static_cast<size_t>(th) < gTargetSnapshot.size() / 16) {
-                            GripOnHuman(instance, gSourceSnapshot.data() + sh * 16, gTargetSnapshot.data() + th * 16, gWeaponOnHumanScale.load());
-                        }
-                    }
-                }
-                static ULONGLONG gripAt = 0;
-                if (GetTickCount64() - gripAt > 3000) {
-                    gripAt = GetTickCount64();
-                    Core::Trace("retarget: weapon grip: %d children, %u placed, hands %d/%d", gGripChildCount, gGripApplied, gEvalSourceWeaponHand, gEvalTargetWeaponHand);
-                }
-            }
             // The source's pose once its whole evaluation is done (graph, then its post-processing:
             // IK, look-at, corrective layers): its graph output alone is not the pose it is drawn
             // in, and copying that bent the human about (play_as_human.md 11.6).
@@ -1386,96 +1041,6 @@ namespace AvatarMP::Game {
             return result;
         }
 
-        // The Na'vi's weapon carrier bones (hands, chest, back) set in its graph output so that each lands on
-        // the human's bone of that name (both drawn snapshots, last frame): the weapon entity hangs from the
-        // Na'vi's pose (sending these bones away moved it; their drawn matrices did not, play_as_human.md 11.9).
-        int PlaceCarriers(const std::pair<int, int> *carriers, size_t carrierCount, float *rotations, uint32_t rotationCount, float *translations, uint32_t translationCount, size_t naviBones,
-            size_t humanBones);
-        [[maybe_unused]] bool PlaceWeaponOnHuman(uintptr_t instance) {
-            float *rotations = nullptr, *translations = nullptr;
-            uint32_t rotationCount = 0, translationCount = 0;
-            const size_t naviBones = gSourceSnapshot.size() / 16, humanBones = gTargetSnapshot.size() / 16;
-            if (gEvalWeaponCarriers.empty() || !naviBones || !humanBones || !RotationsOf(instance, &rotations, &rotationCount)
-                || !TranslationsOf(instance, &translations, &translationCount) || gEvalSourceParents.size() != rotationCount) {
-                return false;
-            }
-            // Parents first: a carrier under another carrier takes its parent's new place.
-            std::vector<std::pair<int, int>> carriers = gEvalWeaponCarriers;
-            std::vector<int> rank(gEvalSourceParents.size(), 0);
-            for (size_t i = 0; i < gEvalSourceOrder.size(); ++i) {
-                if (gEvalSourceOrder[i] >= 0 && static_cast<size_t>(gEvalSourceOrder[i]) < rank.size()) {
-                    rank[gEvalSourceOrder[i]] = static_cast<int>(i);
-                }
-            }
-            std::sort(carriers.begin(), carriers.end(), [&](const auto &x, const auto &y) {
-                return rank[x.first] < rank[y.first];
-            });
-            const int placedCount = PlaceCarriers(carriers.data(), carriers.size(), rotations, rotationCount, translations, translationCount, naviBones, humanBones);
-            static uint32_t logged = 0;
-            if (logged++ % 1800 == 0) {
-                Core::Trace("retarget: weapon carriers put on the human's (%d bones)", placedCount);
-            }
-            return placedCount > 0;
-        }
-
-        int PlaceCarriers(const std::pair<int, int> *carriers, size_t carrierCount, float *rotations, uint32_t rotationCount, float *translations, uint32_t translationCount, size_t naviBones,
-            size_t humanBones) {
-            struct Placed {
-                int bone;
-                Quat q;
-                float p[3];
-            };
-            Placed placed[16];
-            int placedCount = 0;
-            __try {
-                for (size_t c = 0; c < carrierCount; ++c) {
-                    const int sb = carriers[c].first, tb = carriers[c].second;
-                    if (sb < 0 || static_cast<uint32_t>(sb) >= rotationCount || static_cast<uint32_t>(sb) >= translationCount || tb < 0 || static_cast<size_t>(tb) >= humanBones) {
-                        continue;
-                    }
-                    const int parent = gEvalSourceParents[sb];
-                    if (parent < 0 || static_cast<size_t>(parent) >= naviBones) {
-                        continue;
-                    }
-                    Quat parentQ {};
-                    float parentP[3] {};
-                    bool found = false;
-                    for (int i = 0; i < placedCount; ++i) {
-                        if (placed[i].bone == parent) {
-                            parentQ = placed[i].q;
-                            std::memcpy(parentP, placed[i].p, sizeof(parentP));
-                            found = true;
-                        }
-                    }
-                    if (!found) {
-                        const float *m = gSourceSnapshot.data() + parent * 16;
-                        parentQ        = Normalized(FromRestRows(m));
-                        parentP[0] = m[12], parentP[1] = m[13], parentP[2] = m[14];
-                    }
-                    const float *h = gTargetSnapshot.data() + tb * 16;
-                    const Quat wanted = Normalized(FromRestRows(h));
-                    const float d[3] = {h[12] - parentP[0], h[13] - parentP[1], h[14] - parentP[2]};
-                    float local[3] {};
-                    Rotate(Conj(parentQ), d, local);
-                    Quat q = Normalized(Mul(Conj(parentQ), wanted));
-                    float *tq = rotations + sb * 4;
-                    const Quat before = FromPose(tq);
-                    if (before.x * q.x + before.y * q.y + before.z * q.z + before.w * q.w < 0.0f) {
-                        q = {-q.x, -q.y, -q.z, -q.w};
-                    }
-                    ToPose(q, tq);
-                    VecToPose(local, translations + sb * 4);
-                    if (placedCount < 16) {
-                        placed[placedCount++] = {sb, wanted, {h[12], h[13], h[14]}};
-                    }
-                }
-            }
-            __except (AVATARMP_EXCEPT) {
-                return 0;
-            }
-            return placedCount;
-        }
-
         // The player's weapon hangs from the Na'vi's C_weaponAttachmentWorld, a root bone of its graph output
         // (lifting it lifted the weapon, the Na'vi's hands following by IK; no other weapon bone moved it).
         // It is put where the human's chest carries it, relative to the chest as on the Na'vi and nearer by
@@ -1508,7 +1073,7 @@ namespace AvatarMP::Game {
         bool gWeaponHasLast = false;
 
         bool PlaceWeaponMain(uintptr_t instance) {
-            const bool byHand = gWeaponByHand.load() && gEvalSourceWeaponHand >= 0 && gEvalTargetWeaponHand >= 0;
+            const bool byHand = gEvalSourceWeaponHand >= 0 && gEvalTargetWeaponHand >= 0; // from the hands, else the chests
             const int wb = gWeaponMainSource, cs = byHand ? gEvalSourceWeaponHand : gWeaponChestSource, ct = byHand ? gEvalTargetWeaponHand : gWeaponChestTarget;
             const size_t nCount = gSourceSnapshot.size() / 16, hCount = gTargetSnapshot.size() / 16;
             float *rotations = nullptr, *translations = nullptr, *scales = nullptr;
@@ -1554,7 +1119,6 @@ namespace AvatarMP::Game {
         // instance's post-processing (helper bones, IK): the source's pose kept, the target's written,
         // so the target's twist and bend bones are worked out from the rotations it is given.
         std::atomic<bool> gHideTail {false};
-        std::atomic<bool> gDrawnCopy {false}; // test: retarget switch drawncopy on|off (the first retarget, Apply)
         std::atomic<bool> gWriteRootTranslations {true}; // test: retarget switch roottrans on|off
         std::atomic<bool> gThighKeepRoll {false};  // retarget switch thighroll on|off
         std::atomic<bool> gThighCompensate {true}; // retarget switch thighcomp on|off
@@ -1595,7 +1159,7 @@ namespace AvatarMP::Game {
                 // The Na'vi's weapon bones sent 100 m under the ground: hiding the Na'vi does not hide
                 // the weapon it carries, which hung at the human's shoulder or across its legs depending
                 // on the heading (its weapon bones turn with the world, 86 degrees from 0 to 170).
-                if (gWeaponOnHuman.load() && !gWeaponGrip.load() && !gWeaponFinal.load() && !gWeaponPalette.load() && gFollowSource.load()) {
+                if (gWeaponOnHuman.load() && gFollowSource.load()) {
                     PlaceWeaponMain(instance);
                 }
                 else if (gHideSourceWeapon.load() && gFollowSource.load()) {
@@ -1620,9 +1184,6 @@ namespace AvatarMP::Game {
                         v[1] += 0.3f;
                         VecToPose(v, t + bone * 4);
                     }
-                }
-                if (gEvalSourceMarker >= 0 && static_cast<size_t>(gEvalSourceMarker * 4 + 3) < gSourceRotations.size()) {
-                    std::memcpy(gSourceMarkerLocal, gSourceRotations.data() + gEvalSourceMarker * 4, sizeof(gSourceMarkerLocal));
                 }
             }
             else if (instance == gTargetInstance && !gSourceRotations.empty() && RotationsOf(instance, &rotations, &count)) {
@@ -1941,48 +1502,6 @@ namespace AvatarMP::Game {
             }
         }
 
-        void Mul4(const float *a, const float *b, float *out);
-        bool InvertAffine(const float *m, float *out);
-        bool ReadEntity(uintptr_t agent, float *out) {
-            __try {
-                std::memcpy(out, reinterpret_cast<const void *>(agent + 0x40), sizeof(float) * 16);
-                return true;
-            }
-            __except (AVATARMP_EXCEPT) {
-                return false;
-            }
-        }
-        // Main thread, after the Na'vi's update (gEvalMutex held): the drawn matrices are in the sector frame,
-        // the entity matrices in the world; the marker bone is the entity's place in the sector frame.
-        void WeaponPlaceFromDrawn(uintptr_t navi, uintptr_t human) {
-            const int nh = gEvalSourceWeaponHand, th = gEvalTargetWeaponHand, nm = gEvalSourceMarker, tm = gEvalTargetMarker;
-            const size_t nCount = gSourceSnapshot.size() / 16, tCount = gTargetSnapshot.size() / 16;
-            float naviEntity[16], humanEntity[16];
-            if (!navi || !human || nh < 0 || th < 0 || nm < 0 || tm < 0 || static_cast<size_t>(std::max(nh, nm)) >= nCount || static_cast<size_t>(std::max(th, tm)) >= tCount
-                || !ReadEntity(navi, naviEntity) || !ReadEntity(human, humanEntity)) {
-                return;
-            }
-            const float *nHand = gSourceSnapshot.data() + nh * 16, *nMarker = gSourceSnapshot.data() + nm * 16;
-            const float *tHand = gTargetSnapshot.data() + th * 16, *tMarker = gTargetSnapshot.data() + tm * 16;
-            float sectorEntity[16], inverse[16];
-            std::memcpy(sectorEntity, naviEntity, sizeof(sectorEntity));
-            sectorEntity[12] = nMarker[12], sectorEntity[13] = nMarker[13], sectorEntity[14] = nMarker[14];
-            if (!InvertAffine(sectorEntity, inverse)) {
-                return;
-            }
-            // Both in the drawn (sector) frame: the weapon's skeleton is drawn on the Na'vi's hand there, the
-            // entity matrix the game gives it is the identity, and ours is applied on top (measured 2026-12-08).
-            WeaponPlace next {};
-            std::memcpy(next.naviModel, nHand, sizeof(next.naviModel));
-            std::memcpy(next.place, nHand, sizeof(next.place));
-            for (int c = 0; c < 3; ++c) {
-                next.place[12 + c] = tHand[12 + c] + (humanEntity[12 + c] - tMarker[12 + c]) - (naviEntity[12 + c] - nMarker[12 + c]);
-            }
-            next.valid = true;
-            std::lock_guard lock(gWeaponPlaceMutex);
-            gWeaponPlace = next;
-        }
-
         // Diagnostic: who places an entity at the Na'vi's weapon hand (the set-entity-matrix function,
         // 0x142E021C0, hooked while gWeaponProbe is on): its caller and the entity, traced every 5 s.
         using SetEntityMatrix_t = void(__fastcall *)(uintptr_t, const float *);
@@ -1997,64 +1516,11 @@ namespace AvatarMP::Game {
         ProbeHit gProbeHits[8] {};
         std::mutex gProbeMutex;
 
-        // Set during the Na'vi weapon's update when it is held by the human (WeaponUpdateHook): the weapon's
-        // matrix, set at its end, is moved from the Na'vi's weapon hand onto the human's.
-        thread_local bool tWeaponOnHuman = false;
+        // The human NPC's own weapon sent 100 m down during its update (retarget switch humanweapon off).
         thread_local bool tHideHumanWeapon = false;
         std::atomic<bool> gHideHumanWeapon {false};
-        thread_local bool tWeaponMeasure = false; // the Na'vi shown: its weapon's matrix measured against its hand
-        // Test (console: wf <traced address> ...): this matrix given to the shown Na'vi's weapon instead, when
-        // its last float (the 17th) is 1.
-        float gWeaponTest[17] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-        bool CorrectWeaponMatrix(const float *m, float *out);
-        void MeasureWeaponMatrix(const float *m);
 
-        // Test (retarget switch wupdlift): the Na'vi's C_weaponAttachmentWorld final row lifted 1 m only while its
-        // weapon updates, then put back.
-        std::atomic<bool> gWeaponUpdateLift {false};
-        bool SwapRootRow(uintptr_t instance, int bone, float *saved, bool lift) {
-            __try {
-                float *rows = *reinterpret_cast<float *const *>(instance + 0x2840);
-                const uint32_t n = *reinterpret_cast<const uint32_t *>(instance + 0x2848);
-                if (!rows || bone < 0 || static_cast<uint32_t>(bone) >= n) {
-                    return false;
-                }
-                float *row = rows + bone * 20;
-                if (lift) {
-                    std::memcpy(saved, row, 16 * sizeof(float));
-                    row[13] += 1.0f;
-                    row[14] += 1.0f;
-                }
-                else {
-                    std::memcpy(row, saved, 16 * sizeof(float));
-                }
-                return true;
-            }
-            __except (AVATARMP_EXCEPT) {
-                return false;
-            }
-        }
-        std::atomic<int> gPalInputLift {-1}; // retarget switch wpalin<bone>: that Na'vi bone lifted in the palette input
-        // The held weapon moved onto the human at render time (retarget switch weaponpal): the skinning palette
-        // builder 0x142C2CB80 (palette object, ?, animation instance, root world float[16]) chains an instance's
-        // final pose onto its root world; the weapon's 3-bone instance gets the Na'vi's weapon attachment as its
-        // root. That root is taken from the Na'vi's R_handWeapon onto the human's, at the human's size, for the
-        // palette only: the camera and the aim keep reading the Na'vi's pose. Row vectors (p' = p x M).
-        constexpr uintptr_t kPaletteBuildRva = 0x2C2CB80;
-        constexpr uint8_t kPaletteBuildStart[] = {0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55, 0x57, 0x41, 0x54};
-        using PaletteBuild_t = bool(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, float *);
-        PaletteBuild_t PaletteBuild_original = nullptr;
-        std::atomic<uintptr_t> gWeaponPalInstance {0};
-        std::mutex gPalMutex;
-        struct PalState {
-            float naviRoot[16], naviHand[16];
-            float humanHand[16], naviRootAtHuman[16];
-            float naviChest[16], humanChest[16];
-            bool chests = false;
-            bool navi = false, human = false;
-            uint32_t moved = 0;
-        } gPal;
-
+        // Row-vector 4x4 matrices: out = a * b, and the inverse of an affine one.
         void MatMul(const float *a, const float *b, float *out) {
             float r[16];
             for (int i = 0; i < 4; ++i) {
@@ -2085,297 +1551,6 @@ namespace AvatarMP::Game {
             std::memcpy(out, r, sizeof(r));
             return true;
         }
-        bool ReadPaletteBone(uintptr_t palette, uintptr_t instance, int bone, float *out) {
-            __try {
-                const uintptr_t mats = *reinterpret_cast<const uintptr_t *>(palette + 0x20);
-                const uint32_t n = *reinterpret_cast<const uint32_t *>(instance + 0x2848);
-                if (!mats || bone < 0 || static_cast<uint32_t>(bone) >= n) {
-                    return false;
-                }
-                std::memcpy(out, reinterpret_cast<const void *>(mats + static_cast<uintptr_t>(bone) * 0x40), 16 * sizeof(float));
-                return std::isfinite(out[12]) && std::isfinite(out[13]) && std::isfinite(out[14]);
-            }
-            __except (AVATARMP_EXCEPT) {
-                return false;
-            }
-        }
-        // The Na'vi's palette entries under C_weaponAttachmentWorld (its held weapon is skinned to them), moved
-        // from its R_handWeapon onto the human's (this frame's Na'vi hand; the human's from its last build,
-        // carried by the Na'vi's root since).
-        std::vector<int> gPalWeaponBones;
-        std::atomic<int> gPalBoneTest {-1}; // retarget switch wpal<k>: weapon bone k lifted 1 m in the palette
-        int gPalWeaponFor = -1;
-        bool WritePaletteBones(uintptr_t palette, uint32_t count, const std::vector<int> &bones, const float *d) {
-            __try {
-                float *mats = *reinterpret_cast<float *const *>(palette + 0x20);
-                if (!mats) {
-                    return false;
-                }
-                for (const int b : bones) {
-                    if (static_cast<uint32_t>(b) < count) {
-                        MatMul(mats + b * 16, d, mats + b * 16);
-                    }
-                }
-                return true;
-            }
-            __except (AVATARMP_EXCEPT) {
-                return false;
-            }
-        }
-        uint32_t SafeBoneCount(uintptr_t instance);
-        void MoveNaviWeaponBones(uintptr_t palette, uintptr_t instance, const float *root) {
-            const int wb = gWeaponMainSource, sh = gEvalSourceWeaponHand;
-            if (wb < 0 || sh < 0) {
-                return;
-            }
-            if (gPalWeaponFor != wb) {
-                gPalWeaponBones.clear();
-                const auto &parents = gEvalSourceParents;
-                for (int b = 0; b < static_cast<int>(parents.size()); ++b) {
-                    for (int a = b, guard = 0; a >= 0 && guard < 256; a = parents[a], ++guard) {
-                        if (a == wb) {
-                            gPalWeaponBones.push_back(b);
-                            break;
-                        }
-                    }
-                }
-                gPalWeaponFor = wb;
-                Core::Trace("retarget: palette: %zu bones under C_weaponAttachmentWorld (hand %d inside: %d)", gPalWeaponBones.size(), sh,
-                    std::find(gPalWeaponBones.begin(), gPalWeaponBones.end(), sh) != gPalWeaponBones.end() ? 1 : 0);
-            }
-            float naviHand[16];
-            if (gPalWeaponBones.empty() || !ReadPaletteBone(palette, instance, sh, naviHand)) {
-                return;
-            }
-            float d[16];
-            {
-                std::lock_guard lock(gPalMutex);
-                if (!gPal.human) {
-                    return;
-                }
-                float invThen[16], invHand[16], hh[16];
-                if (!MatInverseAffine(gPal.naviRootAtHuman, invThen) || !MatInverseAffine(naviHand, invHand)) {
-                    return;
-                }
-                MatMul(gPal.humanHand, invThen, hh);
-                MatMul(hh, root, hh);
-                const float s = gWeaponOnHumanScale.load();
-                const float scale[16] = {s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, 1};
-                MatMul(invHand, scale, d);
-                MatMul(d, hh, d);
-                for (const float v : d) {
-                    if (!std::isfinite(v)) {
-                        return;
-                    }
-                }
-                ++gPal.moved;
-            }
-            WritePaletteBones(palette, SafeBoneCount(instance), gPalWeaponBones, d);
-        }
-
-        void RecordPaletteHand(uintptr_t palette, uintptr_t instance, const float *root, bool isNavi) {
-            const int bone = isNavi ? gEvalSourceWeaponHand : gEvalTargetWeaponHand;
-            float hand[16], chest[16];
-            if (!ReadPaletteBone(palette, instance, bone, hand)) {
-                return;
-            }
-            const bool haveChest = ReadPaletteBone(palette, instance, isNavi ? gWeaponChestSource : gWeaponChestTarget, chest);
-            std::lock_guard lock(gPalMutex);
-            if (haveChest) {
-                std::memcpy(isNavi ? gPal.naviChest : gPal.humanChest, chest, sizeof(chest));
-                gPal.chests = gPal.chests || !isNavi;
-            }
-            if (isNavi) {
-                std::memcpy(gPal.naviRoot, root, sizeof(gPal.naviRoot));
-                std::memcpy(gPal.naviHand, hand, sizeof(hand));
-                gPal.navi = true;
-            }
-            else if (gPal.navi) {
-                std::memcpy(gPal.humanHand, hand, sizeof(hand));
-                std::memcpy(gPal.naviRootAtHuman, gPal.naviRoot, sizeof(gPal.naviRoot));
-                gPal.human = true;
-            }
-        }
-        bool MoveRootRow(uintptr_t instance, int bone, float *saved, const float *d) {
-            __try {
-                float *rows = *reinterpret_cast<float *const *>(instance + 0x2840);
-                const uint32_t n = *reinterpret_cast<const uint32_t *>(instance + 0x2848);
-                if (!rows || bone < 0 || static_cast<uint32_t>(bone) >= n) {
-                    return false;
-                }
-                float *row = rows + bone * 20;
-                std::memcpy(saved, row, 16 * sizeof(float));
-                MatMul(saved, d, row);
-                return true;
-            }
-            __except (AVATARMP_EXCEPT) {
-                return false;
-            }
-        }
-        uint32_t SafeBoneCount(uintptr_t instance) {
-            __try {
-                return *reinterpret_cast<const uint32_t *>(instance + 0x2848);
-            }
-            __except (AVATARMP_EXCEPT) {
-                return 0;
-            }
-        }
-        bool __fastcall PaletteBuildHook(uintptr_t palette, uintptr_t a2, uintptr_t instance, float *root) {
-            if (!instance || !root || !gWeaponOnHuman.load(std::memory_order_relaxed) || !gFollowSource.load(std::memory_order_relaxed)) {
-                return PaletteBuild_original(palette, a2, instance, root);
-            }
-            const uintptr_t navi = gSourceInstance, human = gTargetInstance; // read without the lock: stable while followed
-            if (instance == gWeaponPalInstance.load(std::memory_order_relaxed) && gWeaponPalette.load(std::memory_order_relaxed)) {
-                float moved[16];
-                bool ok = false;
-                {
-                    std::lock_guard lock(gPalMutex);
-                    if (gPal.navi && gPal.human) {
-                        // The human's hand now: last build's, carried by the Na'vi's root since then.
-                        float invThen[16], invHand[16], hh[16], d[16];
-                        if (MatInverseAffine(gPal.naviRootAtHuman, invThen) && MatInverseAffine(gPal.naviHand, invHand)) {
-                            MatMul(gPal.humanHand, invThen, hh);
-                            MatMul(hh, gPal.naviRoot, hh);
-                            const float s = gWeaponOnHumanScale.load();
-                            const float scale[16] = {s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, 1};
-                            MatMul(invHand, scale, d);
-                            MatMul(d, hh, d);
-                            MatMul(root, d, moved);
-                            ok = std::isfinite(moved[12]) && std::isfinite(moved[13]) && std::isfinite(moved[14]);
-                            ++gPal.moved;
-                        }
-                    }
-                }
-                if (ok) {
-                    float saved[16];
-                    std::memcpy(saved, root, sizeof(saved));
-                    std::memcpy(root, moved, sizeof(moved));
-                    const bool r = PaletteBuild_original(palette, a2, instance, root);
-                    std::memcpy(root, saved, sizeof(saved));
-                    return r;
-                }
-                return PaletteBuild_original(palette, a2, instance, root);
-            }
-            if (instance == navi && gWeaponPalette.load(std::memory_order_relaxed) && gPalInputLift.load(std::memory_order_relaxed) < 0) {
-                // The weapon root's final row (Na'vi model space) re-expressed from the Na'vi's hand to the human's,
-                // in the palette's input only, put back right after: the camera and aim never see it.
-                float d[16] {};
-                bool haveD = false;
-                {
-                    std::lock_guard lock(gPalMutex);
-                    float invRoot[16], invHuman[16], nhm[16], hhm[16], invNhm[16];
-                    if (gPal.navi && gPal.human && MatInverseAffine(gPal.naviRoot, invRoot) && MatInverseAffine(gPal.naviRootAtHuman, invHuman)) {
-                        MatMul(gPal.naviHand, invRoot, nhm);
-                        MatMul(gPal.humanHand, invHuman, hhm);
-                        if (MatInverseAffine(nhm, invNhm)) {
-                            const float sc = gWeaponOnHumanScale.load();
-                            const float scale[16] = {sc, 0, 0, 0, 0, sc, 0, 0, 0, 0, sc, 0, 0, 0, 0, 1};
-                            MatMul(invNhm, scale, d);
-                            MatMul(d, hhm, d);
-                            haveD = true;
-                            for (const float v : d) {
-                                haveD = haveD && std::isfinite(v);
-                            }
-                        }
-                    }
-                }
-                // The back's weapon bones (children of C_spine_04): local' = local x S x humanChest x inv(naviChest),
-                // both chests in the Na'vi's model space.
-                float e[16] {};
-                bool haveE = false;
-                {
-                    std::lock_guard lock(gPalMutex);
-                    float invRoot[16], invHuman[16], ncm[16], hcm[16], invNcm[16];
-                    if (gPal.navi && gPal.human && gPal.chests && MatInverseAffine(gPal.naviRoot, invRoot) && MatInverseAffine(gPal.naviRootAtHuman, invHuman)) {
-                        MatMul(gPal.naviChest, invRoot, ncm);
-                        MatMul(gPal.humanChest, invHuman, hcm);
-                        if (MatInverseAffine(ncm, invNcm)) {
-                            const float sc = gWeaponOnHumanScale.load();
-                            const float scale[16] = {sc, 0, 0, 0, 0, sc, 0, 0, 0, 0, sc, 0, 0, 0, 0, 1};
-                            MatMul(scale, hcm, e);
-                            MatMul(e, invNcm, e);
-                            haveE = true;
-                            for (const float v : e) {
-                                haveE = haveE && std::isfinite(v);
-                            }
-                        }
-                    }
-                }
-                float savedBack[2][16];
-                bool movedBack[2] {};
-                for (int i = 0; i < 2 && haveE; ++i) {
-                    movedBack[i] = MoveRootRow(instance, gWeaponBackSource[i], savedBack[i], e);
-                }
-                float savedRow[16];
-                const bool moved = haveD && MoveRootRow(instance, gWeaponMainSource, savedRow, d);
-                const bool r = PaletteBuild_original(palette, a2, instance, root);
-                for (int i = 0; i < 2; ++i) {
-                    if (movedBack[i]) {
-                        SwapRootRow(instance, gWeaponBackSource[i], savedBack[i], false);
-                    }
-                }
-                if (moved) {
-                    SwapRootRow(instance, gWeaponMainSource, savedRow, false);
-                    std::lock_guard lock(gPalMutex);
-                    ++gPal.moved;
-                }
-                RecordPaletteHand(palette, instance, root, true);
-                static bool listed = false;
-                if (!listed) {
-                    listed = true;
-                    for (const int b : gEvalSourceWeaponBones) {
-                        const int parent = b < static_cast<int>(gEvalSourceParents.size()) ? gEvalSourceParents[b] : -2;
-                        const int grand = parent >= 0 && parent < static_cast<int>(gEvalSourceParents.size()) ? gEvalSourceParents[parent] : -2;
-                        Core::Trace("retarget: palette: weapon bone %d parent %d grandparent %d", b, parent, grand);
-                    }
-                    Core::Trace("retarget: palette: C_weaponAttachmentWorld %d, R_handWeapon %d, chest %d", gWeaponMainSource, gEvalSourceWeaponHand, gWeaponChestSource);
-                }
-                static ULONGLONG at = 0;
-                if (GetTickCount64() - at > 3000) {
-                    at = GetTickCount64();
-                    std::lock_guard lock(gPalMutex);
-                    Core::Trace("retarget: palette weapon: d %d moved %d (%u), d row3 %.2f %.2f %.2f, Na'vi hand %.2f %.2f %.2f, human hand %.2f %.2f %.2f", haveD ? 1 : 0, moved ? 1 : 0, gPal.moved,
-                        d[12], d[13], d[14], gPal.naviHand[12], gPal.naviHand[13], gPal.naviHand[14], gPal.humanHand[12], gPal.humanHand[13], gPal.humanHand[14]);
-                }
-                return r;
-            }
-            if (const int liftBone = gPalInputLift.load(std::memory_order_relaxed); instance == navi && liftBone >= 0) {
-                float savedRow[16];
-                const bool lifted = SwapRootRow(instance, liftBone, savedRow, true);
-                const bool r = PaletteBuild_original(palette, a2, instance, root);
-                if (lifted) {
-                    SwapRootRow(instance, liftBone, savedRow, false);
-                }
-                return r;
-            }
-            const bool result = PaletteBuild_original(palette, a2, instance, root);
-            if (instance == gWeaponPalInstance.load(std::memory_order_relaxed)) {
-                static ULONGLONG at = 0;
-                float b0[16] {};
-                if (GetTickCount64() - at > 3000 && ReadPaletteBone(palette, instance, 0, b0)) {
-                    at = GetTickCount64();
-                    Core::Trace("retarget: palette: weapon %p root arg %.2f %.2f %.2f, bone 0 %.2f %.2f %.2f (thread %lu)", reinterpret_cast<void *>(instance), root[12], root[13], root[14], b0[12], b0[13],
-                        b0[14], GetCurrentThreadId());
-                }
-            }
-            if (const int k = gPalBoneTest.load(); instance == navi && k >= 0 && k < static_cast<int>(gEvalSourceWeaponBones.size())) {
-                const std::vector<int> one {gEvalSourceWeaponBones[k]};
-                const float up[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1.0f, 0, 1};
-                WritePaletteBones(palette, SafeBoneCount(instance), one, up);
-            }
-            if (instance == navi || instance == human) {
-                RecordPaletteHand(palette, instance, root, instance == navi);
-                static ULONGLONG at = 0;
-                if (instance == navi && GetTickCount64() - at > 3000) {
-                    at = GetTickCount64();
-                    std::lock_guard lock(gPalMutex);
-                    Core::Trace("retarget: palette: Na'vi root %.2f %.2f %.2f hand %.2f %.2f %.2f, human hand %.2f %.2f %.2f, weapon instance %p, moved %u", gPal.naviRoot[12], gPal.naviRoot[13],
-                        gPal.naviRoot[14], gPal.naviHand[12], gPal.naviHand[13], gPal.naviHand[14], gPal.humanHand[12], gPal.humanHand[13], gPal.humanHand[14],
-                        reinterpret_cast<void *>(gWeaponPalInstance.load()), gPal.moved);
-                }
-            }
-            return result;
-        }
 
         thread_local bool tNaviWeaponUpdate = false;
         void ProbeWeaponEntity(uintptr_t entity) {
@@ -2386,7 +1561,6 @@ namespace AvatarMP::Game {
                     Core::Trace("retarget: weapon entity %p: no instance", reinterpret_cast<void *>(entity));
                     return;
                 }
-                gWeaponPalInstance = inst;
                 const float *rows = *reinterpret_cast<const float *const *>(inst + 0x2840);
                 const uint32_t fc = *reinterpret_cast<const uint32_t *>(inst + 0x2848);
                 const float *lt = *reinterpret_cast<const float *const *>(inst + 0x1410);
@@ -2405,7 +1579,7 @@ namespace AvatarMP::Game {
         }
 
         void __fastcall SetEntityMatrixHook(uintptr_t entity, const float *m) {
-            if (tNaviWeaponUpdate && reinterpret_cast<uintptr_t>(_ReturnAddress()) == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x401DB3F) {
+            if (tNaviWeaponUpdate && gWeaponProbe.load(std::memory_order_relaxed) && reinterpret_cast<uintptr_t>(_ReturnAddress()) == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x401DB3F) {
                 static ULONGLONG at = 0;
                 if (GetTickCount64() - at > 3000) {
                     at = GetTickCount64();
@@ -2418,20 +1592,6 @@ namespace AvatarMP::Game {
                 down[13] -= 100.0f;
                 SetEntityMatrix_original(entity, down);
                 return;
-            }
-            if (tWeaponMeasure && reinterpret_cast<uintptr_t>(_ReturnAddress()) == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x401DB3F) {
-                MeasureWeaponMatrix(m);
-                if (gWeaponTest[16] == 1.0f) {
-                    SetEntityMatrix_original(entity, gWeaponTest);
-                    return;
-                }
-            }
-            if (tWeaponOnHuman && reinterpret_cast<uintptr_t>(_ReturnAddress()) == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x401DB3F) {
-                float moved[16];
-                if (CorrectWeaponMatrix(m, moved)) {
-                    SetEntityMatrix_original(entity, moved);
-                    return;
-                }
             }
             if (gWeaponProbe.load(std::memory_order_relaxed) && gProbeHandSet.load(std::memory_order_relaxed)) {
                 const float dx = m[12] - gProbeHand[0], dy = m[13] - gProbeHand[1], dz = m[14] - gProbeHand[2];
@@ -2512,7 +1672,7 @@ namespace AvatarMP::Game {
                     calls = 0;
                 }
             }
-            if (instance && gWeaponOnHuman.load() && !gWeaponPalette.load() && instance == gSourceInstance && gTargetInstance && gFollowSource.load() && gFollowTarget.load()) {
+            if (instance && gWeaponOnHuman.load() && instance == gSourceInstance && gTargetInstance && gFollowSource.load() && gFollowTarget.load()) {
                 static uint32_t logged = 0;
                 if (logged++ % 3600 == 0) {
                     Core::Trace("retarget: the Na'vi's weapon %p placed on the human's hand", reinterpret_cast<void *>(weapon));
@@ -2650,83 +1810,6 @@ namespace AvatarMP::Game {
                 }
             }
         }
-        // An agent's weapon hand in the world: its animation instance's hand transform (+0x14C0, model
-        // space) times its entity matrix (agent+0x40).
-        bool WeaponHandWorld(uintptr_t agent, uintptr_t instance, float *out) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            __try {
-                float hand[16] {}, entity[16] {};
-                reinterpret_cast<float *(__fastcall *)(uintptr_t, float *)>(base + 0x180E500)(instance + 0x14C0, hand);
-                std::memcpy(entity, reinterpret_cast<const void *>(agent + 0x40), sizeof(entity));
-                Mul4(hand, entity, out);
-                return true;
-            }
-            __except (AVATARMP_EXCEPT) {
-                return false;
-            }
-        }
-        // m (the weapon's world, placed on the Na'vi's hand) moved to the human's hand, at human size:
-        // m * inverse(Na'vi hand) * scale * human hand.
-        // The weapon hand in the weapon entity's frame, measured while the Na'vi is shown: hand = K * entity.
-        float gWeaponK[16] {};
-        bool gWeaponKValid = false;
-        void MeasureWeaponMatrix(const float *m) {
-            WeaponPlace now {};
-            {
-                std::lock_guard lock(gWeaponPlaceMutex);
-                now = gWeaponPlace;
-            }
-            float naviEntity[16], hand[16], inverse[16], k[16];
-            const uintptr_t navi = gFollowSource.load();
-            if (!now.valid || !navi || !ReadEntity(navi, naviEntity) || !InvertAffine(m, inverse)) {
-                return;
-            }
-            Mul4(now.naviModel, naviEntity, hand);
-            Mul4(hand, inverse, k);
-            std::memcpy(gWeaponK, k, sizeof(k));
-            gWeaponKValid = true;
-            static ULONGLONG at = 0;
-            const ULONGLONG t = GetTickCount64();
-            if (t - at > 1000) {
-                at = t;
-                Core::Trace("retarget: weapon measure: given %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f", m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9],
-                    m[10], m[11], m[12], m[13], m[14], m[15]);
-                Core::Trace("retarget: weapon measure: entity %.2f %.2f %.2f; hand in entity rows %.2f %.2f %.2f | %.2f %.2f %.2f | %.2f %.2f %.2f | pos %.2f %.2f %.2f", m[12], m[13], m[14], k[0], k[1], k[2], k[4], k[5],
-                    k[6], k[8], k[9], k[10], k[12], k[13], k[14]);
-            }
-        }
-
-        bool CorrectWeaponMatrix(const float *m, float *out) {
-            WeaponPlace now {};
-            {
-                std::lock_guard lock(gWeaponPlaceMutex);
-                now = gWeaponPlace;
-            }
-            float inverse[16], scaled[16];
-            if (!now.valid || !InvertAffine(now.naviModel, inverse)) {
-                return false;
-            }
-            // The weapon's skeleton carries the Na'vi's weapon hand in its model (its grip drawn at
-            // hand-in-model times the entity matrix): entity = inverse(hand in model) * scale * place.
-            std::memcpy(scaled, now.place, sizeof(scaled));
-            const float scale = gWeaponOnHumanScale.load();
-            for (int k = 0; k < 12; ++k) {
-                if (k % 4 != 3) {
-                    scaled[k] *= scale;
-                }
-            }
-            Mul4(inverse, scaled, out);
-            {
-                static ULONGLONG at = 0;
-                const ULONGLONG t = GetTickCount64();
-                if (t - at > 3000) {
-                    at = t;
-                    Core::Trace("retarget: weapon on human: given %.2f %.2f %.2f, hand in model %.2f %.2f %.2f, place %.2f %.2f %.2f, entity %.2f %.2f %.2f", m[12], m[13], m[14], now.naviModel[12],
-                        now.naviModel[13], now.naviModel[14], now.place[12], now.place[13], now.place[14], out[12], out[13], out[14]);
-                }
-            }
-            return true;
-        }
 
         // The held weapon's update (0x14401D400: weapon, ..., ...): *weapon is its owner agent, read for the
         // owner's render visibility (hidden owner: hidden weapon) and the hand to place it on. For the hidden
@@ -2863,22 +1946,15 @@ namespace AvatarMP::Game {
                 uint8_t *flags = NaviBodyFlags(owner);
                 const uint8_t saved = flags ? *flags : 0;
                 if (flags && (saved & 2)) {
-                    // Shown (side by side): left as the game places it, measured.
-                    tWeaponMeasure = true;
+                    // Shown (side by side): left as the game places it.
                     WeaponUpdate_original(weapon, a2, a3, a4);
-                    tWeaponMeasure = false;
                     return;
                 }
                 if (flags) {
                     *flags = saved | 2;
                 }
                 tNaviWeaponUpdate = true;
-                float savedRow[16];
-                const bool lifted = gWeaponUpdateLift.load() && SwapRootRow(gSourceInstance, gWeaponMainSource, savedRow, true);
                 WeaponUpdate_original(weapon, a2, a3, a4);
-                if (lifted) {
-                    SwapRootRow(gSourceInstance, gWeaponMainSource, savedRow, false);
-                }
                 tNaviWeaponUpdate = false;
                 if (gWeaponAttach.load() && gSourceInstance && gTargetInstance && gEvalSourceWeaponHand >= 0 && gEvalTargetWeaponHand >= 0
                     && WeaponOwnerInstance_original && WeaponOwnerInstance_original(reinterpret_cast<uintptr_t>(weapon)) == gSourceInstance) {
@@ -2918,7 +1994,7 @@ namespace AvatarMP::Game {
                     std::memset(seen, 0, sizeof(seen));
                 }
             }
-            if (gWeaponOnHuman.load() && !gWeaponPalette.load() && instance && instance == gSourceInstance && gTargetInstance && human && gFollowSource.load()
+            if (gWeaponOnHuman.load() && instance && instance == gSourceInstance && gTargetInstance && human && gFollowSource.load()
                 && AttachOnHuman(attach, human, gTargetInstance)) {
                 static uint32_t logged = 0;
                 if (logged++ % 1800 == 0) {
@@ -3034,7 +2110,7 @@ namespace AvatarMP::Game {
                 if (updateStatus == MH_OK) {
                     MH_EnableHook(reinterpret_cast<void *>(update));
                 }
-                Core::Trace("retarget: weapon update at %p hooked: %s; test matrix at %p", reinterpret_cast<void *>(update), updateStatus == MH_OK ? "yes" : "no", static_cast<void *>(gWeaponTest));
+                Core::Trace("retarget: weapon update at %p hooked: %s", reinterpret_cast<void *>(update), updateStatus == MH_OK ? "yes" : "no");
             }
             const auto owner = base + kWeaponOwnerInstanceRva;
             if (std::memcmp(reinterpret_cast<const void *>(owner), kWeaponOwnerInstanceStart, sizeof(kWeaponOwnerInstanceStart)) == 0) {
@@ -3043,15 +2119,6 @@ namespace AvatarMP::Game {
                     MH_EnableHook(reinterpret_cast<void *>(owner));
                 }
                 Core::Trace("retarget: weapon owner instance at %p hooked: %s", reinterpret_cast<void *>(owner), ownerStatus == MH_OK ? "yes" : "no");
-            }
-            const auto palette = base + kPaletteBuildRva;
-            if (std::memcmp(reinterpret_cast<const void *>(palette), kPaletteBuildStart, sizeof(kPaletteBuildStart)) == 0
-                && MH_CreateHook(reinterpret_cast<void *>(palette), reinterpret_cast<void *>(&PaletteBuildHook), reinterpret_cast<void **>(&PaletteBuild_original)) == MH_OK) {
-                MH_EnableHook(reinterpret_cast<void *>(palette));
-                Core::Trace("retarget: palette builder hooked");
-            }
-            else {
-                Core::Trace("retarget: palette builder does not start as expected: not hooked");
             }
             const auto setMatrix = base + 0x2E021C0;
             const MH_STATUS setStatus = MH_CreateHook(reinterpret_cast<void *>(setMatrix), reinterpret_cast<void *>(&SetEntityMatrixHook), reinterpret_cast<void **>(&SetEntityMatrix_original));
@@ -3142,7 +2209,7 @@ namespace AvatarMP::Game {
         }
 
         // What hangs from the Na'vi's body (its weapon: the render component's attached children, *(rc+0x2D8))
-        // shown again after the whole Na'vi was hidden: the weapon is held by the human (PlaceWeaponOnHuman).
+        // shown again after the whole Na'vi was hidden: the weapon is held by the human (weaponhand).
         void ShowAttached(uintptr_t agent) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
@@ -3163,60 +2230,7 @@ namespace AvatarMP::Game {
             }
         }
 
-        // The Na'vi's own body hidden, what hangs from it (its weapon) left shown: the game's visibility
-        // switch for a render component (0x142D23890) without its walk over the attached children
-        // (*(rc+0x2D8)), which hid the weapon with the body (play_as_human.md 11.7).
-        [[maybe_unused]] void HideBodyOnly(uintptr_t agent) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            __try {
-                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
-                const uintptr_t rc     = holder ? *reinterpret_cast<const uintptr_t *>(holder + 8) : 0;
-                if (!rc) {
-                    return;
-                }
-                uint8_t &flags = *reinterpret_cast<uint8_t *>(rc + 0x84);
-                if ((flags & 0x10) || !(flags & 2)) {
-                    return; // locked, or already hidden
-                }
-                flags &= 0xFD;
-                if (!(*reinterpret_cast<const uint8_t *>(rc + 0x86) & 4)) {
-                    *reinterpret_cast<uint8_t *>(rc + 0x85) |= 1;
-                }
-                *reinterpret_cast<uint8_t *>(rc + 0x10) &= 0x7F;
-                const uintptr_t scene = *reinterpret_cast<const uintptr_t *>(rc + 0x278);
-                if (scene) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t, uintptr_t, uint8_t)>(base + 0x2C2D480)(scene, rc, 0);
-                }
-            }
-            __except (AVATARMP_EXCEPT) {
-            }
-        }
 
-        [[maybe_unused]] void MoveWeaponCarriers(uintptr_t navi, uintptr_t human) {
-            const float *nd = nullptr, *hd = nullptr;
-            uint32_t nc = 0, hc = 0;
-            if (gEvalWeaponCarriers.empty() || !DrawnRaw(navi, &nd, &nc) || !DrawnRaw(human, &hd, &hc)) {
-                return;
-            }
-            __try {
-                float *out = const_cast<float *>(nd);
-                for (const auto &carrier : gEvalWeaponCarriers) {
-                    if (carrier.first < 0 || carrier.first >= static_cast<int>(nc) || carrier.second < 0 || carrier.second >= static_cast<int>(hc)) {
-                        continue;
-                    }
-                    float m[16];
-                    std::memcpy(m, hd + carrier.second * 16, sizeof(m));
-                    for (int k = 0; k < 12; ++k) {
-                        if (k % 4 != 3) {
-                            m[k] *= gEvalWeaponCarrierScale; // the three axis rows: the weapon at human size
-                        }
-                    }
-                    std::memcpy(out + carrier.first * 16, m, sizeof(m));
-                }
-            }
-            __except (AVATARMP_EXCEPT) {
-            }
-        }
 
         // The human's drawn matrices rebuilt from its final local pose (instance+0x2840, row-vector 4x4
         // a bone, 0x50 apart) and its entity matrix (agent+0x40): the NPC's look/aim, applied after the
@@ -3649,9 +2663,6 @@ namespace AvatarMP::Game {
         else if (std::strcmp(name, "ik") == 0) {
             gIkOn = on;
         }
-        else if (std::strcmp(name, "drawncopy") == 0) {
-            gDrawnCopy = on;
-        }
         else if (std::strcmp(name, "roottrans") == 0) {
             gWriteRootTranslations = on;
         }
@@ -3679,18 +2690,6 @@ namespace AvatarMP::Game {
         else if (std::strcmp(name, "weaponhand") == 0) {
             gWeaponOnHuman = on;
         }
-        else if (std::strncmp(name, "wlift", 5) == 0) {
-            gWeaponLiftTest = on ? std::atoi(name + 5) : 0;
-        }
-        else if (std::strncmp(name, "wpalin", 6) == 0) { // before "wpal", which it starts with
-            gPalInputLift = on ? std::atoi(name + 6) : -1;
-        }
-        else if (std::strncmp(name, "wpal", 4) == 0) {
-            gPalBoneTest = on ? std::atoi(name + 4) : -1;
-        }
-        else if (std::strcmp(name, "wupdlift") == 0) {
-            gWeaponUpdateLift = on;
-        }
         else if (std::strncmp(name, "steplog", 7) == 0) {
             gStepLog = on ? std::max(1, std::atoi(name + 7)) : 0;
         }
@@ -3711,21 +2710,6 @@ namespace AvatarMP::Game {
         }
         else if (std::strcmp(name, "weaponattach") == 0) {
             gWeaponAttach = on;
-        }
-        else if (std::strcmp(name, "weaponpal") == 0) {
-            gWeaponPalette = on;
-        }
-        else if (std::strcmp(name, "weaponfinal") == 0) {
-            gWeaponFinal = on;
-        }
-        else if (std::strcmp(name, "weaponbyhand") == 0) {
-            gWeaponByHand = on;
-        }
-        else if (std::strcmp(name, "gripwrite") == 0) {
-            gGripWrite = on;
-        }
-        else if (std::strcmp(name, "weapongrip") == 0) {
-            gWeaponGrip = on;
         }
         else if (std::strcmp(name, "weaponprobe") == 0) {
             gWeaponProbe = on;
@@ -3780,10 +2764,7 @@ namespace AvatarMP::Game {
 
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale) {
         std::lock_guard lock(gMutex);
-        gTarget = target;
-        gSource = source;
-        gScale  = scale > 0.05f && scale < 5.0f ? scale : 0.72f;
-        gFrames = 0;
+        gScale = scale > 0.05f && scale < 5.0f ? scale : 0.72f;
         if (target && source) {
             BuildPairs(target, source);
         }
@@ -3868,7 +2849,6 @@ namespace AvatarMP::Game {
             }
             gEvalSourceRest             = gSourceRest;
             gEvalTargetRest             = gTargetRest;
-            gEvalTargetRestTranslations = gTargetRestTranslations;
             gEvalHeightRatio            = gHeightRatio;
             gEvalTargetPelvis           = gTargetPelvis;
             gEvalWeaponBones            = weaponBones;
@@ -3979,22 +2959,9 @@ namespace AvatarMP::Game {
                 }
             }
             gWeaponMainSource = source ? BoneIndex(source, "C_weaponAttachmentWorld") : -1;
-            gWeaponBackSource[0] = source ? BoneIndex(source, "C_weaponMain") : -1;
-            gWeaponBackSource[1] = source ? BoneIndex(source, "C_weaponAttachmentChest") : -1;
             gWeaponChestSource = source ? BoneIndex(source, "C_spine_04") : -1;
             gWeaponChestTarget = target ? BoneIndex(target, "C_spine_04") : -1;
             gWeaponHasLast     = false;
-            gEvalWeaponCarriers.clear();
-            if (target && source) {
-                for (const char *name : {"L_handWeapon", "R_handWeapon", "L_weaponAttachmentHand", "R_weaponAttachmentHand", "C_weaponAttachmentChest", "C_weaponMain",
-                         "C_weaponAttachmentWorld"}) {
-                    const int sb = BoneIndex(source, name), tb = BoneIndex(target, name);
-                    if (sb >= 0 && tb >= 0) {
-                        gEvalWeaponCarriers.emplace_back(sb, tb);
-                    }
-                }
-                Core::Trace("retarget: %zu weapon carrier bones", gEvalWeaponCarriers.size());
-            }
             gEvalNoTwistRest.assign(gEvalTargetParents.size(), Quat {0, 0, 0, 0});
             {
                 const float *ref = nullptr;
@@ -4102,7 +3069,6 @@ namespace AvatarMP::Game {
                     Core::Trace("retarget: reference poses not read (source %zu, target %zu): plain world copy", sourceRef.model.size(), targetRef.model.size());
                 }
             }
-            gEvalCorrectionsReady = true;
             gEvalTargetMarker     = target ? BoneIndex(target, "Marker") : -1;
             gEvalSourceWeaponHand = source ? BoneIndex(source, "R_handWeapon") : -1;
             gEvalTargetWeaponHand = target ? BoneIndex(target, "R_handWeapon") : -1;
@@ -4126,34 +3092,14 @@ namespace AvatarMP::Game {
             gEvalSourceLeg[1]           = source ? BoneIndex(source, "L_foot") : -1;
             gEvalTargetLeg[0]           = target ? BoneIndex(target, "L_lowerLeg") : -1;
             gEvalTargetLeg[1]           = target ? BoneIndex(target, "L_foot") : -1;
-            gEvalWeaponScale            = gScale;
             gEvalSourceRoot             = gPairs.empty() ? -1 : gPairs.front().source; // the root marker
             gSourceTranslations.clear();
             gEvalApplied = 0;
         }
         gTargetForFollow = target;
         gSourceForFollow = source;
-        gTarget          = 0; // the matrix copy (11.1: not the drawn pose) is off
         Core::Trace("retarget: test %s (target %p, source %p, scale %.2f)", target ? "on" : "off", reinterpret_cast<void *>(target), reinterpret_cast<void *>(source), gScale);
     }
-
-    namespace {
-        bool CopyBone(uintptr_t agent, int bone, float *out) {
-            __try {
-                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + kCharState);
-                const uintptr_t pose  = state ? *reinterpret_cast<const uintptr_t *>(state + kPose) : 0;
-                const float *m        = pose ? *reinterpret_cast<float *const *>(pose) : nullptr;
-                if (!m || bone < 0 || bone >= *reinterpret_cast<const int *>(pose + 8)) {
-                    return false;
-                }
-                std::memcpy(out, m + bone * 16, sizeof(float) * 16);
-                return true;
-            }
-            __except (AVATARMP_EXCEPT) {
-                return false;
-            }
-        }
-    } // namespace
 
     void RetargetBeforeUpdate(uintptr_t agent) {
         if (!agent) {
@@ -4188,9 +3134,9 @@ namespace AvatarMP::Game {
                 HideAgent(agent, false);
             }
             else {
-                // Whole Na'vi hidden, what hangs from it too: hiding the body alone (HideBodyOnly, for the
-                // weapon) left its braid and tail drawn about the human (dark shapes on its legs and
-                // shoulder, by camera angle), and did not show the weapon anyway.
+                // Whole Na'vi hidden, what hangs from it too: hiding the body alone (for the weapon) left its
+                // braid and tail drawn about the human (dark shapes on its legs and shoulder, by camera
+                // angle), and did not show the weapon anyway.
                 if (gHideByCheck.load()) {
                     // Hidden through the game's hiding check only (SetAgentVisible): side by side, hidden
                     // that way, the human was clean where, hidden also through the setter every frame, the
@@ -4229,11 +3175,10 @@ namespace AvatarMP::Game {
                         footY, human[0], human[1], human[2], hPelvis);
                 }
                 ProbeWeaponHand(agent, gSourceInstance);
-                WeaponPlaceFromDrawn(agent, gFollowTarget.load());
                 float place[3] {};
                 ReadPlace(agent, place, &gSourceSnapshotHeading);
-                // Moving its weapon bones' drawn matrices onto the human did not move its weapon (tried
-                // 2026-11-28: the weapon is not drawn from them); MoveWeaponCarriers is kept unused.
+                // (Moving its weapon bones' drawn matrices onto the human did not move its weapon, 2026-11-28:
+                // the weapon is not drawn from them.)
             }
         }
         // The human's replica on the Na'vi's place, every frame (after its own update, before drawing).
