@@ -20,6 +20,7 @@
 #include <set>
 #include <sstream>
 #include <unordered_map>
+#include <algorithm>
 #include <vector>
 
 // A server's paks are remote data (docs/design/security_audit_2026-12-10.md C1, M1): read with every
@@ -319,17 +320,43 @@ namespace AvatarMP::Features::Assets {
     }
 
     void OnServerTick() {
-        if (!gServerPending.exchange(false)) {
+        // The templates' prop database fills while the world loads: a prop whose template is not
+        // there yet is tried again every ~2 s (server ticks), for up to 3 minutes.
+        static int wait = 0, tries = 0;
+        static std::vector<std::string> done;
+        if (gServerPending.exchange(false)) {
+            wait  = 0;
+            tries = 0;
+            done.clear();
+        }
+        else if (tries == 0 || tries >= 90 || ++wait < 60) {
             return;
         }
+        wait = 0;
+        ++tries;
         std::vector<Prop> props;
         {
             std::lock_guard lock(gMutex);
             props = gProps;
         }
+        bool missing = false;
         for (const auto &prop : props) {
+            if (std::find(done.begin(), done.end(), prop.name) != done.end()) {
+                continue;
+            }
             const std::string result = Game::RegisterCustomProp(prop.name, prop.graphObject, prop.templateName);
+            if (result.rfind("no prop named", 0) == 0) {
+                missing = true;
+                if (tries == 1 || tries == 90) {
+                    Core::Trace("streamed assets: prop %s (from %s): %s%s", prop.name.c_str(), prop.templateName.c_str(), result.c_str(), tries == 1 ? " yet, tried again" : ", given up");
+                }
+                continue;
+            }
+            done.push_back(prop.name);
             Core::Trace("streamed assets: prop %s (from %s): %s", prop.name.c_str(), prop.templateName.c_str(), result.c_str());
+        }
+        if (!missing) {
+            tries = 0;
         }
     }
 
