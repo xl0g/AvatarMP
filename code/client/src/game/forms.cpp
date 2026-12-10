@@ -135,7 +135,23 @@ namespace AvatarMP::Game {
             uintptr_t serverAgent  = 0; // the form's, once attached
             uintptr_t replica      = 0;
             bool humanoidScriptRun = false;
+            // The camera from the form's size (section 8): measured on its drawn pose for a few seconds
+            // after it is attached (the largest kept), and the Na'vi's once.
+            float formHeight    = 0.0f;
+            float naviHeight    = 0.0f;
+            double measureUntil = 0.0;
         } gLocal;
+        constexpr float kNaviHeight = 2.8f; // the Na'vi's standing capsule (human capsule trace: stand 2.80)
+
+        // A non-humanoid form's camera from its drawn height (the replica's highest bone over its lowest).
+        void MeasureLocalForm() {
+            const float h = DrawnHeight(gLocal.replica);
+            if (h < 0.3f || h > 30.0f || h < gLocal.formHeight + 0.05f) {
+                return;
+            }
+            gLocal.formHeight = h;
+            SetHumanCameraFormSize(gLocal.formHeight, gLocal.naviHeight);
+        }
         uintptr_t gHiddenMount = 0; // our mount's client agent, hidden under a flying form
         std::mutex gLocalFormMutex; // gLocalForm: read by the core's replication (GetLocalForm)
         PlayerForm gLocalForm;
@@ -162,6 +178,9 @@ namespace AvatarMP::Game {
                 SetHumanCapsule(false, 1.0f, 1.0f, why);
             }
             SetHumanCameraScale(0.0f, 0.0f, 0.0f);
+            SetHumanCameraFormSize(0.0f, 0.0f);
+            gLocal.formHeight = gLocal.naviHeight = 0.0f;
+            gLocal.measureUntil                   = 0.0;
             gLocal.serverAgent = gLocal.replica = 0;
             gLocal.humanoidScriptRun = false;
             gLocalFlyingReplica      = 0;
@@ -318,6 +337,7 @@ namespace AvatarMP::Game {
         }
         if (scale > 0.0f) {
             // By hand: one size factor for the capsule and the camera.
+            s.cameraFromSize = false;
             s.capsuleHeight  = scale;
             s.capsuleRadius  = scale;
             s.cameraDistance = std::max(0.6f, scale);
@@ -382,6 +402,7 @@ namespace AvatarMP::Game {
         DetachLocal();
         SetHumanPlayerLook({}, false); // no human parts on a creature (a human form wears its config's own look)
         SetHumanPlayerMotion(!spec.humanoid || spec.flying, spec.flying, spec.maxSpeed, spec.behind, spec.hover);
+        SetHumanPlayerTame(true); // brain off, DoNothing, our faction (section 7)
         SetHumanPlayer(true, config);
         RespawnHumanPlayer(); // made again with this config (no effect when none is up)
         gLocal.phase = Phase::Spawning;
@@ -401,6 +422,7 @@ namespace AvatarMP::Game {
         }
         DetachLocal();
         SetHumanPlayerMotion(false, false, 0.0f, 0.0f, 0.0f);
+        SetHumanPlayerTame(false);
         SetHumanPlayer(false, std::string());
         gLocal.phase = Phase::Off;
         PublishLocal();
@@ -435,6 +457,7 @@ namespace AvatarMP::Game {
         }
         DetachLocal();
         SetHumanPlayerMotion(false, false, 0.0f, 0.0f, 0.0f);
+        SetHumanPlayerTame(false); // the Human.play human keeps its own brain, as before forms
         gLocal.phase = Phase::Off;
         PublishLocal();
         Core::Trace("forms: the human takes over from %s", gLocal.spec.config.c_str());
@@ -476,6 +499,11 @@ namespace AvatarMP::Game {
                         gLocal.humanoidScriptRun = true;
                     }
                     else {
+                        // The Na'vi's height while it is still drawn (hidden by the follow from now on).
+                        const float navi    = DrawnHeight(local.entity);
+                        gLocal.naviHeight   = navi > 1.5f && navi < 4.0f ? navi : kNaviHeight;
+                        gLocal.formHeight   = 0.0f;
+                        gLocal.measureUntil = Seconds() + 3.0;
                         SetFormFollow(replica, local.entity, agent);
                         std::string why;
                         if (!SetHumanCapsule(true, gLocal.spec.capsuleHeight, gLocal.spec.capsuleRadius, why)) {
@@ -483,6 +511,9 @@ namespace AvatarMP::Game {
                         }
                     }
                     SetHumanCameraScale(gLocal.spec.cameraDistance, gLocal.spec.cameraHeight, gLocal.spec.cameraShoulder);
+                    if (!gLocal.spec.humanoid && gLocal.spec.cameraFromSize) {
+                        MeasureLocalForm(); // over the ratios above once read
+                    }
                     gLocalFlyingReplica = gLocal.spec.flying ? replica : 0;
                     Core::Trace("forms: %s attached (server %p, replica %p)", gLocal.spec.config.c_str(), reinterpret_cast<void *>(agent), reinterpret_cast<void *>(replica));
                 }
@@ -490,6 +521,9 @@ namespace AvatarMP::Game {
                     Core::Trace("forms: %s: no replica in 25 s (%s): back to the Na'vi", gLocal.spec.config.c_str(), agent ? "spawned, not drawn" : "not spawned");
                     StopForm();
                 }
+            }
+            if (gLocal.phase == Phase::Attached && !gLocal.spec.humanoid && gLocal.spec.cameraFromSize && Seconds() < gLocal.measureUntil) {
+                MeasureLocalForm();
             }
             if (gLocal.phase == Phase::Attached && gLocal.spec.flying) {
                 // On foot it hovers above the Na'vi; riding (an ikran) it is where the Na'vi flies.
@@ -572,6 +606,10 @@ namespace AvatarMP::Game {
                 gLocal.phase == Phase::Attached ? "attached" : "spawning", s.humanoid ? "humanoid" : "own animation", s.flying ? ", flying" : "", s.capsuleHeight, s.capsuleRadius, s.cameraDistance,
                 s.cameraHeight, s.cameraShoulder, s.maxSpeed, s.behind, s.hover);
             lines.emplace_back(line);
+            if (gLocal.formHeight > 0.0f) {
+                std::snprintf(line, sizeof(line), "ours: drawn height %.2f m (Na'vi %.2f m): camera from size", gLocal.formHeight, gLocal.naviHeight);
+                lines.emplace_back(line);
+            }
         }
         std::lock_guard lock(gRemoteMutex);
         for (const auto &[playerId, wanted] : gRemoteWanted) {
@@ -617,7 +655,7 @@ namespace AvatarMP::Game {
         gRemoteWanted.swap(wanted);
     }
 
-    void FormsServerTick(uintptr_t) {
+    void FormsServerTick(uintptr_t worldOwner) {
         std::map<uint64_t, RemoteWanted> wanted;
         {
             std::lock_guard lock(gRemoteMutex);
@@ -650,7 +688,7 @@ namespace AvatarMP::Game {
                     continue;
                 }
                 uintptr_t record = 0;
-                SpawnNpcAt(w.form.config, pose.position, pose.heading, &record, "human_resistance_male");
+                SpawnNpcAt(w.form.config, pose.position, pose.heading, &record);
                 if (!record || !ReadNpcGroup(record, state.group)) {
                     state.failedAt = now;
                     Core::Trace("forms: player %llu's %s could not be spawned", static_cast<unsigned long long>(playerId), w.form.config);
@@ -663,6 +701,8 @@ namespace AvatarMP::Game {
                 continue; // its agent on the next tick
             }
             DisableFollowerPhantoms(agent);
+            // Under our control and friendly, as our own form (no wandering, fleeing or shooting).
+            TameFormNpc(agent, state.record, worldOwner);
             if (w.spec.flying) {
                 ForgetNpcDriver(kDriverKeyTag | playerId);
                 const float at[3] {pose.position[0], pose.position[1] + (RemoteMounted(playerId) ? 0.0f : w.spec.hover), pose.position[2]};

@@ -154,6 +154,12 @@ namespace AvatarMP::Game {
     // up to 6.5 m/s, a metre behind the Na'vi). A form: its top speed, the distance its goal keeps behind
     // the Na'vi, flying (placed with the Na'vi, `hover` metres up while it is on foot; no move orders).
     void SetHumanPlayerMotion(bool form, bool flying, float maxSpeed, float behind, float hover);
+    // The player's NPC is a form (not the Human.play human): tamed every tick (TameFormNpc).
+    void SetHumanPlayerTame(bool tame);
+    // Game's server thread: a form's NPC under our control and friendly (docs/design/forms.md 7): its
+    // brain off (perception, behaviour tree), the DoNothing order on its record, the player's faction.
+    // Cheap when already done: call it every tick (it redoes what the game undid).
+    void TameFormNpc(uintptr_t agent, uintptr_t record, uintptr_t worldOwner);
     uintptr_t HumanPlayerAgent();
     // The parts the human player is made with; respawn: made again with them now (new clothes).
     void SetHumanPlayerLook(const std::vector<std::string> &parts, bool respawn);

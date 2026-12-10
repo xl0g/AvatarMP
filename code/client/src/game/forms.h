@@ -24,6 +24,9 @@ namespace AvatarMP::Game {
         float capsuleHeight = 1.0f, capsuleRadius = 1.0f;
         // The third-person camera, as ratios of the game's distance, anchor height and shoulder offset.
         float cameraDistance = 1.0f, cameraHeight = 1.0f, cameraShoulder = 1.0f;
+        // Non-humanoid forms: the camera from the replica's drawn height once read (the ratios above
+        // until then, or when it cannot be read); off when a scale is given by hand.
+        bool cameraFromSize = true;
         float maxSpeed = 12.0f; // m/s, its move orders' top speed
         float behind   = 1.5f;  // m: its move orders' goal kept that far behind the Na'vi (its body's size)
         float hover    = 0.0f;  // m above the Na'vi while the Na'vi is on foot (flying forms)

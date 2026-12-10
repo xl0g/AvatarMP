@@ -109,7 +109,8 @@ using SpawnNPC_t = void* (__fastcall*)(
     const int* reason,        // -> req+0x4C   spawn reason enum (see below); game passes 0
     void* callbackObj,        // functor, slot0(cb, EntityHandle**) ; nullptr -> smgr+0x58 default
     const int* createMode,    // -> req+0x44   3 = create the agent immediately (see below); game passes 0
-    const int* faction,       // -> req+0x40   use *(int*)(cfg+0x1554)
+    const int* faction,       // -> req+0x40 -> record+0xF8: the nav LAYER (0 ground, 1 flying), not a faction
+                              //    (docs/design/forms.md 7); use *(int*)(cfg+0x1554)
     const uint64_t* recordId, // 2 qwords; {0,0} -> new GUID generated
     const uint64_t* groupId,  // 2 qwords; pass 0x149A832E8 (the null GUID) -> new group
     const int* reqType,       // -> req+0x48   state type 1..6, 0 = default state; game passes 0

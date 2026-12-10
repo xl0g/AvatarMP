@@ -20,14 +20,15 @@ The human's path (docs/re/play_as_human.md, user-verified 2026-12-10) generalise
    `CallRetarget` to a goal half a second ahead of the Na'vi), with the form's top speed and its goal
    kept `behind` metres back (its body's size, so the bodies do not overlap); teleported 8 m behind.
    The form's server agent has its phantom bodies taken out every tick (`DisableFollowerPhantoms`): a
-   thanator beside us pushed our character. Flying forms: no move orders; the agent is placed on the
+   thanator beside us pushed our character. Every form's NPC is **tamed** every tick (`TameFormNpc`,
+   section 7): brain off, DoNothing order, the player's faction. Flying forms: no move orders; the agent is placed on the
    Na'vi (raised by `hover` while the Na'vi is on foot) and `DriveFormFlight` sets its flight state
    (section 3).
 3. **Attach (main thread, `FormsFrame`).** Once the form's client replica is animated
    (`AnimatedAgentOfEntity(server agent, our Na'vi)`), `SetFormFollow(replica, our Na'vi, server
    agent)`: the replica is placed on the Na'vi before and after each of its animation updates, the
    Na'vi is hidden (visibility hook, render hook), the ground snap skips the replica, the camera hook
-   is on with the form's ratios, the capsule is resized. **No bone retarget**: the replica's own
+   is on with the form's ratios (then from its measured size, section 8), the capsule is resized. **No bone retarget**: the replica's own
    graph is untouched (no aim, speed or weapon variables held), it plays its own locomotion from the
    move orders. 25 s without a replica: back to the Na'vi.
 4. **Humanoid forms** (`human_*` that are not AMP suits or vehicles, `rda_soldier_*`): the human path
@@ -63,10 +64,10 @@ capsule and camera with one factor.
 | Na'vi NPCs | `navi_rainforest_*`, `avatar_*` (355 with `navi_`) | ground | no (same skeleton, own animation) | 1 / 1 | 1 / 1 / 1 | 12 m/s, 1.5 m |
 | Others | `rda_hellhound_*`, `rda_skelsuit_*`, turrets, weak points (`*_weakpoint_npc`), test dummies | ground (defaults) | no | 1 / 1 | 1 / 1 / 1 | not recommended |
 
-Prefer the passive variants: `wildlife_banshee_donothing`, `*_friendly`, `*_no_aggro`. A hostile
-config (`*_feral`, `*_legendary_territorial`, combat AMP suits) keeps its AI under our move orders
-and may attack the Na'vi it follows or other players (to check live: whether our locked move order
-keeps its combat AI out; otherwise a faction or a "donothing" behaviour must be set, section 6).
+Any config's own AI is switched off (section 7), hostile ones included (`*_feral`, combat AMP
+suits): they neither wander nor attack. The passive variants (`wildlife_banshee_donothing`,
+`*_friendly`, `*_no_aggro`) remain the safer picks for anything section 7 does not cover (a config
+whose agent class has another faction setter: traced "faction NOT set").
 Avoid `*_weakpoint_npc`, turrets, `*_dead`/`*_dying`, `*_codex` (UI models) and bosses.
 
 ## 3. Flying forms
@@ -142,6 +143,8 @@ Each receiving game (`SetNativeForms` from `Application::SyncPlayers`, `_nativeP
 
 ## 6. Test plan (live, no relaunch: deploy the game module and the client, then the console)
 
+Since section 7: run the AMP away from bases first (RDA NPCs will fight it, as they fight the player).
+
 1. `form amp` - an AMP suit spawns beside us, within ~3 s the Na'vi disappears and the suit stands on
    its place; walk, run, stop: the suit walks/runs with its own animation, no T-pose; the camera is
    farther and higher; `capsule` shows the stand entry at ~1.15x. `form off`: the Na'vi is back, the
@@ -161,9 +164,77 @@ Each receiving game (`SetNativeForms` from `Application::SyncPlayers`, `_nativeP
 8. Reloads: a form up during a game module reload - the local form's NPC is despawned as the human's
    is (Keep slots); remote forms' NPCs are not (TODO).
 
-## 7. Open points
+## 7. Forms under our control: brain, order, faction (static RE 2026-12-11; old build addresses
+ported to the new one with tools/re/port.py)
 
-- Hostile AI under move orders (section 2).
+**Live symptoms (2026-12-10).** `form hexapede`: the replica, laid on the player, played grazing and
+wandering; the trace showed the hexapede's server agent getting our move order and then running
+*away*, 6-9 m within a second of each 8 m teleport, again and again (it fled the Na'vi it followed).
+`form amp` at the Resistance HQ: the player died at once, again and again; shot impacts landed on the
+AMP replica (laid over the player), and the AMP's server agent walked off by itself with no order of
+ours (`order 0`, 2-6 m in a second).
+
+**Cause [code + trace].** Both NPCs kept their own brain. A spawned NPC is driven by its record's order
+(none = its behaviour tree) and its perception (`npc = *(agent+0x690)`, `perc = *(npc+0x2848)`): the
+hexapede (prey) perceived the player and fled; the AMP suit (RDA config) perceived a hostile Na'vi at
+point blank and fought, its shots hitting its own replica laid over that Na'vi. The faction fix tried
+first (`SpawnNpcAt(..., factionOf)`) could not work: **SpawnNPC's "faction" argument is not a faction.**
+The record ctor (old `0x14117C2E0`) stores request `+0x40` at `record+0xF8`, which is the nav layer
+(0 ground, 1 flying: the take-off action writes 1 there, section 3); the "faction" name in spawn.md and
+locomotion.md 4 was a guess. Passing the human's value gave every form the ground layer (and a flying
+one too); it is ignored now, each config spawns with its own.
+
+**What the brain is [code].** `Perception::Refresh` (old `0x140C24A90`, new `0xC24AB0`) enables the
+NPC's AI modules only when `perc+0x58` is set **and** the record's order does not "control the agent"
+(order vf `+0x28`); otherwise it clears the module bits (`perc+0x59`) and takes the agent out of the AI
+update list (`0x140C1DAA0(list, agent, 0)`). `SetOrder` (old `0x14126A310`, new `0x126A330`) calls it
+whenever that answer changes. The DoNothing order (vtable `0x1459E1D40`, same RVA in the new build,
+0x38 B; builders: script node old `0x1411C5CD0`, record ctor reqType 2) answers with its byte `+0x30`,
+which both builders set to 1, and never ends (Update returns its status 0).
+
+**Faction [code].** Agents compare `*(agent+0x488)`, a pointer to faction data (GUID at +0, relation
+table at +0x30, lookup `0x141D359C0`): server `IsFriendly/IsHostile` (server agent vtable old
+`0x145975C38` +0x260/+0x268) = that relation, unless both NPCs share a party (`npc+0x27B0`). The setter
+is the server agent vfunc `+0x250` `SetFaction(agent, faction*)` (old `0x140D706F0`, new `0xD70710`):
+it sets `+0x488`, notifies, and writes the faction GUID into the replicated agent state, so the client
+replica gets it too (play_as_human.md 2.3).
+
+**The fix (`TameFormNpc`, server_world.cpp; server thread, every tick, only acts on a change).** For
+our own form (`SetHumanPlayerTame(true)` from `PlayForm`, off for the Human.play human) and every
+remote player's form NPC (`FormsServerTick`):
+1. brain off: `perc+0x58 = 0` + `Perception::Refresh` (`CallPerceptionOff`, what
+   `Script:AgentDisablePerception` does), again whenever the byte is back;
+2. the DoNothing order on its record (`SetOrder`, a 0x38-byte order built as the game builds it, `+0x30 = 1`),
+   again whenever the record has another order: the brain stays off whatever re-enables perception;
+3. the player's faction: `SetFaction(agent, *(player server agent+0x488))` through the vtable slot,
+   only when the slot is the setter read above (else traced "faction NOT set"). The Resistance then
+   treats it as the player, the RDA fights it, it is the player's friend.
+Our locked move orders are then its only actions: walk/run/stop come from its own locomotion as for
+the human. Its collision was already out: server agent phantoms every tick, the replica's after each
+of its updates (retarget.cpp `RetargetAfterUpdate` / `FormsAfterUpdate`).
+Trace: `forms: agent … tamed: brain off, DoNothing order, player's faction` once, then only if the game
+undid something.
+
+## 8. Camera from the form's size
+
+Fixed per-kind ratios put the camera inside the AMP and too close to the hexapede. Now, for
+non-humanoid forms (no hand-given scale), the replica's drawn height is measured (`DrawnHeight`: its
+highest bone over its lowest) for 3 s after it is attached, the largest kept, and the Na'vi's once at
+attach (fallback 2.8 m, its standing capsule). The camera hook (`SetHumanCameraFormSize`) then
+derives, from the game's own values every frame (so aiming, sprint and the other presets still act):
+- anchor height = game's × H/Hn: the game's 2.2-2.3 m is ~0.8 of the Na'vi's 2.8 m, so ~0.8 H;
+- shoulder = game's × clamp(H/Hn, 0.3, 1.5);
+- distance = game's + 1.6 m per metre the form is taller than the Na'vi, never shorter than the
+  game's (a small form keeps the Na'vi's distance, seen from lower) nor than 2.5 m unless the game's is;
+- safe point (start of the camera's collision sweep) at least 0.4 m above the form's top: inside the
+  form, the sweep hits the replica's own shapes and pulls the camera into it [inferred: the human
+  puppet did this when the safe point was lowered]. The ratios of section 2 stay the fallback
+  until the height is read. `form` prints the measured heights.
+
+## 9. Open points
+
+- Not yet run (2026-12-11): the brain switch on wildlife (idle when stopped is expected from its own
+  graph, as for the human whose order is given back), the AMP's faction, the size camera.
 - Riding with a flying form, our own ikran is hidden under it (`LocalMountAgent` through the parked
   replicas' visibility hook): to check live that nothing of it shows (rider attachments, saddle).
   Remote riders' ikrans are still drawn under their flying form.

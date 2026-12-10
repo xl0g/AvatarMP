@@ -153,8 +153,8 @@ before you `InterruptMovement` or push a new action.
 
 - **Perception off** is the cheapest win: the NPC never detects the player or others, so it doesn't
   enter investigate/combat/flee. Do it once after spawning.
-- **Faction:** spawn with the player's faction (request `+0x40`, see `spawn.md`) so other NPCs don't
-  attack it.
+- **Faction:** not at spawn: request `+0x40` is the nav layer (record `+0xF8`, docs/design/forms.md 7).
+  Set it on the agent: server vfunc `+0x250` `SetFaction(agent, *(player+0x488))` (play_as_human.md 2.3).
 - **AI LOD:** enum `AI_LOD_0_IMMEDIATE_COMBAT_FOCUS … AI_LOD_5_SUSPENDED_VERY_FAR`. Don't let it go to 5
   (suspended); forcing 1 or 2 with a long duration may give smoother movement. Untested.
 - **Behaviour modules:** the module manager is a tree keyed by a hashed module name (node `+0x20`

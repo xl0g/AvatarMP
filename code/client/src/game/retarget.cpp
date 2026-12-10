@@ -2654,6 +2654,33 @@ namespace AvatarMP::Game {
         return CopyBonePositions(bones, positions, n) ? n : 0;
     }
 
+    float DrawnHeight(uintptr_t agent) {
+        if (!agent) {
+            return 0.0f;
+        }
+        const uintptr_t base    = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const float sectorScale = *reinterpret_cast<const float *>(base + kSectorScaleRva);
+        Bones bones {};
+        if (!ReadBones(agent, bones, sectorScale)) {
+            return 0.0f;
+        }
+        float low = 0.0f, high = 0.0f;
+        __try {
+            for (int b = 0; b < bones.count; ++b) {
+                const float y = bones.matrices[b * 16 + 13];
+                if (!std::isfinite(y)) {
+                    continue;
+                }
+                low  = b == 0 ? y : std::min(low, y);
+                high = b == 0 ? y : std::max(high, y);
+            }
+        }
+        __except (AVATARMP_EXCEPT) {
+            return 0.0f;
+        }
+        return high - low; // the sector offset is common to all bones
+    }
+
     void SetRetargetSpread(float metres) {
         gArmSpread = metres;
     }

@@ -45,6 +45,8 @@ namespace AvatarMP::Game {
     bool FormFollowing();
     // The form's replica that far above the Na'vi (a flying form while the Na'vi is on foot).
     void SetFormFollowLift(float metres);
+    // A client agent's drawn height (metres, highest bone minus lowest; 0 when its pose is not read).
+    float DrawnHeight(uintptr_t agent);
     // An agent's (server or client) phantom bodies taken out of the physics world, as for the follower.
     void DisableFollowerPhantoms(uintptr_t agent);
     // Game's server thread, every tick.

@@ -1827,11 +1827,14 @@ namespace AvatarMP::Game {
         if (!manager || !found || !gSpawnNPC) {
             return 0;
         }
-        // factionOf: another config's faction (a played form takes a friendly one: an RDA AMP suit
-        // spawned with its own shot the player at once, 2026-12-10).
+        // SpawnNPC's "faction" argument (request +0x40) is not a faction: the record ctor (old
+        // 0x14117C2E0) stores it at record+0xF8, the nav layer the move orders read (0 ground, 1 flying;
+        // the take-off action writes 1 there). Always the config's own value: another config's gave a
+        // flying form the ground layer. factionOf is ignored; a form's faction is set on its agent
+        // (TameFormNpc: SetFaction, docs/design/forms.md 7).
+        (void)factionOf;
         uint32_t faction = 0;
-        const uintptr_t factionConfig = factionOf ? FindConfig(factionOf) : 0;
-        ReadU32((factionConfig ? factionConfig : found) + kConfigFaction, &faction);
+        ReadU32(found + kConfigFaction, &faction);
         if (!CallSpawn(manager, found, position, heading, static_cast<int>(faction), record) || !*record) {
             return 0;
         }
@@ -2334,6 +2337,46 @@ namespace AvatarMP::Game {
             return ReadPointer(record, &vtable) && vtable == gBase + kRecordVtableRva && ReadPointer(record + 0x08, &handle) && handle;
         }
 
+        // The DoNothing order (old 0x1459E1D40 = new, 0x38 B), built as its script builder (old
+        // 0x1411C5CD0) and the record ctor's reqType 2 build it: +0x30 = 1 is its "controls the agent"
+        // answer (vf+0x28 = 0x140F4B410 returns that byte), which makes SetOrder switch the NPC's
+        // brain off (0x140C24A90: enabled only when the record's order does not control the agent).
+        constexpr uintptr_t kDoNothingOrderVt = 0x59E1D40;
+
+        bool CallOrderDoNothing(uintptr_t record) {
+            __try {
+                auto *order = reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t(__fastcall *)(size_t)>(gBase + kOperatorNewRva)(0x38));
+                if (!order) {
+                    return false;
+                }
+                std::memset(order, 0, 0x38);
+                *reinterpret_cast<uintptr_t *>(order + 0x00) = gBase + kDoNothingOrderVt;
+                *reinterpret_cast<uintptr_t *>(order + 0x08) = record;
+                *reinterpret_cast<int64_t *>(order + 0x18)   = INT64_MAX;
+                *reinterpret_cast<int32_t *>(order + 0x24)   = 1;
+                order[0x30]                                  = 1; // controls the agent: no brain
+                uintptr_t pending = reinterpret_cast<uintptr_t>(order);
+                uint32_t status   = 0;
+                const int reason  = 5;
+                using SetOrder_t  = uint32_t *(__fastcall *)(uintptr_t, uint32_t *, uintptr_t *, const int *, bool, bool);
+                reinterpret_cast<SetOrder_t>(gBase + kSetOrderRva)(record, &status, &pending, &reason, false, false);
+                if (pending) {
+                    // Not taken (the current order is uninterruptible): ours deleted, as the game does.
+                    reinterpret_cast<void(__fastcall *)(uintptr_t, int)>(*reinterpret_cast<const uintptr_t *>(pending))(pending, 1);
+                    return false;
+                }
+                return status == 0;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        bool HasDoNothingOrder(uintptr_t record) {
+            uintptr_t order = 0, vtable = 0;
+            return ReadPointer(record + kRecordOrder, &order) && order && ReadPointer(order, &vtable) && vtable == gBase + kDoNothingOrderVt;
+        }
+
         // Every server tick: each looping NPC whose order ended gets it again.
         void UpdateActivityLoops() {
             for (auto it = gActivityLoops.begin(); it != gActivityLoops.end();) {
@@ -2384,6 +2427,7 @@ namespace AvatarMP::Game {
             std::atomic<float> hover {0.0f};
             std::atomic_bool flying {false};
             std::atomic_bool form {false};
+            std::atomic_bool tame {false}; // a form's NPC (any form): TameFormNpc every tick
         };
         HumanPlayer gHuman;
         std::atomic_bool gHumanHidden {false}; // main thread: our Na'vi hidden by us
@@ -2482,7 +2526,7 @@ namespace AvatarMP::Game {
                 ReadFloat(me + 0xA0, &heading);
                 const float at[3] {navi[0] + 1.5f * std::cos(heading), navi[1], navi[2] - 1.5f * std::sin(heading)};
                 uintptr_t record      = 0;
-                const uintptr_t agent = SpawnNpcAt(config.c_str(), at, heading, &record, "human_resistance_male");
+                const uintptr_t agent = SpawnNpcAt(config.c_str(), at, heading, &record);
                 if (!record || !ReadNpcGroup(record, gHuman.group)) {
                     Core::Trace("human: %s could not be spawned", config.c_str());
                     gHuman.wanted = false;
@@ -2514,6 +2558,9 @@ namespace AvatarMP::Game {
                 DropHumanOrder();
                 gHuman.record = 0;
                 return;
+            }
+            if (gHuman.tame.load()) {
+                TameFormNpc(agent, gHuman.record, worldOwner);
             }
             if (gHuman.form.load()) {
                 // A form's body (a thanator, an AMP suit) out of the server's physics: about the Na'vi, it
@@ -2627,6 +2674,10 @@ namespace AvatarMP::Game {
         gHuman.maxSpeed = form ? std::clamp(maxSpeed, 1.0f, 30.0f) : kHumanMaxSpeed;
         gHuman.behind   = form ? std::clamp(behind, 0.5f, 6.0f) : 1.0f;
         gHuman.hover    = form && flying ? std::clamp(hover, 0.0f, 20.0f) : 0.0f;
+    }
+
+    void SetHumanPlayerTame(bool tame) {
+        gHuman.tame = tame;
     }
 
     uintptr_t HumanPlayerAgent() {
@@ -2818,6 +2869,71 @@ namespace AvatarMP::Game {
         }
         gActivityLoops[record] = state;
         return CallOrderAnimationState(record, state.c_str());
+    }
+
+    // --- Forms under our control (docs/design/forms.md 7, static RE 2026-12-11) ---
+    namespace {
+        constexpr uintptr_t kAgentFaction      = 0x488;    // faction data: GUID at +0, relation table at +0x30
+        constexpr uintptr_t kSetFactionSlot    = 0x250;    // server agent vtable (old 0x145975C38)
+        constexpr uintptr_t kSetFactionRva     = 0xD70710; // SetFaction(agent, faction*), old 0x140D706F0
+        constexpr uintptr_t kPerceptionEnabled = 0x58;
+
+        uintptr_t PlayerServerAgent(uintptr_t worldOwner) {
+            uintptr_t a = 0, b = 0, me = 0;
+            return worldOwner && ReadPointer(worldOwner + 0x60, &a) && a && ReadPointer(a + 0x10, &b) && b && ReadPointer(b + 0xA0, &me) ? me : 0;
+        }
+
+        bool CallSetFaction(uintptr_t agent, uintptr_t faction) {
+            __try {
+                const uintptr_t vtable = *reinterpret_cast<const uintptr_t *>(agent);
+                const uintptr_t fn     = *reinterpret_cast<const uintptr_t *>(vtable + kSetFactionSlot);
+                if (fn != gBase + kSetFactionRva) {
+                    return false; // another agent class: not the setter we read
+                }
+                reinterpret_cast<void(__fastcall *)(uintptr_t, uintptr_t)>(fn)(agent, faction);
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+    } // namespace
+
+    void TameFormNpc(uintptr_t agent, uintptr_t record, uintptr_t worldOwner) {
+        if (!agent) {
+            return;
+        }
+        const char *what[3] {nullptr, nullptr, nullptr};
+        // Its brain off (what Script:AgentDisablePerception does): no perception, no behaviour tree, so
+        // no grazing, wandering or fleeing (the hexapede ran from the Na'vi it followed, 2026-12-10)
+        // and no combat (the AMP suit shot the player it was laid over). Our locked move orders then
+        // are the only actions it gets.
+        uintptr_t npc = 0, perception = 0;
+        uint32_t enabled = 0;
+        if (ReadPointer(agent + kAgentNpc, &npc) && npc && ReadPointer(npc + kNpcPerception, &perception) && perception && ReadU32(perception + kPerceptionEnabled, &enabled) && (enabled & 0xFF)) {
+            what[0] = CallPerceptionOff(agent) ? "brain off" : "brain off FAILED";
+        }
+        // The DoNothing order on its record: the record's order layer gives it nothing to do either, and
+        // the brain stays off whatever re-enables it (it is on only while the order does not control
+        // the agent).
+        if (record && RecordAlive(record) && !HasDoNothingOrder(record)) {
+            what[1] = CallOrderDoNothing(record) ? "DoNothing order" : "DoNothing order REFUSED";
+        }
+        // The player's faction: the world treats it as it treats the player (the Resistance a friend, the
+        // RDA an enemy) and it is the player's friend. SetFaction also writes the faction into the
+        // replicated agent state: the client replica gets it.
+        const uintptr_t me = PlayerServerAgent(worldOwner);
+        uintptr_t faction = 0, current = 0;
+        if (me && me != agent && ReadPointer(me + kAgentFaction, &faction) && faction && ReadPointer(agent + kAgentFaction, &current) && current != faction) {
+            what[2] = CallSetFaction(agent, faction) ? "player's faction" : "faction NOT set (other setter)";
+        }
+        if (what[0] || what[1] || what[2]) {
+            static std::atomic<int> traces {0};
+            if (traces.fetch_add(1) < 48) {
+                Core::Trace("forms: agent %p tamed: %s%s%s%s%s", reinterpret_cast<void *>(agent), what[0] ? what[0] : "", what[0] && (what[1] || what[2]) ? ", " : "", what[1] ? what[1] : "",
+                    what[1] && what[2] ? ", " : "", what[2] ? what[2] : "");
+            }
+        }
     }
 
     std::vector<std::string> NpcConfigNames() {
