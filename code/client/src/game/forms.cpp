@@ -99,6 +99,46 @@ namespace AvatarMP::Game {
             }
         }
 
+        // Once a second, the local ground form's replica: what its graph is given (section 10). The plan's
+        // gait shows in IdealSpeed and NPC Speed (1 idle, 2 walk, 3 run, 4 sprint); MovementSpeed is what the
+        // client's path follower (or the replica's measured motion) says.
+        void TraceReplicaAnimation(uintptr_t replica, const char *config) {
+            static double tracedAt = 0.0;
+            const double now = static_cast<double>(GetTickCount64()) / 1000.0;
+            if (now - tracedAt < 1.0) {
+                return;
+            }
+            tracedAt = now;
+            const uintptr_t movement = NpcVariableAddress(replica, "MovementSpeed");
+            const uintptr_t ideal    = NpcVariableAddress(replica, "IdealSpeed");
+            const uintptr_t mode     = NpcVariableAddress(replica, "NPC Speed");
+            const uintptr_t turn     = NpcVariableAddress(replica, "RateOfTurn");
+            const uintptr_t event    = NpcVariableAddress(replica, "MotionEventType");
+            float m = -1.0f, i = -1.0f, r = 0.0f;
+            int s = -1, e = -1;
+            __try {
+                if (movement) {
+                    m = *reinterpret_cast<const float *>(movement);
+                }
+                if (ideal) {
+                    i = *reinterpret_cast<const float *>(ideal);
+                }
+                if (mode) {
+                    s = *reinterpret_cast<const int *>(mode);
+                }
+                if (turn) {
+                    r = *reinterpret_cast<const float *>(turn);
+                }
+                if (event) {
+                    e = *reinterpret_cast<const int *>(event);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return;
+            }
+            Core::Trace("form anim: %s replica %p: MovementSpeed %.2f, IdealSpeed %.2f, NPC Speed %d, RateOfTurn %.0f, MotionEventType %d", config, reinterpret_cast<void *>(replica), m, i, s, r, e);
+        }
+
         // Flight (docs/design/forms.md 3, static RE 2026-12-10; new-build RVAs).
         constexpr uintptr_t kAgentFlightState = 0x1A0; // *(agent+0x1A0)+2: u8 flying (replicated to the client)
         constexpr uintptr_t kFlightFlag       = 2;
@@ -525,6 +565,9 @@ namespace AvatarMP::Game {
             if (gLocal.phase == Phase::Attached && !gLocal.spec.humanoid && gLocal.spec.cameraFromSize && Seconds() < gLocal.measureUntil) {
                 MeasureLocalForm();
             }
+            if (gLocal.phase == Phase::Attached && !gLocal.spec.humanoid && !gLocal.spec.flying && gLocal.replica) {
+                TraceReplicaAnimation(gLocal.replica, gLocal.spec.config.c_str());
+            }
             if (gLocal.phase == Phase::Attached && gLocal.spec.flying) {
                 // On foot it hovers above the Na'vi; riding (an ikran) it is where the Na'vi flies.
                 SetFormFollowLift(GetLocalMount().mounted ? 0.0f : gLocal.spec.hover);
@@ -715,7 +758,7 @@ namespace AvatarMP::Game {
                 target.heading     = pose.heading;
                 target.velocity[0] = pose.velocity[0];
                 target.velocity[1] = pose.velocity[1];
-                DriveNpcTo(kDriverKeyTag | playerId, state.record, target);
+                DriveFormNpcTo(kDriverKeyTag | playerId, state.record, target, w.spec.behind, w.spec.maxSpeed);
             }
             agents[playerId] = agent;
         }

@@ -9,8 +9,8 @@
 
 // Forms (docs/design/forms.md): a player plays any NPC config of the game instead of their Na'vi, a
 // creature, an AMP suit, an aircraft or a human. The form is an NPC spawned on the game's in-process
-// server by the human player machinery (game/server_world.h SetHumanPlayer), driven there with native
-// move orders (ground) or kept on the Na'vi (flying), and its client replica laid over the hidden Na'vi
+// server by the human player machinery (game/server_world.h SetHumanPlayer), placed with the player every
+// tick and animated by native move orders kept ahead of it (ground) or kept on the Na'vi (flying), and its client replica laid over the hidden Na'vi
 // every frame (game/retarget.h SetFormFollow). Humanoid human configs take the human path as it is
 // (bone retarget of the arms, the weapon in hand); every other form plays its own animation.
 // Other players' forms come replicated (Shared::Entities::PlayerForm): each game spawns that config for
@@ -27,8 +27,8 @@ namespace AvatarMP::Game {
         // Non-humanoid forms: the camera from the replica's drawn height once read (the ratios above
         // until then, or when it cannot be read); off when a scale is given by hand.
         bool cameraFromSize = true;
-        float maxSpeed = 12.0f; // m/s, its move orders' top speed
-        float behind   = 1.5f;  // m: its move orders' goal kept that far behind the Na'vi (its body's size)
+        float maxSpeed = 12.0f; // m/s, its move orders' top speed (the placement makes up the rest)
+        float behind   = 1.5f;  // m: its server agent kept that far behind the Na'vi on its way (its body's size)
         float hover    = 0.0f;  // m above the Na'vi while the Na'vi is on foot (flying forms)
     };
     // What the game knows of a config (name heuristics, docs/design/forms.md 2), flying forced on (1),

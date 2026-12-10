@@ -2489,6 +2489,10 @@ namespace AvatarMP::Game {
         gFormLift = metres;
     }
 
+    uintptr_t NpcVariableAddress(uintptr_t agent, const char *name) {
+        return agent && name ? NpcVariable(agent, name) : 0;
+    }
+
     bool FormFollowing() {
         return gFormFollow.load() && gFollowTarget.load() != 0;
     }

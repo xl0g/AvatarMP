@@ -146,6 +146,10 @@ namespace AvatarMP::Game {
     // `key` names the copy's driver (its orders and speed estimate) until ForgetNpcDriver.
     void DriveNpcTo(uint64_t key, uintptr_t record, const NpcPose &pose);
     void ForgetNpcDriver(uint64_t key);
+    // A player's ground form (docs/design/forms.md 10): its server agent placed with the pose every tick
+    // (blended, never teleported but for a jump of 40 m), its gait from a move order kept ahead of the pose
+    // at its speed (the motion plan the replica plays). Same keys as DriveNpcTo (ForgetNpcDriver).
+    void DriveFormNpcTo(uint64_t key, uintptr_t record, const NpcPose &pose, float behind, float maxSpeed);
     // Playing as a human: a human NPC of that config (empty: the last one) walked natively where our
     // hidden Na'vi goes (docs/re/play_as_human.md). HumanPlayerFrame: main thread, every frame (hides
     // our Na'vi, brings the camera down).

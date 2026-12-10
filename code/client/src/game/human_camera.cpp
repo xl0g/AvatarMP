@@ -98,7 +98,9 @@ namespace AvatarMP::Game {
                     // lower). Safe point (where the collision sweep starts) above the form's top: inside
                     // its body the sweep hit the form's own shapes and pulled the camera into it.
                     const float r   = formH / naviH;
-                    gOurs.distance  = std::max(gOriginal.distance + 1.6f * std::max(0.0f, formH - naviH), std::min(gOriginal.distance, kMinDistance));
+                    // Creatures are long, not tall (a 2.5 m hexapede is ~4 m long): at least 1.5x the
+                    // form's height plus 2.5 m (the Na'vi's own distance felt too close, 2026-12-11).
+                    gOurs.distance  = std::max({gOriginal.distance + 1.6f * std::max(0.0f, formH - naviH), 1.5f * formH + 2.5f, std::min(gOriginal.distance, kMinDistance)});
                     gOurs.anchor[0] = gOriginal.anchor[0] * std::clamp(r, 0.3f, 1.5f);
                     gOurs.anchor[1] = gOriginal.anchor[1] * r;
                     gOurs.safe[1]   = std::max(gOriginal.safe[1], formH + 0.4f);

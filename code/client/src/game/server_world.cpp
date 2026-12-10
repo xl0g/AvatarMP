@@ -2454,7 +2454,226 @@ namespace AvatarMP::Game {
             return static_cast<double>(c.QuadPart) / static_cast<double>(f.QuadPart);
         }
 
+        // --- Ground forms (docs/design/forms.md 10): the form's server agent placed with its player every
+        // tick (CallPlace, which keeps the move request), its gait from a native move order kept running
+        // ahead of the player at the player's speed. The order then only makes the motion plan the client
+        // replica plays (walk, trot, run, starts, stops, turns, with the graph's own blends); the placement
+        // takes the lag away (move orders alone trailed 4-8 m behind a running Na'vi and were teleported every
+        // 1-2 s, each teleport cancelling the plan: no transitions, 2026-12-11). ---
+        constexpr float kFormLeadSeconds = 0.8f;  // the order's goal this far ahead of the player along its way
+        constexpr float kFormLeadMin     = 3.0f;  // m, at least: shorter, the plan ends between retargets
+        constexpr float kFormEase        = 0.12f; // s: time constant of the placement blend (no pops)
+        constexpr float kFormTeleportAt  = 40.0f; // m: only a real jump (fast travel, respawn) is teleported
+        constexpr float kFormStartAt     = 0.6f;  // m/s: moving from here...
+        constexpr float kFormStopAt      = 0.3f;  // ...standing under this (no gait flicker in between)
+
+        struct FormDrive {
+            uintptr_t agent  = 0;
+            uintptr_t action = 0, target = 0; // our references on the running move order
+            float dir[2] {0.0f, 1.0f};        // the player's way (x, z), unit, smoothed
+            bool moving    = false;
+            bool stopGiven = false;
+            float stopAt[3] {};
+            float orderedGoal[3] {};
+            float orderedSpeed = 0.0f;
+            double orderedAt = 0.0, lastAt = 0.0;
+            // Once a second (the trace).
+            double tracedAt    = 0.0;
+            float lagMax       = 0.0f, correction = 0.0f;
+            int orders         = 0, pushes = 0, plans = 0, teleports = 0;
+            uint32_t requestId = 0;
+        };
+        FormDrive gFormDrive;                      // our own form (server thread)
+        std::map<uint64_t, FormDrive> gFormDrives; // the other players' forms (server thread)
+
+        void ReleaseFormOrder(FormDrive &d, bool unlock) {
+            if (d.action && unlock) {
+                WriteByte(d.action + kActionLocked, 0);
+            }
+            if (d.target) {
+                gRelease(d.target);
+            }
+            if (d.action) {
+                gRelease(d.action);
+            }
+            d.action = d.target = 0;
+        }
+
+        void ResetFormDrive(FormDrive &d) {
+            ReleaseFormOrder(d, true);
+            d = FormDrive {};
+        }
+
+        // key 0: our own form; else the other player's id (for the trace).
+        void DriveForm(FormDrive &d, uintptr_t agent, const float player[3], float heading, const float velocity[2], float behind, float maxSpeed, uint64_t key) {
+            if (d.agent != agent) {
+                // Another NPC (made again): the old one's order let go (our references only: it is gone).
+                ReleaseFormOrder(d, false);
+                d       = FormDrive {};
+                d.agent = agent;
+            }
+            float at[3] {};
+            if (!agent || !HasLocomotion() || !gSetPosition || !gSetHeading || !gSyncMatrix || !ReadPosition(agent, at)) {
+                return;
+            }
+            const double now  = PreciseSeconds();
+            const float dt    = d.lastAt > 0.0 ? static_cast<float>(std::clamp(now - d.lastAt, 0.001, 0.25)) : 0.033f;
+            d.lastAt          = now;
+            const float speed = std::sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+            d.moving          = d.moving ? speed >= kFormStopAt : speed > kFormStartAt;
+            if (speed > kFormStopAt) {
+                const float k = 1.0f - std::exp(-dt / 0.1f);
+                d.dir[0] += (velocity[0] / speed - d.dir[0]) * k;
+                d.dir[1] += (velocity[1] / speed - d.dir[1]) * k;
+                const float n = std::sqrt(d.dir[0] * d.dir[0] + d.dir[1] * d.dir[1]);
+                if (n > 0.01f) {
+                    d.dir[0] /= n;
+                    d.dir[1] /= n;
+                }
+                else {
+                    d.dir[0] = velocity[0] / speed;
+                    d.dir[1] = velocity[1] / speed;
+                }
+            }
+            const float lag = Horizontal(at, player);
+            d.lagMax        = std::max(d.lagMax, lag);
+            if (d.action) {
+                uint32_t id = 0;
+                if (ReadU32(d.action + 0x68, &id) && id != d.requestId) {
+                    d.requestId = id; // the movement component's request id (MoveTo +0x68): a new plan
+                    ++d.plans;
+                }
+            }
+            if (now - d.tracedAt >= 1.0) {
+                uint32_t state = 0;
+                if (d.action) {
+                    ReadU32(d.action + kActionState, &state);
+                }
+                if (d.tracedAt > 0.0) {
+                    char who[40];
+                    if (key) {
+                        std::snprintf(who, sizeof(who), "player %llu's", static_cast<unsigned long long>(key));
+                    }
+                    else {
+                        std::snprintf(who, sizeof(who), "our");
+                    }
+                    Core::Trace("form drive: %s form %.1f m from its player (max %.1f), player %.1f m/s %s, order %.1f m/s (action %p state %u), %d orders (%d new), %d plans, %d teleports, placed %.2f m/s",
+                        who, lag, d.lagMax, speed, d.moving ? "moving" : (d.stopGiven ? "stopped" : "standing"), d.orderedSpeed, reinterpret_cast<void *>(d.action), state, d.orders, d.pushes, d.plans,
+                        d.teleports, d.correction / static_cast<float>(now - d.tracedAt));
+                }
+                d.tracedAt = now;
+                d.lagMax = d.correction = 0.0f;
+                d.orders = d.pushes = d.plans = d.teleports = 0;
+            }
+            // Fast travel, a respawn, a fall: the only teleport left (it cancels the plan).
+            if (lag > kFormTeleportAt || std::fabs(at[1] - player[1]) > 12.0f) {
+                ReleaseFormOrder(d, true);
+                d.stopGiven = false;
+                const float to[3] {player[0] - behind * d.dir[0], player[1], player[2] - behind * d.dir[1]};
+                CallTeleport(agent, to, heading);
+                ++d.teleports;
+                return;
+            }
+            const float noFacing[3] {0.0f, 0.0f, 0.0f};
+            if (d.moving) {
+                d.stopGiven = false;
+                // Where it belongs: its body's length behind the player along the way (no overlap: on the
+                // player the order never ended). Blended there: its own order already moves it at the
+                // player's speed, the blend takes out what it drifts (turns, its acceleration, its cap).
+                // No heading: the plan turns it (the replica is drawn with the player's heading anyway).
+                const float home[3] {player[0] - behind * d.dir[0], player[1], player[2] - behind * d.dir[1]};
+                const float k = 1.0f - std::exp(-dt / kFormEase);
+                float placed[3];
+                for (int i = 0; i < 3; ++i) {
+                    placed[i] = at[i] + (home[i] - at[i]) * k;
+                }
+                d.correction += Horizontal(placed, at);
+                CallPlace(agent, placed, nullptr);
+                // The order: to a goal ahead of the player, at its speed. Planned again only when the way or
+                // the speed changed or the goal comes near, not every tick (each new plan may start its gait
+                // over).
+                const float lead   = std::max(speed * kFormLeadSeconds, kFormLeadMin);
+                const float wanted = std::clamp(speed, 0.8f, maxSpeed);
+                const bool running = d.action && ActionRunning(d.action);
+                bool need          = !running;
+                if (running && now - d.orderedAt >= 0.15) {
+                    const float ox = d.orderedGoal[0] - placed[0], oz = d.orderedGoal[2] - placed[2];
+                    const float left  = std::sqrt(ox * ox + oz * oz);
+                    const float along = left > 0.01f ? (ox * d.dir[0] + oz * d.dir[1]) / left : -1.0f;
+                    need = left < behind + lead * 0.5f || along < 0.94f || std::fabs(wanted - d.orderedSpeed) > std::max(0.5f, 0.15f * wanted);
+                }
+                if (!need) {
+                    return;
+                }
+                NavPos navPos {};
+                float goal[3] {player[0] + d.dir[0] * lead, player[1], player[2] + d.dir[1] * lead};
+                if (!ProjectNav(agent, goal, &navPos)) {
+                    // A goal off the nav-mesh (a cliff, water): a nearer one; none, the placement alone.
+                    goal[0] = player[0] + d.dir[0] * kFormLeadMin * 0.5f;
+                    goal[2] = player[2] + d.dir[1] * kFormLeadMin * 0.5f;
+                    if (!ProjectNav(agent, goal, &navPos)) {
+                        return;
+                    }
+                }
+                ++d.orders;
+                if (!(running && CallRetarget(d.action, d.target, &navPos, wanted, noFacing))) {
+                    ReleaseFormOrder(d, true);
+                    if (!CallPushMoveTo(agent, &navPos, wanted, &d.action, &d.target, noFacing)) {
+                        return;
+                    }
+                    ++d.pushes;
+                }
+                std::memcpy(d.orderedGoal, goal, sizeof(goal));
+                d.orderedSpeed = wanted;
+                d.orderedAt    = now;
+                return;
+            }
+            // Standing. The stop: one order to a point a little ahead of it on its way (its native stop, from
+            // its speed), ending facing as the player faces; given back once there, so that it idles natively
+            // (a locked order on a reached goal left the human in a T-pose). The running order's goal is
+            // metres ahead: let go of without a stop, it ran on there.
+            const float facing[3] {std::sin(heading), 0.0f, std::cos(heading)};
+            if (!d.stopGiven) {
+                d.stopGiven = true;
+                const float run = std::clamp(d.orderedSpeed * 0.3f, 1.0f, 4.0f);
+                const float stop[3] {at[0] + d.dir[0] * run, at[1], at[2] + d.dir[1] * run};
+                NavPos navPos {};
+                if (d.action && ProjectNav(agent, stop, &navPos)) {
+                    ++d.orders;
+                    if (!(ActionRunning(d.action) && CallRetarget(d.action, d.target, &navPos, std::clamp(d.orderedSpeed, 0.8f, maxSpeed), facing))) {
+                        ReleaseFormOrder(d, true);
+                        if (CallPushMoveTo(agent, &navPos, 1.5f, &d.action, &d.target, facing)) {
+                            ++d.pushes;
+                        }
+                    }
+                    std::memcpy(d.stopAt, stop, sizeof(stop));
+                    d.orderedSpeed = 0.0f;
+                    d.orderedAt    = now;
+                }
+                else {
+                    ReleaseFormOrder(d, true);
+                }
+                return;
+            }
+            if (d.action && (!ActionRunning(d.action) || Horizontal(at, d.stopAt) < 0.8f || now - d.orderedAt > 3.0)) {
+                ReleaseFormOrder(d, true);
+            }
+            // Left far from its standing player (a slow walk under the start speed, a short hop): blended
+            // back, no order.
+            if (!d.action && lag > behind + 4.0f) {
+                const float home[3] {player[0] - behind * facing[0], player[1], player[2] - behind * facing[2]};
+                const float k = 1.0f - std::exp(-dt / kFormEase);
+                float placed[3];
+                for (int i = 0; i < 3; ++i) {
+                    placed[i] = at[i] + (home[i] - at[i]) * k;
+                }
+                d.correction += Horizontal(placed, at);
+                CallPlace(agent, placed, &heading);
+            }
+        }
+
         void DropHumanOrder() {
+            ResetFormDrive(gFormDrive);
             if (gHuman.target) {
                 gRelease(gHuman.target);
             }
@@ -2583,6 +2802,13 @@ namespace AvatarMP::Game {
             }
             std::memcpy(gHuman.lastNavi, navi, sizeof(navi));
             gHuman.lastAt = now;
+            if (gHuman.form.load()) {
+                // A ground form: placed with the Na'vi every tick, its gait from move orders (DriveForm).
+                float naviHeading = 0.0f;
+                ReadFloat(me + 0xA0, &naviHeading);
+                DriveForm(gFormDrive, agent, navi, naviHeading, gHuman.velocity, gHuman.behind.load(), gHuman.maxSpeed.load(), 0);
+                return;
+            }
             const float distance = Horizontal(human, navi);
             {
                 static double tracedAt = 0.0;
@@ -2780,7 +3006,19 @@ namespace AvatarMP::Game {
         return RecordAlive(record) ? AgentOf(record) : 0;
     }
 
+    void DriveFormNpcTo(uint64_t key, uintptr_t record, const NpcPose &pose, float behind, float maxSpeed) {
+        const uintptr_t agent = RecordAlive(record) ? AgentOf(record) : 0;
+        if (!agent) {
+            return;
+        }
+        DriveForm(gFormDrives[key], agent, pose.position, pose.heading, pose.velocity, std::clamp(behind, 0.5f, 6.0f), std::clamp(maxSpeed, 1.0f, 30.0f), key & 0x000FFFFFFFFFFFFFull);
+    }
+
     void ForgetNpcDriver(uint64_t key) {
+        if (const auto form = gFormDrives.find(key); form != gFormDrives.end()) {
+            ResetFormDrive(form->second);
+            gFormDrives.erase(form);
+        }
         const auto found = gNpcDrivers.find(key);
         if (found == gNpcDrivers.end()) {
             return;

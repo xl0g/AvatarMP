@@ -47,6 +47,9 @@ namespace AvatarMP::Game {
     void SetFormFollowLift(float metres);
     // A client agent's drawn height (metres, highest bone minus lowest; 0 when its pose is not read).
     float DrawnHeight(uintptr_t agent);
+    // A named animation variable of a client NPC agent (its NPC variable object): the value's address, 0
+    // when it has none. Read it guarded.
+    uintptr_t NpcVariableAddress(uintptr_t agent, const char *name);
     // An agent's (server or client) phantom bodies taken out of the physics world, as for the follower.
     void DisableFollowerPhantoms(uintptr_t agent);
     // Game's server thread, every tick.

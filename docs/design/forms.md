@@ -16,9 +16,10 @@ The human's path (docs/re/play_as_human.md, user-verified 2026-12-10) generalise
 1. **Spawn.** The config is spawned on the client's in-process game server by the human player code
    (`SetHumanPlayer(true, config)` + `RespawnHumanPlayer`), next to the Na'vi. No human parts are
    written for a form (`SetHumanPlayerLook({})`): a creature has no graph list to rewrite.
-2. **Drive (server thread).** Ground forms: the human's native move orders (`CallPushMoveTo` /
-   `CallRetarget` to a goal half a second ahead of the Na'vi), with the form's top speed and its goal
-   kept `behind` metres back (its body's size, so the bodies do not overlap); teleported 8 m behind.
+2. **Drive (server thread).** Ground forms (non-humanoid): `DriveForm` (section 10): the server agent
+   placed `behind` metres behind the Na'vi every tick (blended, `CallPlace`, which keeps the move
+   request), its gait from a native move order kept ahead of the Na'vi at its speed; teleported only
+   on a 40 m jump. Humanoid forms keep the human's move orders (teleported 8 m behind).
    The form's server agent has its phantom bodies taken out every tick (`DisableFollowerPhantoms`): a
    thanator beside us pushed our character. Every form's NPC is **tamed** every tick (`TameFormNpc`,
    section 7): brain off, DoNothing order, the player's faction. Flying forms: no move orders; the agent is placed on the
@@ -30,7 +31,7 @@ The human's path (docs/re/play_as_human.md, user-verified 2026-12-10) generalise
    Na'vi is hidden (visibility hook, render hook), the ground snap skips the replica, the camera hook
    is on with the form's ratios (then from its measured size, section 8), the capsule is resized. **No bone retarget**: the replica's own
    graph is untouched (no aim, speed or weapon variables held), it plays its own locomotion from the
-   move orders. 25 s without a replica: back to the Na'vi.
+   move orders' motion plan (section 10). 25 s without a replica: back to the Na'vi.
 4. **Humanoid forms** (`human_*` that are not AMP suits or vehicles, `rda_soldier_*`): the human path
    exactly (`retarget <replica> local 0.72`, `s rfollow human me`, `retarget switch weaponhand on`,
    `capsule human on 0.667 0.75`), only the replica found by entity instead of by registered look.
@@ -121,8 +122,8 @@ Each receiving game (`SetNativeForms` from `Application::SyncPlayers`, `_nativeP
   Na'vi (a malicious client cannot make others spawn arbitrary data; it can make them spawn any
   NPC config, which `form` allows anyway).
 - Server thread (`FormsServerTick`): the config spawned at the player's shown pose, driven there by
-  the world NPC driver (`DriveNpcTo`, the human follow's move orders, teleport when 8 m off) for
-  ground forms; placed (+hover on foot) and `DriveFormFlight` for flying ones; phantoms out; despawned
+  `DriveFormNpcTo` (section 10, same driver as ours, on the replicated pose and velocity) for ground
+  forms; placed (+hover on foot) and `DriveFormFlight` for flying ones; phantoms out; despawned
   when the player leaves or changes form. A config that fails to spawn is retried every 10 s.
 - Main thread (`FormsFrame`): the form's replica found by entity, laid over the player's own character
   replica (`ReplicaOfPlayer`) before and after each of its animation updates (`FormsBefore/AfterUpdate`
@@ -233,6 +234,7 @@ derives, from the game's own values every frame (so aiming, sprint and the other
 
 ## 9. Open points
 
+- Ground forms placed with the player and animated by the plan (section 10): not yet run.
 - Not yet run (2026-12-11): the brain switch on wildlife (idle when stopped is expected from its own
   graph, as for the human whose order is given back), the AMP's faction, the size camera.
 - Riding with a flying form, our own ikran is hidden under it (`LocalMountAgent` through the parked
@@ -242,3 +244,63 @@ derives, from the game's own values every frame (so aiming, sprint and the other
 - The Human.play human's parts are not replicated: others see `human_resistance_male`'s own look.
 - Forms take damage and hits as NPCs on other games? Only the player's hidden character is the
   PvP target (pvp.cpp); hits land on its (hidden) capsule, not on the form's body.
+
+## 10. Ground forms: placed with the player, animated by the plan (2026-12-11)
+
+**Live result before (2026-12-11, `form hexapede`, tamed).** "Not smooth at all, no animation
+transitions." Trace: the hexapede's server agent, driven only by move orders, trailed the running Na'vi
+by 4-8 m and was teleported ("8.2 m behind: teleported") every 1-2 s; stopping worked.
+
+**Why [code, docs/re/human_animation.md 0-2; inferred for the replans].** An NPC replica's locomotion
+(walk/trot/run clips, starts, stops, move-turns and their blends) is played from the **motion plan** the
+server's movement component builds for a move request and replicates; with no request the graph stays
+in its Idle segment, and variables we write do not start a gait (the human puppet "idled and slid",
+2026-11-18). `CallTeleport` (movement vfunc +0xC8) **cancels the request**: each teleport dropped the
+plan and the next order planned anew from a standstill, so the replica popped to idle and restarted
+its start clip every 1-2 s. The lag itself: the creature's plan accelerates and turns at its own rate
+and the old order speed only caught up with a gap. Retargeting every tick (the human's way) also asked
+for a new plan every tick. The client replica's *position* was never the problem: it is laid on the
+Na'vi every frame (section 1.3).
+
+**Choice.** Of the options (drive the replica's animation variables like the mount copies; raise the
+order speed and lead; place the server agent and keep the plan), only the plan gives the native
+blending: mounts are animated by copying a block of variables from a game where the mount is ridden
+natively, which a form has nowhere. Raising speed/lead alone leaves the lag (the plan's acceleration
+and turns) and the teleports. So the server agent is now **placed with its player every tick** with
+`CallPlace` (`SetPosition` + `SetHeading` + the path follower's pose `mc+0x248/+0x254` + matrix sync),
+which does **not** cancel the request [code], and the order only feeds the plan.
+
+**`DriveForm` (server_world.cpp; ours from `UpdateHumanPlayer`, the others' from `DriveFormNpcTo`).**
+Per tick, from the player's position, heading and smoothed velocity:
+- moving (> 0.6 m/s, standing again under 0.3 m/s): the agent blended (time constant 0.12 s) towards
+  `behind` m behind the player along its way (no heading: the plan turns it); its order's goal
+  `max(0.8 s x speed, 3 m)` ahead of the player, speed = the player's (0.8 to the form's top speed, the
+  placement makes up the rest), no facing. Re-planned (`CallRetarget`) only when the goal comes within
+  `behind + lead/2`, the way turns by > 20 degrees or the speed changes by > 15 % (at most every 0.15 s);
+  a new order (`CallPushMoveTo`) only when none runs. A goal off the nav-mesh: a nearer one, else
+  placement alone;
+- stopping: one order to a point 1-4 m ahead on its way (0.3 s at its last speed), ending facing as the
+  player faces (its native stop), given back (unlocked) once there, ended, or after 3 s, so that it
+  idles natively. Standing, it is not placed, but blended back when more than `behind` + 4 m off;
+- teleported only for a jump of 40 m or 12 m in height (fast travel, respawn).
+
+**Trace (once a second).** Server: `form drive: our form L m from its player (max M), player S m/s
+moving|stopped|standing, order O m/s (action A state N), X orders (Y new), P plans, T teleports,
+placed C m/s` (C: how much the placement corrects per second; near 0 = the plan moves it by itself;
+P: request ids seen, i.e. plans the game made). Client: `form anim: <config> replica R: MovementSpeed,
+IdealSpeed, NPC Speed (1 idle, 2 walk, 3 run, 4 sprint), RateOfTurn, MotionEventType`.
+
+**Live checks.** `form hexapede`, then walk, run, sprint, stop, turn while running:
+1. `form drive` lag stays about `behind` (1.2 m), `teleports 0`; `plans` a few per second while running,
+   not one per tick (30); `placed` well under the speed (the plan moves it).
+2. `form anim`: IdealSpeed / NPC Speed follow the gait (walk -> run), MovementSpeed close to the
+   player's speed; on stop MotionEventType changes and NPC Speed goes to idle.
+3. Visually: start, run, stop clips blend; no pop every 1-2 s. If each retarget restarts the gait
+   (`plans` high and the legs reset), raise the retarget thresholds (`kFormLeadSeconds`, the 0.94 cosine);
+   if the plan fails (`action ... state 0/1` with `new` counting up every second) the placement is
+   fighting the follower: the same with `CallPlace` only every few ticks.
+4. `form thanator` (big, 15 m/s), `form amp` (8 m/s): the same lines; a slower top speed shows as a
+   larger `placed`.
+5. Two clients: the other's form (`player N's form` lines) the same.
+Known limits: turning in place is drawn as the Na'vi's heading (the replica is laid with it), not a
+turn clip; jumps and climbs are the Na'vi's own (the form is placed on it, no clip).
