@@ -7,6 +7,8 @@
 //   Character.getCatalog()         the Na'vi's customization groups: [{slot, name, outfit, items: [{id, label}]}]
 //   Character.getLook()            {known, male, face[18], chosen: {slot: item id}}
 //   Character.setLook(look, share) worn at once; share (default true): kept and sent to everyone else
+//   Character.setForm(name, {flying, scale}?)  play an NPC config (or "amp", "hexapede", "banshee"...) instead of
+//                                  the Na'vi; null: the Na'vi (docs/design/forms.md). Character.getForm(): its name or null
 //   Human.getParts()               the human parts the game has loaded: {skin, top, bottom, mask, hair}
 //   Human.play(parts)              play as a human wearing these parts (docs/re/human_looks.md)
 //   Human.stop()                   back to the Na'vi

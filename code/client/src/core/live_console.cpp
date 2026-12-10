@@ -8,6 +8,7 @@
 #include "game/asset_override.h"
 #include "game/camera.h"
 #include "game/human_look.h"
+#include "game/forms.h"
 #include "game/hud.h"
 #include "game/keep_store.h"
 #include "game/mounts.h"
@@ -779,6 +780,8 @@ namespace AvatarMP::Core::LiveConsole {
   chars                       remote characters: cN server agent, rN replica, pN player id
   census [radius]             the client's animated agents around us (NPCs, wildlife, players), by config
   human on|follow [config] | human off   play as a human walked natively where our hidden Na'vi goes
+  form <config|alias> [flying|ground] [scale] | form off | form   play an NPC config instead of the Na'vi
+                              (aliases: amp hexapede viperwolf thanator banshee samson...; docs/design/forms.md)
   retarget <target> <source> [scale] | retarget off   the runtime retarget test (client agents)
   s rfollow <server target> <server source> | off      the human follows us, Na'vi hidden (run human: all of it)
   s walk <metres> <m/s>       the test NPC walks ahead by itself (native move order)
@@ -1587,6 +1590,33 @@ if (words.size() > 3 && words[1] == "lift") {
                     return fail();
                 }
                 Out("  %s", Game::SetAgentVisible(static_cast<uintptr_t>(agent), words[2] == "on") ? "done" : "failed");
+            }
+            else if (cmd == "form") {
+                // form <config> [flying|ground] [scale] | form off | form: play a creature, an AMP suit, an
+                // aircraft... instead of the Na'vi (game/forms.h); no argument: what is played, ours and others'.
+                if (words.size() > 1 && (words[1] == "off" || words[1] == "navi")) {
+                    Game::StopForm();
+                    Out("  back to the Na'vi");
+                }
+                else if (words.size() > 1) {
+                    int flying  = -1;
+                    float scale = 0.0f;
+                    for (size_t i = 2; i < words.size(); ++i) {
+                        if (words[i] == "flying" || words[i] == "fly") {
+                            flying = 1;
+                        }
+                        else if (words[i] == "ground") {
+                            flying = 0;
+                        }
+                        else {
+                            scale = std::strtof(words[i].c_str(), nullptr);
+                        }
+                    }
+                    Out("  %s", Game::PlayForm(words[1], flying, scale).c_str());
+                }
+                for (const auto &info : Game::FormsInfo()) {
+                    Out("  %s", info.c_str());
+                }
             }
             else if (cmd == "humanlook") {
                 // humanlook off: back to the Na'vi from Human.play / F8 (game/human_look.h).

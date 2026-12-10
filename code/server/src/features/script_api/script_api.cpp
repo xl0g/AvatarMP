@@ -21,6 +21,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -151,6 +152,7 @@ namespace AvatarMP::Features::ScriptApi {
             float maxHealth = 0.0f;
             std::string nickname;
             std::string weapon; // the type GUID in hex of the weapon they hold, empty when none
+            std::string form;   // the NPC config they play instead of their Na'vi, empty for the Na'vi
         };
 
         PlayerState Fill(const Shared::Entities::PlayerEntity &player, uint64_t id) {
@@ -165,6 +167,7 @@ namespace AvatarMP::Features::ScriptApi {
             if (player.weapon.present) {
                 out.weapon = Hex(player.weapon.type, sizeof(player.weapon.type));
             }
+            out.form.assign(player.form.config, strnlen(player.form.config, sizeof(player.form.config)));
             return out;
         }
 
@@ -613,6 +616,42 @@ namespace AvatarMP::Features::ScriptApi {
             GiveOne(args, "Players.giveAmmo", true);
         }
 
+        // Players.setForm(player, name | null, {flying, scale}?) (docs/design/forms.md): the player's game plays
+        // that NPC config (or a short name: "amp", "hexapede", "banshee", "samson"...) instead of the Na'vi;
+        // null: the Na'vi. The game checks the name against its config database; what it plays comes back
+        // replicated (Players.getForm), and every other game shows it.
+        void SetForm(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 2 || !(args[1]->IsNullOrUndefined() || args[1]->IsString())) {
+                Throw(isolate, "Players.setForm: expected (player, name | null, {flying, scale}?)");
+                return;
+            }
+            const std::string name = args[1]->IsString() ? Text(isolate, args[1]) : std::string();
+            if (name.size() > 63 || !std::all_of(name.begin(), name.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '\''; })) {
+                Throw(isolate, "Players.setForm: a config name is up to 63 characters of [A-Za-z0-9_']");
+                return;
+            }
+            const auto player = Target(args, "Players.setForm");
+            if (!player || !HasGame(*player)) {
+                args.GetReturnValue().Set(false);
+                return;
+            }
+            auto context = isolate->GetCurrentContext();
+            auto list    = v8::Array::New(isolate, 2);
+            list->Set(context, 0, name.empty() ? v8::Null(isolate).As<v8::Value>() : args[1]).Check();
+            list->Set(context, 1, args.Length() > 2 && args[2]->IsObject() ? args[2] : v8::Object::New(isolate).As<v8::Value>()).Check();
+            SendCommand(*player, "form", Stringify(isolate, list));
+            args.GetReturnValue().Set(true);
+        }
+
+        // Players.getForm(player) -> the NPC config they play (as their game reports it), or null for the Na'vi.
+        void GetForm(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            args.GetReturnValue().SetNull();
+            if (const auto player = Target(args, "Players.getForm"); player && !player->form.empty()) {
+                args.GetReturnValue().Set(Str(args.GetIsolate(), player->form));
+            }
+        }
+
         // Players.setTeam(player, team | null): kept by the server for this connection.
         void SetTeam(const v8::FunctionCallbackInfo<v8::Value> &args) {
             v8::Isolate *isolate = args.GetIsolate();
@@ -1034,6 +1073,8 @@ namespace AvatarMP::Features::ScriptApi {
         Set(isolate, players, "setTeam", SetTeam);
         Set(isolate, players, "getTeam", GetTeam);
         Set(isolate, players, "inTeam", InTeam);
+        Set(isolate, players, "setForm", SetForm);
+        Set(isolate, players, "getForm", GetForm);
 
         auto world = Global(isolate, global, "World");
         Set(isolate, world, "spawnProp", SpawnProp);

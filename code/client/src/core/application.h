@@ -40,6 +40,10 @@ namespace AvatarMP::Core {
         bool IsPlayingHuman() const {
             return _humanShown;
         }
+        // A form (game/forms.h) took over from the human: it is no longer shown.
+        void ForgetHuman() {
+            _humanShown = false;
+        }
 
         void OnConnectionFinalized(float serverTickRate) override;
         void OnConnectionClosed() override;

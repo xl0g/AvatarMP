@@ -10,6 +10,7 @@
 #include "game/inventory_watch.h"
 #include "game/server_world.h"
 #include "game/human_look.h"
+#include "game/forms.h"
 #include "game/local_player.h"
 #include "game/map_teleport.h"
 #include "game/player_clone.h"
@@ -213,6 +214,48 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(ok);
         }
 
+        // --- Forms (game/forms.h, docs/design/forms.md) ---
+
+        // Character.setForm(name | null, {flying, scale}?) -> a line saying what happens: an NPC config (or
+        // a short name: "amp", "hexapede", "banshee"...) played instead of the Na'vi; null or "": the Na'vi.
+        void SetForm(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 1 || args[0]->IsNullOrUndefined() || (args[0]->IsString() && args[0].As<v8::String>()->Length() == 0)) {
+                Game::StopForm();
+                args.GetReturnValue().Set(v8::String::NewFromUtf8Literal(isolate, "back to the Na'vi"));
+                return;
+            }
+            if (!args[0]->IsString()) {
+                Throw(isolate, "Character.setForm: expected (name | null, {flying, scale}?)");
+                return;
+            }
+            const v8::String::Utf8Value name(isolate, args[0]);
+            const auto options = args.Length() > 1 && args[1]->IsObject() ? ToJson(isolate, args[1]) : nlohmann::json::object();
+            int flying         = -1;
+            float scale        = 0.0f;
+            if (const auto it = options.find("flying"); it != options.end() && it->is_boolean()) {
+                flying = it->get<bool>() ? 1 : 0;
+            }
+            if (const auto it = options.find("scale"); it != options.end() && it->is_number()) {
+                scale = std::clamp(it->get<float>(), 0.0f, 4.0f);
+            }
+            const std::string line = Game::PlayForm(*name ? *name : "", flying, scale);
+            if (auto *app = gApplication.get(); app && Game::FormActive()) {
+                app->ForgetHuman(); // the form took over from Human.play (PlayForm let the human go)
+            }
+            args.GetReturnValue().Set(v8::String::NewFromUtf8(isolate, line.c_str()).ToLocalChecked());
+        }
+
+        // Character.getForm() -> the config played, or null for the Na'vi.
+        void GetForm(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            const std::string config = Game::CurrentFormConfig();
+            if (config.empty()) {
+                args.GetReturnValue().SetNull();
+                return;
+            }
+            args.GetReturnValue().Set(v8::String::NewFromUtf8(args.GetIsolate(), config.c_str()).ToLocalChecked());
+        }
+
         // --- Human ---
 
         void GetParts(const v8::FunctionCallbackInfo<v8::Value> &args) {
@@ -371,7 +414,7 @@ namespace AvatarMP::Core::ScriptNatives {
 
     void Register(v8::Isolate *isolate, v8::Local<v8::Context> context) {
         Object(isolate, context, "Character", {{"isReady", Guarded<IsReady>}, {"getCatalog", Guarded<GetCatalog>}, {"getLook", Guarded<GetLook>}, {"setLook", Guarded<SetLook>},
-            {"getItemColors", Guarded<GetItemColors>}, {"setItemColors", Guarded<SetItemColors>}});
+            {"getItemColors", Guarded<GetItemColors>}, {"setItemColors", Guarded<SetItemColors>}, {"setForm", Guarded<SetForm>}, {"getForm", Guarded<GetForm>}});
         Object(isolate, context, "Human", {{"getParts", Guarded<GetParts>}, {"play", Guarded<Play>}, {"stop", Guarded<Stop>}, {"isPlaying", Guarded<IsPlaying>}});
         Object(isolate, context, "Camera", {{"portrait", Guarded<Portrait>}});
         Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});

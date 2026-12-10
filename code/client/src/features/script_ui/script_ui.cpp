@@ -4,6 +4,7 @@
 
 #include "core/trace.h"
 #include "game/appearance.h"
+#include "core/live_console.h"
 #include "game/camera.h"
 #include "game/player_clone.h"
 
@@ -11,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -349,6 +351,32 @@ namespace AvatarMP::Features::ScriptUi {
             }
             if (op == "give") {
                 Give(args);
+                return;
+            }
+            if (op == "form") {
+                // Players.setForm (docs/design/forms.md): [name | null, {flying, scale}?], played by our game. Run as
+                // the console's `form` on the main thread (this handler may not be on it).
+                std::string line = "form off";
+                if (!args.empty() && args[0].is_string() && !args[0].get<std::string>().empty()) {
+                    const std::string name = args[0].get<std::string>();
+                    if (name.size() > 63 || !std::all_of(name.begin(), name.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '\''; })) {
+                        Core::Trace("script ui: form: '%s' refused", name.c_str());
+                        return;
+                    }
+                    line = "form " + name;
+                    if (args.size() > 1 && args[1].is_object()) {
+                        if (const auto it = args[1].find("flying"); it != args[1].end() && it->is_boolean()) {
+                            line += it->get<bool>() ? " flying" : " ground";
+                        }
+                        if (const auto it = args[1].find("scale"); it != args[1].end() && it->is_number()) {
+                            char scale[32];
+                            std::snprintf(scale, sizeof(scale), " %.3f", std::clamp(it->get<double>(), 0.0, 4.0));
+                            line += scale;
+                        }
+                    }
+                }
+                Core::LiveConsole::Submit(line);
+                Core::Trace("script ui: %s (server)", line.c_str());
                 return;
             }
             if (op.rfind("ui.", 0) == 0) {

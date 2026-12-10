@@ -1148,6 +1148,10 @@ namespace AvatarMP::Game {
         gLocal.ridingKnown = mount.mounted && ReadRidingState(agent, mount.type, gLocal.riding) ? 1 : 0;
     }
 
+    uintptr_t LocalMountAgent() {
+        return gLocalMountAgent.load(std::memory_order_relaxed);
+    }
+
     bool IsLocalMount(uintptr_t agent) {
         return agent && agent == gLocalMountAgent.load(std::memory_order_relaxed);
     }

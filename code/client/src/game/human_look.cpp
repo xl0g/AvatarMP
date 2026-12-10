@@ -1,6 +1,7 @@
 #include <utils/safe_win32.h>
 
 #include "human_look.h"
+#include "forms.h"
 #include "server_world.h"
 
 #include "core/crash.h"
@@ -337,11 +338,13 @@ namespace AvatarMP::Game {
         for (const auto &part : parts) {
             list += " " + part;
         }
-        if (gHumanUp && gHumanAttached && list == gHumanParts) {
+        // A form played (game/forms.h): its follow, capsule and camera let go, and the NPC made again as the human.
+        const bool fromForm = YieldFormToHuman();
+        if (gHumanUp && gHumanAttached && list == gHumanParts && !fromForm) {
             return;
         }
         // New clothes on a human already up: made again with them (the Na'vi stays hidden meanwhile).
-        const bool respawn = gHumanUp && list != gHumanParts;
+        const bool respawn = (gHumanUp && list != gHumanParts) || fromForm;
         // The follow and the retarget let go of the old replica before it is taken down.
         std::string script;
         if (gHumanUp) {
@@ -358,6 +361,21 @@ namespace AvatarMP::Game {
         gHumanParts    = list;
         Core::LiveConsole::Submit(script + AttachScript());
         Core::Trace("human look: play as a human with%s%s", list.c_str(), respawn ? " (made again)" : "");
+    }
+
+    bool ReleaseHumanForForm() {
+        if (!gHumanUp) {
+            return false;
+        }
+        gHumanUp       = false;
+        gHumanAttached = false;
+        gHumanParts.clear();
+        Core::Trace("human look: a form takes over from the human");
+        return true;
+    }
+
+    std::string PlayedHumanConfig() {
+        return gHumanUp ? kHumanConfig : std::string();
     }
 
     // Back to the Na'vi: the human goes (made again on the next Human.play, ~2.5 s).

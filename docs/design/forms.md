@@ -1,0 +1,173 @@
+# Forms: playing an NPC config instead of the Na'vi (2026-12-10)
+
+A player can play any NPC config of the game in place of their Na'vi: creatures (hexapede, viperwolf,
+thanator...), the RDA AMP suit, flying ones (wild banshee, samson, scorpion, dragon), humans and other
+Na'vi, the way FiveM players pick a "ped model". The server decides (`Players.setForm`), as for looks.
+
+Code: `code/client/src/game/forms.{h,cpp}` (spec table, local form, remote forms), the human player
+machinery it reuses (`server_world.cpp` "human player" section, `SetHumanPlayerMotion`), the follow
+(`retarget.cpp` `SetFormFollow`, `SetFormFollowLift`), `human_capsule.cpp` (any ratios now),
+`human_camera.cpp` (`SetHumanCameraScale`). Wire: `Shared::Entities::PlayerForm` on `PlayerEntity`.
+
+## 1. How a form is played (local player)
+
+The human's path (docs/re/play_as_human.md, user-verified 2026-12-10) generalised:
+
+1. **Spawn.** The config is spawned on the client's in-process game server by the human player code
+   (`SetHumanPlayer(true, config)` + `RespawnHumanPlayer`), next to the Na'vi. No human parts are
+   written for a form (`SetHumanPlayerLook({})`): a creature has no graph list to rewrite.
+2. **Drive (server thread).** Ground forms: the human's native move orders (`CallPushMoveTo` /
+   `CallRetarget` to a goal half a second ahead of the Na'vi), with the form's top speed and its goal
+   kept `behind` metres back (its body's size, so the bodies do not overlap); teleported 8 m behind.
+   The form's server agent has its phantom bodies taken out every tick (`DisableFollowerPhantoms`): a
+   thanator beside us pushed our character. Flying forms: no move orders; the agent is placed on the
+   Na'vi (raised by `hover` while the Na'vi is on foot) and `DriveFormFlight` sets its flight state
+   (section 3).
+3. **Attach (main thread, `FormsFrame`).** Once the form's client replica is animated
+   (`AnimatedAgentOfEntity(server agent, our Na'vi)`), `SetFormFollow(replica, our Na'vi, server
+   agent)`: the replica is placed on the Na'vi before and after each of its animation updates, the
+   Na'vi is hidden (visibility hook, render hook), the ground snap skips the replica, the camera hook
+   is on with the form's ratios, the capsule is resized. **No bone retarget**: the replica's own
+   graph is untouched (no aim, speed or weapon variables held), it plays its own locomotion from the
+   move orders. 25 s without a replica: back to the Na'vi.
+4. **Humanoid forms** (`human_*` that are not AMP suits or vehicles, `rda_soldier_*`): the human path
+   exactly (`retarget <replica> local 0.72`, `s rfollow human me`, `retarget switch weaponhand on`,
+   `capsule human on 0.667 0.75`), only the replica found by entity instead of by registered look.
+   The Human.play human itself is unchanged (`PlayHumanWithLook`), except that it first takes over
+   from a form (`YieldFormToHuman`: the NPC is made again as the human).
+5. **Back to the Na'vi** (`form off`, `Character.setForm(null)`): follow off, retarget off, capsule
+   back, camera ratios back to the human's, human motion values back, the NPC despawned.
+
+A form replaces a human and a human replaces a form, both directions without a relaunch.
+
+## 2. Playable configs
+
+All 1809 NPC configs of the game are listed in `docs/re/npc_configs.txt` (GUID, address, name; the
+client reads the same database at runtime: `NpcConfigNames()`, the console's `form` checks names
+against it). Small fauna (butterflies, fish, small birds) are **not NPC configs**: they are ambient
+flock systems, nothing to spawn as a form.
+
+Kinds and the values `FormSpecFor` gives them (capsule = ratios of the Na'vi's stand/crouch capsule,
+camera = ratios of the game's third-person distance / anchor height / shoulder; clamps: capsule height
+0.35-1.3, radius 0.5-2.0, camera distance 0.5-3.0, height 0.3-2.5). `form <config> <scale>` overrides
+capsule and camera with one factor.
+
+| Kind | Configs (examples; alias) | Ground / flying | Humanoid | Capsule h / r | Camera d / h / sh | Speed, behind, hover |
+|---|---|---|---|---|---|---|
+| Human | `human_resistance_male` (`human`), `human_resistance_*`, `rda_soldier_grunt` (`soldier`), `rda_soldier_*`, `human_soldier_amppilot` | ground | yes (retarget) | 0.667 / 0.75 | 1.0 / 0.65 / 0.85 | 6.5 m/s, 1 m |
+| AMP suit | `human_ampsuit` (`amp`), `human_ampsuit_light/_rifleman/_grenadier/_shotgun/_flamethrower/_toxic`, `rda_ampsuit_*` (209 configs), `dlc_resistance_ampsuit`, `prototype_amp_light` | ground | no | 1.15 / 1.6 | 1.35 / 1.2 / 1.2 | 8 m/s, 2 m |
+| Small ground | `wildlife_hexapede` (`hexapede`), `wildlife_viperwolf` (`viperwolf`), `wildlife_meerdeer`, `wildlife_hyperdeer`, `wildlife_landbat`, `wildlife_hovercheetah`, `wildlife_crawler_chameleon`, any `_young` | ground | no | 0.55 / 0.9 | 0.8 / 0.45 / 0.4 | 12 m/s, 1.2 m |
+| Big ground | `wildlife_thanator` (`thanator`), `wildlife_direhorse` (`direhorse`), `wildlife_sturmbeest` (`sturmbeest`), `wildlife_hammerhead`, `wildlife_mastodon`, `wildlife_bully`, `wildlife_armoredprey`, `wildlife_zakru_*`, `wildlife_gentlegiant`, `wildlife_soundcolossus` | ground | no | 1.0 / 1.8 | 1.6 / 1.1 / 0.9 | 15 m/s, 3 m |
+| Flying creature | `wildlife_banshee_donothing` (`banshee`, `ikran`), `wildlife_banshee*` (58), `dlc*_wildlife_banshee_*`, `wildlife_aerialpredator*`, `wildlife_tetrapteron_*`, `wildlife_windray*`, `wildlife_chiroptera*`, `wildlife_medusa_*` | flying | no | 1.0 / 1.3 | 1.7 / 1.25 / 0.5 | 20 m/s, 2.5 m, hover 2.5 m |
+| Aircraft | `rda_samson` (`samson`), `rda_samson_*`, `dlc_resistance_samson_*`, `rda_scorpion` (`scorpion`), `rda_scorpion_*`, `rda_dragon` (`dragon`), `rda_wyvern_*`, `human_samson`, `human_scorpion`, `human_dragon`, `human_helicopter`, `human_flying_base` | flying | no | 1.0 / 1.6 | 2.6 / 1.8 / 0 | 25 m/s, 4 m, hover 5 m |
+| Na'vi NPCs | `navi_rainforest_*`, `avatar_*` (355 with `navi_`) | ground | no (same skeleton, own animation) | 1 / 1 | 1 / 1 / 1 | 12 m/s, 1.5 m |
+| Others | `rda_hellhound_*`, `rda_skelsuit_*`, turrets, weak points (`*_weakpoint_npc`), test dummies | ground (defaults) | no | 1 / 1 | 1 / 1 / 1 | not recommended |
+
+Prefer the passive variants: `wildlife_banshee_donothing`, `*_friendly`, `*_no_aggro`. A hostile
+config (`*_feral`, `*_legendary_territorial`, combat AMP suits) keeps its AI under our move orders
+and may attack the Na'vi it follows or other players (to check live: whether our locked move order
+keeps its combat AI out; otherwise a faction or a "donothing" behaviour must be set, section 6).
+Avoid `*_weakpoint_npc`, turrets, `*_dead`/`*_dying`, `*_codex` (UI models) and bosses.
+
+## 3. Flying forms
+
+Static RE (2026-12-10, old build decompiled, new-build RVAs spot-checked; nothing run in game yet).
+
+**What puts an NPC in flight [code, high].** One byte, `*(u8*)(*(agent+0x1A0)+2)` (1 flying), set at
+spawn by `CreateNpcAgent` from the config, and by take-off/landing; it is replicated to the client
+(NPC block receiver, field +0x48). The take-off action's Update (old `0x141344050`) switches to flight
+with: the flag 1, `SetNavLayer(npc+0x370, &1)` (`npc = *(agent+0x690)`, new `0x141F658E0`, writes
+`+0x2438`: 0 ground, 1 flying), and the spawn record's layer `rec+0xF8 = 1` (`AgentToRecord`, new
+`0x140D7A420`). Landing state `*(int*)(*(npc+0x58)+0x160)`: 0 not set, 1 landing, 2 grounded,
+3 hovering, 4 take-off (replicated as `NPCLandingState`).
+
+**How it is animated [code, high].** On the client, the NPC controller (vtable `0x1462952B8`) moves a
+wild banshee into its `NPCFlyingUnMounted` context (id 0x15, vtable `0x146295E00`, transition
+condition new `0x143B010C0`) when the replica's flag is set and it is not ridden. That context's
+Update (new `0x143AEABD0`) writes `FlyingStateMode`, `NPC Speed`, the wing flaps (from the speed it
+measures), `PitchVelocity` and `MoveDirection` every frame, and the usual locomotion writer adds
+`MovementSpeed`/`RateOfTurn`. So the placement we already do every frame is its input: no variable
+written by us. Aircraft (config `+0x210 == 0x1A`) get the "Flying Rotary" context (id 0x16), whose
+Update does nothing: their rotors are not animation variables (open).
+
+**What the code does.** `DriveFormFlight` (server thread, every tick after `PlaceAgent`) does the
+take-off action's three writes whenever the flag is 0. On the client, the form's replica (ours and the
+remote ones) gets its flag held at 1 before each animation update (`HoldReplicaFlying`), against a
+replication frame writing 0. Move orders are not used for flyers: the VA move order (old `0x14125DEF0`)
+flies with the plain `PushMoveTo` once the layer is 1, but it would animate only the server agent;
+`PushFlyTakeOff`/`PushFlyLanding` (new `0x1409C3F20`/`0x1409C3580`) exist and are not used.
+
+**Live checks.** (1) the replica's context (`ctrl+0x1C0`) becomes `0x146295E00` and flaps play;
+(2) the flag does not flicker; (3) pitch/roll visible by itself, or `RollAngle` (+0xB14) / `MountPitch`
+(+0xA94) must be written, e.g. copied from our ridden ikran (its writer new `0x14413EC50`); (4) the
+samson/scorpion/dragon `+0x210` values and their rotors; (5) a landing state (4 then 1) for clean
+air/ground switches. The variable list is in the RE scratch notes (`NpcVariable` names:
+`FlyingStateMode`, `WingFlapProgress/Type`, `PitchVelocity`, `RollAngle`, `MountPitch`, `IsLanding`,
+`HeightToGround`, `NPCLandingState`, `AltitudeAboveLandingPoint`, `NPC Speed`, `IsGrounded`).
+
+## 4. Remote players and the wire
+
+`PlayerEntity` gains one owner-written field, `PlayerForm form` (72 bytes: a 64-byte config name, a
+flags byte with `kFlying`, a capsule scale), delta-serialized like `weapon` and `mount`: it costs
+nothing until it changes. The owner's game writes it every frame from `GetLocalForm()` (a form being
+spawned already counts; the Human.play human is sent as its config `human_resistance_male`, its parts
+not yet). A build without the field cannot talk to one with it: client and server move together, as
+for any `PlayerEntity` change. Recordings (`recording_service`) do not record it yet.
+
+Each receiving game (`SetNativeForms` from `Application::SyncPlayers`, `_nativePlayers` path):
+
+- `SanitizeForm`: a terminated name of `[a-z0-9_']` naming a config of its own database, else the
+  Na'vi (a malicious client cannot make others spawn arbitrary data; it can make them spawn any
+  NPC config, which `form` allows anyway).
+- Server thread (`FormsServerTick`): the config spawned at the player's shown pose, driven there by
+  the world NPC driver (`DriveNpcTo`, the human follow's move orders, teleport when 8 m off) for
+  ground forms; placed (+hover on foot) and `DriveFormFlight` for flying ones; phantoms out; despawned
+  when the player leaves or changes form. A config that fails to spawn is retried every 10 s.
+- Main thread (`FormsFrame`): the form's replica found by entity, laid over the player's own character
+  replica (`ReplicaOfPlayer`) before and after each of its animation updates (`FormsBefore/AfterUpdate`
+  from the animation hook), the player's character hidden (`SetReplicaHidden`); the character keeps
+  being driven by the existing remote movement (on-foot and flying blocks), so the form goes where it
+  goes. Up to 32 forms laid over at once.
+
+## 5. Entry points
+
+- Console: `form <config|alias> [flying|ground] [scale]`, `form off`, `form` (state, ours and the
+  others'). Aliases: `amp`, `hexapede`, `viperwolf`, `thanator`, `direhorse`, `sturmbeest`, `banshee`,
+  `ikran`, `samson`, `scorpion`, `dragon`, `human`, `soldier`; a bare kind name also tries `wildlife_`,
+  `rda_`, `human_` in front.
+- Client script: `Character.setForm(name | null, {flying, scale}?)` -> a line saying what happens;
+  `Character.getForm()` -> the config or `null`.
+- Server script: `Players.setForm(player, name | null, {flying, scale}?)` (`ScriptCommand "form"`, run
+  by the player's console on its main thread), `Players.getForm(player)` (the replicated field).
+
+## 6. Test plan (live, no relaunch: deploy the game module and the client, then the console)
+
+1. `form amp` - an AMP suit spawns beside us, within ~3 s the Na'vi disappears and the suit stands on
+   its place; walk, run, stop: the suit walks/runs with its own animation, no T-pose; the camera is
+   farther and higher; `capsule` shows the stand entry at ~1.15x. `form off`: the Na'vi is back, the
+   capsule entries 0/1 are the game's again (`capsule`), the camera is the game's.
+2. `form hexapede` - small capsule (`capsule`: ~0.55x), low close camera; walking under low branches.
+3. `form thanator` - nobody pushed (phantoms out); check whether it attacks anything (section 2).
+4. `form banshee` on foot - hovers 2.5 m above the Na'vi; then `summon 0` and fly the ikran: the
+   banshee is where we fly; does it show its flight animation (section 3)? `form samson`: same.
+5. Human after a form and back: `form amp`, then the human creator's "Play as this human" - the
+   human comes (made again), arms retargeted as before; `form hexapede` - the human goes, the hexapede
+   comes; `form off`.
+6. Two clients: client A `form thanator`; client B sees a thanator walking where A walks, A's Na'vi
+   hidden; A `form off`: B sees A's Na'vi again and the thanator gone. A on an ikran with
+   `form banshee`: B sees the banshee where A flies.
+7. Server: a resource calling `Players.setForm(p, "amp")`, `Players.getForm(p)` (-> `human_ampsuit`
+   a moment later), `Players.setForm(p, null)`.
+8. Reloads: a form up during a game module reload - the local form's NPC is despawned as the human's
+   is (Keep slots); remote forms' NPCs are not (TODO).
+
+## 7. Open points
+
+- Hostile AI under move orders (section 2).
+- Riding with a flying form, our own ikran is hidden under it (`LocalMountAgent` through the parked
+  replicas' visibility hook): to check live that nothing of it shows (rider attachments, saddle).
+  Remote riders' ikrans are still drawn under their flying form.
+- Remote form NPCs survive a game module reload (no Keep slots for them).
+- The Human.play human's parts are not replicated: others see `human_resistance_male`'s own look.
+- Forms take damage and hits as NPCs on other games? Only the player's hidden character is the
+  PvP target (pvp.cpp); hits land on its (hidden) capsule, not on the form's body.

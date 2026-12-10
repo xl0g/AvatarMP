@@ -38,6 +38,15 @@ namespace AvatarMP::Game {
     void SetRetargetFollow(uintptr_t serverTarget, uintptr_t serverSource);
     // A human follows our Na'vi and is drawn with its pose (SetRetargetFollow on).
     bool RetargetFollowing();
+    // A form (game/forms.h) follows our Na'vi: its client replica placed on `source` (our Na'vi's client
+    // agent) every frame, the Na'vi hidden, the camera the form's; no bone retarget and the replica's own
+    // graph untouched (it plays its own locomotion). serverTarget: the form's server agent. 0s: off.
+    void SetFormFollow(uintptr_t replica, uintptr_t source, uintptr_t serverTarget);
+    bool FormFollowing();
+    // The form's replica that far above the Na'vi (a flying form while the Na'vi is on foot).
+    void SetFormFollowLift(float metres);
+    // An agent's (server or client) phantom bodies taken out of the physics world, as for the follower.
+    void DisableFollowerPhantoms(uintptr_t agent);
     // Game's server thread, every tick.
     void RetargetServerTick();
     // The animation instances to use, when the agents' were not found (test).

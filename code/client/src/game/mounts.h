@@ -23,6 +23,8 @@ namespace AvatarMP::Game {
     // Any other agent, before its update: the local player's mount is read after (returns true when
     // it was), a remote player's mount is placed and animated before.
     bool IsLocalMount(uintptr_t agent);
+    // Our own mount's client agent as last seen (0 if none).
+    uintptr_t LocalMountAgent();
     void ReadLocalMount(uintptr_t self, uintptr_t agent);
     bool ShowRemoteMount(uintptr_t self, uintptr_t agent);
     bool AnyRemoteMount();

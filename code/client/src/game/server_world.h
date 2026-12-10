@@ -147,6 +147,10 @@ namespace AvatarMP::Game {
     // hidden Na'vi goes (docs/re/play_as_human.md). HumanPlayerFrame: main thread, every frame (hides
     // our Na'vi, brings the camera down).
     void SetHumanPlayer(bool on, const std::string &config, bool followOnly = false);
+    // How the player's NPC moves (game/forms.h): form false puts back the human's values (move orders
+    // up to 6.5 m/s, a metre behind the Na'vi). A form: its top speed, the distance its goal keeps behind
+    // the Na'vi, flying (placed with the Na'vi, `hover` metres up while it is on foot; no move orders).
+    void SetHumanPlayerMotion(bool form, bool flying, float maxSpeed, float behind, float hover);
     uintptr_t HumanPlayerAgent();
     // The parts the human player is made with; respawn: made again with them now (new clothes).
     void SetHumanPlayerLook(const std::vector<std::string> &parts, bool respawn);

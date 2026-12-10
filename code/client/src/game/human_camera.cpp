@@ -9,6 +9,7 @@
 
 #include <MinHook.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 
@@ -24,6 +25,8 @@ namespace AvatarMP::Game {
         constexpr float kHeight        = 0.65f;
         constexpr float kDistance      = 1.00f; // (0.7 was much too close)
         constexpr float kShoulder      = 0.85f;
+        // The ratios in use: the human's above, or a form's (game/forms.h SetHumanCameraScale).
+        std::atomic<float> gHeight {kHeight}, gDistance {kDistance}, gShoulder {kShoulder};
 
         struct Fields {
             float distance;
@@ -82,9 +85,9 @@ namespace AvatarMP::Game {
                     }
                 }
                 gOurs           = gOriginal;
-                gOurs.distance  = gOriginal.distance * kDistance;
-                gOurs.anchor[0] = gOriginal.anchor[0] * kShoulder;
-                gOurs.anchor[1] = gOriginal.anchor[1] * kHeight;
+                gOurs.distance  = gOriginal.distance * gDistance.load(std::memory_order_relaxed);
+                gOurs.anchor[0] = gOriginal.anchor[0] * gShoulder.load(std::memory_order_relaxed);
+                gOurs.anchor[1] = gOriginal.anchor[1] * gHeight.load(std::memory_order_relaxed);
                 // (Safe point kept: lowered, the camera's collision sweep hit the human puppet and
                 // pulled the camera onto it.)
                 Write(cam, gOurs);
@@ -116,5 +119,16 @@ namespace AvatarMP::Game {
 
     void ForceHumanCamera(bool on) {
         gForced = on;
+    }
+
+    void SetHumanCameraScale(float distance, float height, float shoulder) {
+        if (distance <= 0.0f) {
+            distance = kDistance;
+            height   = kHeight;
+            shoulder = kShoulder;
+        }
+        gDistance = std::clamp(distance, 0.3f, 4.0f);
+        gHeight   = std::clamp(height, 0.1f, 4.0f);
+        gShoulder = std::clamp(shoulder, 0.0f, 3.0f);
     }
 } // namespace AvatarMP::Game

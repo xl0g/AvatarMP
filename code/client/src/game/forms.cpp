@@ -1,0 +1,757 @@
+#include <utils/safe_win32.h>
+
+#include "forms.h"
+
+#include "human_camera.h"
+#include "human_capsule.h"
+#include "human_look.h"
+#include "local_player.h"
+#include "mounts.h"
+#include "player_clone.h"
+#include "retarget.h"
+#include "server_world.h"
+
+#include "core/crash.h"
+#include "core/live_console.h"
+#include "core/trace.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <set>
+
+namespace AvatarMP::Game {
+    namespace {
+        using Shared::Entities::PlayerForm;
+
+        bool Has(const std::string &s, const char *part) {
+            return s.find(part) != std::string::npos;
+        }
+
+        bool Starts(const std::string &s, const char *prefix) {
+            return s.rfind(prefix, 0) == 0;
+        }
+
+        // Short names for the console and scripts (docs/design/forms.md 2).
+        const std::pair<const char *, const char *> kAliases[] = {
+            {"amp", "human_ampsuit"},
+            {"ampsuit", "human_ampsuit"},
+            {"hexapede", "wildlife_hexapede"},
+            {"viperwolf", "wildlife_viperwolf"},
+            {"thanator", "wildlife_thanator"},
+            {"direhorse", "wildlife_direhorse"},
+            {"sturmbeest", "wildlife_sturmbeest"},
+            {"banshee", "wildlife_banshee_donothing"},
+            {"ikran", "wildlife_banshee_donothing"},
+            {"samson", "rda_samson"},
+            {"scorpion", "rda_scorpion"},
+            {"dragon", "rda_dragon"},
+            {"human", "human_resistance_male"},
+            {"soldier", "rda_soldier_grunt"},
+        };
+
+        // The config database's names, cached once it has been read (it is read in the world).
+        std::mutex gNamesMutex;
+        std::set<std::string> gNames;
+
+        const std::set<std::string> &KnownConfigs() {
+            if (gNames.empty()) {
+                const auto names = NpcConfigNames();
+                gNames.insert(names.begin(), names.end());
+            }
+            return gNames;
+        }
+
+        bool IsKnown(const std::string &config) {
+            std::lock_guard lock(gNamesMutex);
+            const auto &names = KnownConfigs();
+            return names.empty() || names.count(config) != 0; // not read yet: the spawn decides
+        }
+
+        bool ValidName(const char *name, size_t max) {
+            size_t n = 0;
+            for (; n < max && name[n]; ++n) {
+                const char c = name[n];
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '\'')) {
+                    return false;
+                }
+            }
+            return n > 0 && n < max;
+        }
+
+        float Clamp(float v, float lo, float hi) {
+            return std::clamp(v, lo, hi);
+        }
+
+        bool ReadPlace(uintptr_t agent, float position[3], float *heading) {
+            __try {
+                std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
+                *heading = *reinterpret_cast<const float *>(agent + 0xA0);
+                return std::isfinite(position[0]) && std::isfinite(position[1]) && std::isfinite(position[2]);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // Flight (docs/design/forms.md 3, static RE 2026-12-10; new-build RVAs).
+        constexpr uintptr_t kAgentFlightState = 0x1A0; // *(agent+0x1A0)+2: u8 flying (replicated to the client)
+        constexpr uintptr_t kFlightFlag       = 2;
+        constexpr uintptr_t kAgentNpc         = 0x690; // server NPC object
+        constexpr uintptr_t kNpcNavQuery      = 0x370; // its nav query: layer at +0x2438 (0 ground, 1 flying)
+        constexpr uintptr_t kRecordNavLayer   = 0xF8;  // the spawn record's layer, read by the move order
+        constexpr uintptr_t kSetNavLayerRva   = 0x1F658E0; // (navq, const int *layer)
+        constexpr uintptr_t kAgentToRecordRva = 0xD7A420;  // (agent) -> record
+
+        // The client replica's flight flag held on every frame: replication may write it back to 0 for a
+        // frame, and the client controller then leaves its "NPCFlyingUnMounted" context (TODO(live): needed?).
+        void HoldReplicaFlying(uintptr_t replica) {
+            __try {
+                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(replica + kAgentFlightState);
+                if (state) {
+                    *reinterpret_cast<uint8_t *>(state + kFlightFlag) = 1;
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+        std::atomic<uintptr_t> gLocalFlyingReplica {0}; // our flying form's replica
+
+        double Seconds() {
+            return static_cast<double>(GetTickCount64()) / 1000.0;
+        }
+
+        // --- The local player's form (main thread) ---
+        enum class Phase { Off, Spawning, Attached };
+        struct LocalForm {
+            Phase phase = Phase::Off;
+            FormSpec spec;
+            double since           = 0.0;
+            uintptr_t serverAgent  = 0; // the form's, once attached
+            uintptr_t replica      = 0;
+            bool humanoidScriptRun = false;
+        } gLocal;
+        uintptr_t gHiddenMount = 0; // our mount's client agent, hidden under a flying form
+        std::mutex gLocalFormMutex; // gLocalForm: read by the core's replication (GetLocalForm)
+        PlayerForm gLocalForm;
+
+        void PublishLocal() {
+            PlayerForm form;
+            if (gLocal.phase != Phase::Off) {
+                std::snprintf(form.config, sizeof(form.config), "%s", gLocal.spec.config.c_str());
+                form.flags = gLocal.spec.flying ? PlayerForm::kFlying : 0;
+                form.scale = gLocal.spec.capsuleHeight;
+            }
+            std::lock_guard lock(gLocalFormMutex);
+            gLocalForm = form;
+        }
+
+        // The follow, capsule and camera of the form let go (the NPC itself stays: the caller decides).
+        void DetachLocal() {
+            if (gLocal.phase == Phase::Attached || FormFollowing()) {
+                SetFormFollow(0, 0, 0);
+            }
+            SetFormFollowLift(0.0f);
+            std::string why;
+            if (HumanCapsuleOn()) {
+                SetHumanCapsule(false, 1.0f, 1.0f, why);
+            }
+            SetHumanCameraScale(0.0f, 0.0f, 0.0f);
+            gLocal.serverAgent = gLocal.replica = 0;
+            gLocal.humanoidScriptRun = false;
+            gLocalFlyingReplica      = 0;
+        }
+
+        // --- Remote players' forms ---
+        struct RemoteWanted {
+            PlayerForm form;
+            FormSpec spec;
+        };
+        std::mutex gRemoteMutex;
+        std::map<uint64_t, RemoteWanted> gRemoteWanted;   // main thread writes (SetNativeForms)
+        std::map<uint64_t, uintptr_t> gRemoteServerAgents; // the server thread publishes its form agents
+
+        // Server thread only.
+        struct RemoteServer {
+            std::string config;
+            uintptr_t record = 0;
+            uint64_t group[2] {};
+            double failedAt  = 0.0;
+        };
+        std::map<uint64_t, RemoteServer> gRemoteServer;
+        constexpr uint64_t kDriverKeyTag = 0xF0A0000000000000ull; // DriveNpcTo keys of form NPCs
+
+        // Main thread only: what is laid over which player.
+        struct RemoteShown {
+            uintptr_t serverAgent   = 0;
+            uintptr_t replica       = 0;
+            uintptr_t hiddenReplica = 0; // the player's own character, hidden under the form
+        };
+        std::map<uint64_t, RemoteShown> gRemoteShown;
+
+        // The replicas laid over another agent every frame, read by the animation hook (any client thread).
+        struct Follower {
+            std::atomic<uintptr_t> replica {0};
+            std::atomic<uintptr_t> source {0};
+            std::atomic<float> lift {0.0f};
+            std::atomic<bool> flying {false};
+        };
+        std::array<Follower, 32> gFollowers;
+
+        void SetFollower(uintptr_t replica, uintptr_t source, float lift, bool flying) {
+            Follower *free = nullptr;
+            for (auto &f : gFollowers) {
+                if (f.replica.load() == replica) {
+                    f.lift   = lift;
+                    f.source = source;
+                    f.flying = flying;
+                    return;
+                }
+                if (!free && !f.replica.load()) {
+                    free = &f;
+                }
+            }
+            if (free) {
+                free->flying  = flying;
+                free->lift    = lift;
+                free->source  = source;
+                free->replica = replica;
+            }
+        }
+
+        void DropFollower(uintptr_t replica) {
+            for (auto &f : gFollowers) {
+                if (replica && f.replica.load() == replica) {
+                    f.replica = 0;
+                    f.source  = 0;
+                }
+            }
+        }
+
+        void DespawnRemote(uint64_t playerId, RemoteServer &state) {
+            ForgetNpcDriver(kDriverKeyTag | playerId);
+            if (state.record) {
+                DespawnNpcGroup(state.group);
+                Core::Trace("forms: player %llu's %s despawned", static_cast<unsigned long long>(playerId), state.config.c_str());
+            }
+            state.record = 0;
+            state.config.clear();
+        }
+    } // namespace
+
+    FormSpec FormSpecFor(const std::string &config, int flying, float scale) {
+        FormSpec s;
+        s.config = config;
+        const bool amp       = Has(config, "ampsuit") || Has(config, "prototype_amp");
+        const bool aircraft  = Has(config, "samson") || Has(config, "scorpion") || Has(config, "dragon") || Has(config, "helicopter") || Has(config, "wyvern") || Has(config, "valkyrie")
+                              || Has(config, "human_flying");
+        const bool flyer     = Has(config, "banshee") || Has(config, "ikran") || Has(config, "aerialpredator") || Has(config, "tetrapteron") || Has(config, "windray") || Has(config, "chiroptera")
+                           || Has(config, "medusa") || Has(config, "stingbat");
+        const bool human     = (Starts(config, "human_") || Starts(config, "rda_soldier")) && !amp && !aircraft && !Has(config, "turret");
+        const bool small     = Has(config, "hexapede") || Has(config, "viperwolf") || Has(config, "meerdeer") || Has(config, "hyperdeer") || Has(config, "landbat") || Has(config, "crawler")
+                           || Has(config, "hovercheetah") || Has(config, "_young");
+        const bool big       = Has(config, "thanator") || Has(config, "direhorse") || Has(config, "hammerhead") || Has(config, "sturmbeest") || Has(config, "mastodon") || Has(config, "soundcolossus")
+                         || Has(config, "gentlegiant") || Has(config, "armoredprey") || Has(config, "bully") || Has(config, "zakru");
+        s.humanoid = human;
+        s.flying   = flying >= 0 ? flying != 0 : (flyer || aircraft);
+        if (human) {
+            // The human path's own values (human_look.cpp: capsule human on, human_camera.cpp).
+            s.capsuleHeight = 0.667f;
+            s.capsuleRadius = 0.75f;
+            s.cameraDistance = 1.0f;
+            s.cameraHeight   = 0.65f;
+            s.cameraShoulder = 0.85f;
+            s.maxSpeed       = 6.5f;
+            s.behind         = 1.0f;
+        }
+        else if (amp) {
+            s.capsuleHeight = 1.15f;
+            s.capsuleRadius = 1.6f;
+            s.cameraDistance = 1.35f;
+            s.cameraHeight   = 1.2f;
+            s.cameraShoulder = 1.2f;
+            s.maxSpeed       = 8.0f;
+            s.behind         = 2.0f;
+        }
+        else if (aircraft) {
+            s.capsuleHeight = 1.0f;
+            s.capsuleRadius = 1.6f;
+            s.cameraDistance = 2.6f;
+            s.cameraHeight   = 1.8f;
+            s.cameraShoulder = 0.0f;
+            s.maxSpeed       = 25.0f;
+            s.behind         = 4.0f;
+            s.hover          = 5.0f;
+        }
+        else if (flyer) {
+            s.capsuleHeight = 1.0f;
+            s.capsuleRadius = 1.3f;
+            s.cameraDistance = 1.7f;
+            s.cameraHeight   = 1.25f;
+            s.cameraShoulder = 0.5f;
+            s.maxSpeed       = 20.0f;
+            s.behind         = 2.5f;
+            s.hover          = 2.5f;
+        }
+        else if (small) {
+            s.capsuleHeight = 0.55f;
+            s.capsuleRadius = 0.9f;
+            s.cameraDistance = 0.8f;
+            s.cameraHeight   = 0.45f;
+            s.cameraShoulder = 0.4f;
+            s.maxSpeed       = 12.0f;
+            s.behind         = 1.2f;
+        }
+        else if (big) {
+            s.capsuleHeight = 1.0f;
+            s.capsuleRadius = 1.8f;
+            s.cameraDistance = 1.6f;
+            s.cameraHeight   = 1.1f;
+            s.cameraShoulder = 0.9f;
+            s.maxSpeed       = 15.0f;
+            s.behind         = 3.0f;
+        }
+        if (scale > 0.0f) {
+            // By hand: one size factor for the capsule and the camera.
+            s.capsuleHeight  = scale;
+            s.capsuleRadius  = scale;
+            s.cameraDistance = std::max(0.6f, scale);
+            s.cameraHeight   = scale;
+            s.behind         = std::max(1.0f, scale * 1.5f);
+        }
+        // Sensible limits: a capsule much larger than the Na'vi's sticks in doors and cave mouths, one
+        // much smaller lets the camera into walls.
+        s.capsuleHeight  = Clamp(s.capsuleHeight, 0.35f, 1.3f);
+        s.capsuleRadius  = Clamp(s.capsuleRadius, 0.5f, 2.0f);
+        s.cameraDistance = Clamp(s.cameraDistance, 0.5f, 3.0f);
+        s.cameraHeight   = Clamp(s.cameraHeight, 0.3f, 2.5f);
+        s.cameraShoulder = Clamp(s.cameraShoulder, 0.0f, 1.5f);
+        if (!s.flying) {
+            s.hover = 0.0f;
+        }
+        else if (s.hover <= 0.0f) {
+            s.hover = 2.0f; // flying forced on a ground config
+        }
+        return s;
+    }
+
+    std::string ResolveFormConfig(const std::string &name) {
+        std::string lower;
+        for (const char c : name) {
+            lower += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        }
+        for (const auto &[alias, config] : kAliases) {
+            if (lower == alias) {
+                return IsKnown(config) ? config : std::string();
+            }
+        }
+        if (!ValidName(lower.c_str(), PlayerForm::kMaxConfig + 1)) {
+            return {};
+        }
+        if (IsKnown(lower)) {
+            return lower;
+        }
+        for (const char *prefix : {"wildlife_", "rda_", "human_"}) {
+            if (IsKnown(prefix + lower)) {
+                return prefix + lower;
+            }
+        }
+        return {};
+    }
+
+    std::string PlayForm(const std::string &name, int flying, float scale) {
+        const std::string config = ResolveFormConfig(name);
+        if (config.empty()) {
+            return "no NPC config '" + name + "' (form list: docs/design/forms.md)";
+        }
+        LocalPlayerState local;
+        if (!ReadLocalPlayer(local)) {
+            return "not in the world";
+        }
+        const FormSpec spec = FormSpecFor(config, flying, scale);
+        // What was played before goes: a human (its follow and retarget), or another form.
+        const bool hadHuman = ReleaseHumanForForm();
+        if (hadHuman || RetargetFollowing()) {
+            SetFormFollow(0, 0, 0); // follow off and retarget off, as "s rfollow off" + "retarget off"
+        }
+        DetachLocal();
+        SetHumanPlayerLook({}, false); // no human parts on a creature (a human form wears its config's own look)
+        SetHumanPlayerMotion(!spec.humanoid || spec.flying, spec.flying, spec.maxSpeed, spec.behind, spec.hover);
+        SetHumanPlayer(true, config);
+        RespawnHumanPlayer(); // made again with this config (no effect when none is up)
+        gLocal.phase = Phase::Spawning;
+        gLocal.spec  = spec;
+        gLocal.since = Seconds();
+        PublishLocal();
+        char line[256];
+        std::snprintf(line, sizeof(line), "playing %s (%s%s; capsule x%.2f/%.2f, camera x%.2f/%.2f%s)", config.c_str(), spec.humanoid ? "humanoid, retargeted" : "own animation",
+            spec.flying ? ", flying" : "", spec.capsuleHeight, spec.capsuleRadius, spec.cameraDistance, spec.cameraHeight, hadHuman ? "; the human goes" : "");
+        Core::Trace("forms: %s", line);
+        return line;
+    }
+
+    void StopForm() {
+        if (gLocal.phase == Phase::Off) {
+            return;
+        }
+        DetachLocal();
+        SetHumanPlayerMotion(false, false, 0.0f, 0.0f, 0.0f);
+        SetHumanPlayer(false, std::string());
+        gLocal.phase = Phase::Off;
+        PublishLocal();
+        Core::Trace("forms: back to the Na'vi");
+    }
+
+    bool FormActive() {
+        return gLocal.phase != Phase::Off;
+    }
+
+    std::string CurrentFormConfig() {
+        return gLocal.phase != Phase::Off ? gLocal.spec.config : std::string();
+    }
+
+    Shared::Entities::PlayerForm GetLocalForm() {
+        PlayerForm form;
+        {
+            std::lock_guard lock(gLocalFormMutex);
+            form = gLocalForm;
+        }
+        // The human of Human.play is shown to the others as its config (its parts are not sent yet).
+        if (!form.config[0]) {
+            const std::string human = PlayedHumanConfig();
+            std::snprintf(form.config, sizeof(form.config), "%s", human.c_str());
+        }
+        return form;
+    }
+
+    bool YieldFormToHuman() {
+        if (gLocal.phase == Phase::Off) {
+            return false;
+        }
+        DetachLocal();
+        SetHumanPlayerMotion(false, false, 0.0f, 0.0f, 0.0f);
+        gLocal.phase = Phase::Off;
+        PublishLocal();
+        Core::Trace("forms: the human takes over from %s", gLocal.spec.config.c_str());
+        return true;
+    }
+
+    void FormsFrame() {
+        LocalPlayerState local;
+        const bool inWorld = ReadLocalPlayer(local);
+        // --- Ours ---
+        if (gLocal.phase != Phase::Off && inWorld) {
+            const uintptr_t agent = HumanPlayerAgent();
+            char name[128] {};
+            const bool ours = agent && ReadAgentConfigName(agent, name, sizeof(name)) && gLocal.spec.config == name;
+            if (gLocal.phase == Phase::Attached && (!ours || agent != gLocal.serverAgent)) {
+                // Made again (its agent was lost, or it fell behind and the game replaced it): attached anew.
+                Core::Trace("forms: %s's agent changed: attached again", gLocal.spec.config.c_str());
+                DetachLocal();
+                gLocal.phase = Phase::Spawning;
+                gLocal.since = Seconds();
+            }
+            if (gLocal.phase == Phase::Spawning) {
+                const uintptr_t replica = ours ? AnimatedAgentOfEntity(agent, local.entity) : 0;
+                if (replica && (!gLocal.spec.humanoid || RetargetSkeletonReady(replica))) {
+                    gLocal.serverAgent = agent;
+                    gLocal.replica     = replica;
+                    gLocal.phase       = Phase::Attached;
+                    if (gLocal.spec.humanoid) {
+                        // The human path as Human.play runs it (human_look.cpp AttachScript), on this replica.
+                        char script[512];
+                        std::snprintf(script, sizeof(script),
+                            "let hum_c 0x%llx\n"
+                            "retarget hum_c local 0.72\n"
+                            "s rfollow human me\n"
+                            "retarget switch weaponhand on\n"
+                            "capsule human on %.3f %.3f\n",
+                            static_cast<unsigned long long>(replica), gLocal.spec.capsuleHeight, gLocal.spec.capsuleRadius);
+                        Core::LiveConsole::Submit(script);
+                        gLocal.humanoidScriptRun = true;
+                    }
+                    else {
+                        SetFormFollow(replica, local.entity, agent);
+                        std::string why;
+                        if (!SetHumanCapsule(true, gLocal.spec.capsuleHeight, gLocal.spec.capsuleRadius, why)) {
+                            Core::Trace("forms: capsule not set: %s", why.c_str());
+                        }
+                    }
+                    SetHumanCameraScale(gLocal.spec.cameraDistance, gLocal.spec.cameraHeight, gLocal.spec.cameraShoulder);
+                    gLocalFlyingReplica = gLocal.spec.flying ? replica : 0;
+                    Core::Trace("forms: %s attached (server %p, replica %p)", gLocal.spec.config.c_str(), reinterpret_cast<void *>(agent), reinterpret_cast<void *>(replica));
+                }
+                else if (Seconds() - gLocal.since > 25.0) {
+                    Core::Trace("forms: %s: no replica in 25 s (%s): back to the Na'vi", gLocal.spec.config.c_str(), agent ? "spawned, not drawn" : "not spawned");
+                    StopForm();
+                }
+            }
+            if (gLocal.phase == Phase::Attached && gLocal.spec.flying) {
+                // On foot it hovers above the Na'vi; riding (an ikran) it is where the Na'vi flies.
+                SetFormFollowLift(GetLocalMount().mounted ? 0.0f : gLocal.spec.hover);
+            }
+        }
+        // Riding with a flying form: our own ikran hidden under it (the hook that hides parked replicas).
+        {
+            const bool hide       = inWorld && gLocal.phase == Phase::Attached && gLocal.spec.flying && GetLocalMount().mounted;
+            const uintptr_t mount = hide ? LocalMountAgent() : 0;
+            if (gHiddenMount && gHiddenMount != mount) {
+                SetReplicaHidden(gHiddenMount, false);
+                gHiddenMount = 0;
+            }
+            if (mount && gHiddenMount != mount && SetReplicaHidden(mount, true)) {
+                gHiddenMount = mount;
+            }
+        }
+        // --- The others' ---
+        std::map<uint64_t, uintptr_t> agents;
+        {
+            std::lock_guard lock(gRemoteMutex);
+            agents = gRemoteServerAgents;
+        }
+        for (auto it = gRemoteShown.begin(); it != gRemoteShown.end();) {
+            const auto found = agents.find(it->first);
+            if (found == agents.end() || found->second != it->second.serverAgent) {
+                DropFollower(it->second.replica);
+                if (it->second.hiddenReplica) {
+                    SetReplicaHidden(it->second.hiddenReplica, false);
+                }
+                it = gRemoteShown.erase(it);
+                continue;
+            }
+            ++it;
+        }
+        for (const auto &[playerId, serverAgent] : agents) {
+            RemoteShown &shown = gRemoteShown[playerId];
+            shown.serverAgent  = serverAgent;
+            uint64_t age       = 0;
+            const uintptr_t player = ReplicaOfPlayer(playerId, &age);
+            if (!player || age > 2000) {
+                continue;
+            }
+            if (!shown.replica) {
+                shown.replica = AnimatedAgentOfEntity(serverAgent, player);
+                if (!shown.replica) {
+                    continue;
+                }
+                Core::Trace("forms: player %llu's form drawn by %p over %p", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(shown.replica), reinterpret_cast<void *>(player));
+            }
+            float lift  = 0.0f;
+            bool flying = false;
+            {
+                std::lock_guard lock(gRemoteMutex);
+                const auto w = gRemoteWanted.find(playerId);
+                flying       = w != gRemoteWanted.end() && w->second.spec.flying;
+                lift         = flying && !RemoteMounted(playerId) ? w->second.spec.hover : 0.0f;
+            }
+            SetFollower(shown.replica, player, lift, flying);
+            if (shown.hiddenReplica != player) {
+                if (shown.hiddenReplica) {
+                    SetReplicaHidden(shown.hiddenReplica, false);
+                }
+                SetReplicaHidden(player, true);
+                shown.hiddenReplica = player;
+            }
+        }
+    }
+
+    std::vector<std::string> FormsInfo() {
+        std::vector<std::string> lines;
+        char line[256];
+        if (gLocal.phase == Phase::Off) {
+            lines.emplace_back("ours: the Na'vi");
+        }
+        else {
+            const FormSpec &s = gLocal.spec;
+            std::snprintf(line, sizeof(line), "ours: %s, %s; %s%s; capsule x%.2f/%.2f, camera x%.2f/%.2f/%.2f, %.0f m/s, %.1f m behind, hover %.1f m", s.config.c_str(),
+                gLocal.phase == Phase::Attached ? "attached" : "spawning", s.humanoid ? "humanoid" : "own animation", s.flying ? ", flying" : "", s.capsuleHeight, s.capsuleRadius, s.cameraDistance,
+                s.cameraHeight, s.cameraShoulder, s.maxSpeed, s.behind, s.hover);
+            lines.emplace_back(line);
+        }
+        std::lock_guard lock(gRemoteMutex);
+        for (const auto &[playerId, wanted] : gRemoteWanted) {
+            const auto agent = gRemoteServerAgents.find(playerId);
+            std::snprintf(line, sizeof(line), "player %llu: %s%s, agent %p", static_cast<unsigned long long>(playerId), wanted.form.config, wanted.spec.flying ? " (flying)" : "",
+                reinterpret_cast<void *>(agent != gRemoteServerAgents.end() ? agent->second : 0));
+            lines.emplace_back(line);
+        }
+        return lines;
+    }
+
+    bool SanitizeForm(PlayerForm &form) {
+        form.config[PlayerForm::kMaxConfig] = '\0';
+        if (!form.config[0]) {
+            form = PlayerForm {};
+            return true;
+        }
+        if (!ValidName(form.config, sizeof(form.config)) || !IsKnown(form.config)) {
+            form = PlayerForm {};
+            return false;
+        }
+        form.flags &= PlayerForm::kFlying;
+        if (!std::isfinite(form.scale) || form.scale < 0.0f || form.scale > 4.0f) {
+            form.scale = 0.0f;
+        }
+        return true;
+    }
+
+    void SetNativeForms(std::vector<std::pair<uint64_t, PlayerForm>> forms) {
+        std::map<uint64_t, RemoteWanted> wanted;
+        for (auto &[playerId, form] : forms) {
+            if (!SanitizeForm(form)) {
+                static int traces = 0;
+                if (traces++ < 8) {
+                    Core::Trace("forms: player %llu's form refused (not a known config)", static_cast<unsigned long long>(playerId));
+                }
+            }
+            if (form.config[0]) {
+                wanted[playerId] = {form, FormSpecFor(form.config, (form.flags & PlayerForm::kFlying) ? 1 : 0, 0.0f)};
+            }
+        }
+        std::lock_guard lock(gRemoteMutex);
+        gRemoteWanted.swap(wanted);
+    }
+
+    void FormsServerTick(uintptr_t) {
+        std::map<uint64_t, RemoteWanted> wanted;
+        {
+            std::lock_guard lock(gRemoteMutex);
+            wanted = gRemoteWanted;
+        }
+        const double now = Seconds();
+        for (auto it = gRemoteServer.begin(); it != gRemoteServer.end();) {
+            const auto w = wanted.find(it->first);
+            if (w == wanted.end() || it->second.config != w->second.form.config) {
+                DespawnRemote(it->first, it->second);
+                it = gRemoteServer.erase(it);
+                continue;
+            }
+            ++it;
+        }
+        std::map<uint64_t, uintptr_t> agents;
+        for (const auto &[playerId, w] : wanted) {
+            RemotePlayerPose pose;
+            if (!PoseOfPlayer(playerId, pose)) {
+                continue;
+            }
+            RemoteServer &state = gRemoteServer[playerId];
+            uintptr_t agent     = state.record ? NpcAgent(state.record) : 0;
+            if (state.record && !agent) {
+                Core::Trace("forms: player %llu's %s is gone: spawned again", static_cast<unsigned long long>(playerId), state.config.c_str());
+                DespawnRemote(playerId, state);
+            }
+            if (!state.record) {
+                if (state.failedAt > 0.0 && now - state.failedAt < 10.0) {
+                    continue;
+                }
+                uintptr_t record = 0;
+                SpawnNpcAt(w.form.config, pose.position, pose.heading, &record);
+                if (!record || !ReadNpcGroup(record, state.group)) {
+                    state.failedAt = now;
+                    Core::Trace("forms: player %llu's %s could not be spawned", static_cast<unsigned long long>(playerId), w.form.config);
+                    continue;
+                }
+                state.record   = record;
+                state.config   = w.form.config;
+                state.failedAt = 0.0;
+                Core::Trace("forms: player %llu shown as %s", static_cast<unsigned long long>(playerId), state.config.c_str());
+                continue; // its agent on the next tick
+            }
+            DisableFollowerPhantoms(agent);
+            if (w.spec.flying) {
+                ForgetNpcDriver(kDriverKeyTag | playerId);
+                const float at[3] {pose.position[0], pose.position[1] + (RemoteMounted(playerId) ? 0.0f : w.spec.hover), pose.position[2]};
+                PlaceAgent(agent, at, pose.heading);
+                DriveFormFlight(agent, at, pose.heading);
+            }
+            else {
+                NpcPose target;
+                std::memcpy(target.position, pose.position, sizeof(target.position));
+                target.heading     = pose.heading;
+                target.velocity[0] = pose.velocity[0];
+                target.velocity[1] = pose.velocity[1];
+                DriveNpcTo(kDriverKeyTag | playerId, state.record, target);
+            }
+            agents[playerId] = agent;
+        }
+        std::lock_guard lock(gRemoteMutex);
+        gRemoteServerAgents.swap(agents);
+    }
+
+    void DriveFormFlight(uintptr_t agent, const float at[3], float heading) {
+        (void)at;
+        (void)heading;
+        // As the take-off action's Update (0x141344050 old) switches an NPC to flight: the flight flag,
+        // the nav layer 1 and the record's layer (docs/design/forms.md 3). Again whenever the flag dropped.
+        const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        __try {
+            const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + kAgentFlightState);
+            if (!state || *reinterpret_cast<const uint8_t *>(state + kFlightFlag) == 1) {
+                return;
+            }
+            *reinterpret_cast<uint8_t *>(state + kFlightFlag) = 1;
+            const int layer     = 1;
+            const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+            if (npc) {
+                reinterpret_cast<void(__fastcall *)(uintptr_t, const int *)>(base + kSetNavLayerRva)(npc + kNpcNavQuery, &layer);
+            }
+            const uintptr_t record = reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t)>(base + kAgentToRecordRva)(agent);
+            if (record) {
+                *reinterpret_cast<int *>(record + kRecordNavLayer) = layer;
+            }
+            static int traces = 0;
+            if (traces++ < 16) {
+                Core::Trace("forms: %p put in flight (npc %p, record %p)", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(npc), reinterpret_cast<void *>(record));
+            }
+        }
+        __except (AVATARMP_EXCEPT) {
+        }
+    }
+
+    void FormsBeforeUpdate(uintptr_t agent) {
+        if (!agent) {
+            return;
+        }
+        if (agent == gLocalFlyingReplica.load(std::memory_order_relaxed)) {
+            HoldReplicaFlying(agent);
+            return;
+        }
+        for (auto &f : gFollowers) {
+            if (f.replica.load(std::memory_order_relaxed) != agent) {
+                continue;
+            }
+            if (f.flying.load(std::memory_order_relaxed)) {
+                HoldReplicaFlying(agent);
+            }
+            float at[3] {}, heading = 0.0f;
+            if (ReadPlace(f.source.load(), at, &heading)) {
+                at[1] += f.lift.load(std::memory_order_relaxed);
+                PlaceEntity(agent, at, heading);
+            }
+            return;
+        }
+    }
+
+    void FormsAfterUpdate(uintptr_t agent) {
+        if (!agent) {
+            return;
+        }
+        for (auto &f : gFollowers) {
+            if (f.replica.load(std::memory_order_relaxed) != agent) {
+                continue;
+            }
+            float at[3] {}, heading = 0.0f;
+            if (ReadPlace(f.source.load(), at, &heading)) {
+                at[1] += f.lift.load(std::memory_order_relaxed);
+                PlaceEntity(agent, at, heading);
+            }
+            DisableFollowerPhantoms(agent);
+            return;
+        }
+    }
+} // namespace AvatarMP::Game

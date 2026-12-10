@@ -88,4 +88,20 @@ namespace AvatarMP::Shared::Entities {
 
         bool operator==(const PlayerMount &) const = default;
     };
+
+    // The form a player plays instead of their Na'vi (docs/design/forms.md): an NPC config of the game
+    // (a creature, an AMP suit, an aircraft, a human...), empty for the Na'vi. Written by the owner's
+    // game (console `form`, Character.setForm, or the server's Players.setForm through a ScriptCommand);
+    // every other game spawns that config and lays it over the player's (hidden) character. Receivers
+    // check the name (game/forms.cpp SanitizeForm): characters [a-z0-9_'], terminated, a known config.
+    struct PlayerForm {
+        static constexpr size_t kMaxConfig = 63;
+        static constexpr uint8_t kFlying   = 1 << 0; // shown flying (hovering where the player is when on foot)
+        char config[kMaxConfig + 1] {};
+        uint8_t flags = 0;
+        uint8_t reserved[3] {};
+        float scale = 0.0f; // the owner's capsule scale (0: the form's default); informative for others
+
+        bool operator==(const PlayerForm &) const = default;
+    };
 } // namespace AvatarMP::Shared::Entities

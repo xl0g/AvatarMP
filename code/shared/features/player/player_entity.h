@@ -43,6 +43,7 @@ namespace AvatarMP::Shared::Entities {
         PlayerMount mount;
         float health    = -1.0f; // as the owner's game has it; negative until known
         float maxHealth = 0.0f;
+        PlayerForm form; // what the player plays instead of their Na'vi (empty: the Na'vi)
 
         void SerializeFields(Replication::FieldSerializer &fields) override {
             fields.Field(crouched);
@@ -55,6 +56,7 @@ namespace AvatarMP::Shared::Entities {
             fields.Field(mount);
             fields.Field(health);
             fields.Field(maxHealth);
+            fields.Field(form); // owner-written, 72 bytes, sent when it changes (docs/design/forms.md 4)
         }
 
         void SerializeForcedState(Replication::FieldSerializer &fields) override {

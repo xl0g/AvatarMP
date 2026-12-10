@@ -30,6 +30,7 @@ set(AVATARMP_GAME_FILES
     src/game/retarget.cpp
     src/game/human_capsule.cpp
     src/game/human_look.cpp
+    src/game/forms.cpp
     src/game/hud.cpp
     src/game/asset_override.cpp
     src/game/customization.cpp

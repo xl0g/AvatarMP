@@ -15,6 +15,7 @@
 #include "game/session_guard.h"
 #include "game/toggles.h"
 #include "game/server_world.h"
+#include "game/forms.h"
 
 #include <MinHook.h>
 
@@ -151,6 +152,7 @@ namespace AvatarMP::Game {
         Core::TestSwitches::Poll();
         Core::LiveConsole::Poll();
         HumanPlayerFrame();
+        FormsFrame();
         CustomizationFrame();
         MapTeleportFrame();
     }

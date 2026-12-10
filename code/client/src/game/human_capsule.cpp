@@ -22,6 +22,7 @@ namespace AvatarMP::Game {
         struct Saved {
             uintptr_t pc     = 0;
             uint32_t human[2] {}; // the human entries' indices (stand, crouch)
+            float ratio[2] {};    // the height and radius ratios they were made with
             bool on          = false;
         } gState;
 
@@ -224,6 +225,16 @@ namespace AvatarMP::Game {
         if (gState.on && gState.pc != pc) {
             gState = {}; // the controller made a new character: ours went with the old one
         }
+        // On already, at other ratios (a form after the human, or another form): back to the game's
+        // entries first, then on with the new ones.
+        if (on && gState.on && (gState.ratio[0] != heightRatio || gState.ratio[1] != radiusRatio)) {
+            if (!SwapAndApply(pc, 0, gState.human[0], 1, gState.human[1])) {
+                error = "swap back failed";
+                return false;
+            }
+            gState.on       = false;
+            gState.human[0] = gState.human[1] = 0;
+        }
         if (on == gState.on) {
             return true;
         }
@@ -248,7 +259,7 @@ namespace AvatarMP::Game {
         }
         const float radius = dims[1] * radiusRatio;
         uint32_t stand = 0, crouch = 0;
-        if (gState.pc != pc || !gState.human[0]) {
+        if (gState.pc != pc || !gState.human[0] || gState.ratio[0] != heightRatio || gState.ratio[1] != radiusRatio) {
             if (!AddCapsule(pc, dims[0] * heightRatio, radius, dims[2], &stand) || !AddCapsule(pc, dims[4] * heightRatio, dims[5] * radiusRatio, dims[6], &crouch) || stand < 2
                 || crouch < 2 || stand == crouch) {
                 Core::Trace("human capsule: added stand %u, crouch %u (count now %u)", stand, crouch, *reinterpret_cast<const uint32_t *>(pc + 0xA0));
@@ -258,6 +269,8 @@ namespace AvatarMP::Game {
             gState.pc       = pc;
             gState.human[0] = stand;
             gState.human[1] = crouch;
+            gState.ratio[0] = heightRatio;
+            gState.ratio[1] = radiusRatio;
         }
         if (!SwapAndApply(pc, 0, gState.human[0], 1, gState.human[1])) {
             error = "swap failed";

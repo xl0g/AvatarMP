@@ -43,6 +43,12 @@ namespace AvatarMP::Game {
     // Runs as a live console sequence. StopHumanPlayer: back to the Na'vi.
     void PlayHumanWithLook(const std::vector<std::string> &parts);
     void StopHumanPlayer();
+    // A form (game/forms.h) takes over: the human is no longer ours to stop (its follow and NPC are the
+    // form's now). True when a human was played.
+    bool ReleaseHumanForForm();
+    // The human's NPC config while one is played (Human.play), else "": what other players are shown
+    // (its parts are not replicated yet: they see that config's own look).
+    std::string PlayedHumanConfig();
 
     // The graph list an agent's visual is (or will be) built from.
     std::vector<std::string> ReadAgentLookParts(uintptr_t clientAgent);

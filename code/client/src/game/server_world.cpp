@@ -13,6 +13,8 @@
 #include "keep_store.h"
 #include "human_camera.h"
 #include "human_look.h"
+#include "forms.h"
+#include "mounts.h"
 #include "local_player.h"
 
 #include "core/live_console.h"
@@ -1638,6 +1640,7 @@ namespace AvatarMP::Game {
 
         void OnServerTick(uintptr_t worldOwner) {
             UpdateHumanPlayer(worldOwner);
+            FormsServerTick(worldOwner);
             ApplyWorldRules();
             UpdateActivityLoops();
             DespawnRecordGroups();
@@ -2366,6 +2369,14 @@ namespace AvatarMP::Game {
             bool stoppedFacing = false; // the stop's order (facing as the Na'vi) given
             std::vector<std::string> look; // under configMutex: the parts it is made with (Human.play)
             std::atomic_bool respawn {false}; // made again with the new look on the next tick
+            // How it moves (game/forms.h; the human's values by default): a form's top speed, how far
+            // behind the Na'vi its goal is kept (its body's size), flying (placed with the Na'vi, raised
+            // by hover when the Na'vi is on the ground: no ground move orders) and its phantoms taken out.
+            std::atomic<float> maxSpeed {kHumanMaxSpeed};
+            std::atomic<float> behind {1.0f};
+            std::atomic<float> hover {0.0f};
+            std::atomic_bool flying {false};
+            std::atomic_bool form {false};
         };
         HumanPlayer gHuman;
         std::atomic_bool gHumanHidden {false}; // main thread: our Na'vi hidden by us
@@ -2405,6 +2416,19 @@ namespace AvatarMP::Game {
         uintptr_t HumanAgent() {
             uintptr_t handle = 0, agent = 0;
             return gHuman.record && ReadPointer(gHuman.record + kRecordAgentHandle, &handle) && handle && ReadPointer(handle + kHandleEntity, &agent) ? agent : 0;
+        }
+
+        // A flying form's server agent, every tick: on the Na'vi, raised by `hover` while the Na'vi is
+        // on foot (riding an ikran, the Na'vi is in the air already), facing as it faces. Its replica is
+        // placed on the Na'vi by the follow (retarget.cpp) every frame anyway; the server agent is kept
+        // there so that it streams, and so that the flight state below is driven from where it is.
+        void FlyFormAgent(uintptr_t agent, uintptr_t me, const float navi[3], float hover) {
+            float heading = 0.0f;
+            ReadFloat(me + 0xA0, &heading);
+            const bool riding = GetLocalMount().mounted != 0;
+            const float at[3] {navi[0], navi[1] + (riding ? 0.0f : hover), navi[2]};
+            PlaceAgent(agent, at, heading);
+            DriveFormFlight(agent, at, heading);
         }
 
         void UpdateHumanPlayer(uintptr_t worldOwner) {
@@ -2484,6 +2508,16 @@ namespace AvatarMP::Game {
                 gHuman.record = 0;
                 return;
             }
+            if (gHuman.form.load()) {
+                // A form's body (a thanator, an AMP suit) out of the server's physics: about the Na'vi, it
+                // pushed our character (the human keeps a metre behind and was never taken out).
+                DisableFollowerPhantoms(agent);
+                if (gHuman.flying.load()) {
+                    DropHumanOrder();
+                    FlyFormAgent(agent, me, navi, gHuman.hover.load());
+                    return;
+                }
+            }
             // The Na'vi's velocity, from its positions, smoothed over about 0.15 s.
             const double dt = now - gHuman.lastAt;
             if (dt > 0.001) {
@@ -2528,9 +2562,10 @@ namespace AvatarMP::Game {
             // order never ended (a T-pose).
             float naviHeadingNow = 0.0f;
             ReadFloat(me + 0xA0, &naviHeadingNow);
-            const float goal[3] {navi[0] + gHuman.velocity[0] * kHumanLead - std::sin(naviHeadingNow), navi[1], navi[2] + gHuman.velocity[1] * kHumanLead - std::cos(naviHeadingNow)};
+            const float behind = gHuman.behind.load();
+            const float goal[3] {navi[0] + gHuman.velocity[0] * kHumanLead - behind * std::sin(naviHeadingNow), navi[1], navi[2] + gHuman.velocity[1] * kHumanLead - behind * std::cos(naviHeadingNow)};
             // Its speed, and a little more when it is behind.
-            const float wanted = std::clamp(speed + std::max(0.0f, distance - 1.0f) * 0.8f, 0.8f, kHumanMaxSpeed);
+            const float wanted = std::clamp(speed + std::max(0.0f, distance - behind) * 0.8f, 0.8f, gHuman.maxSpeed.load());
             // A goal under a metre from it would make it step aside or back: kept on the last one
             // (but for the stop's order, which only turns it).
             if (!standing && gHuman.action && Horizontal(human, goal) < 1.0f) {
@@ -2577,6 +2612,14 @@ namespace AvatarMP::Game {
         }
         gHuman.wanted = on;
         Core::Trace("human: %s", on ? "playing as a human" : "back to the Na'vi");
+    }
+
+    void SetHumanPlayerMotion(bool form, bool flying, float maxSpeed, float behind, float hover) {
+        gHuman.form     = form;
+        gHuman.flying   = flying;
+        gHuman.maxSpeed = form ? std::clamp(maxSpeed, 1.0f, 30.0f) : kHumanMaxSpeed;
+        gHuman.behind   = form ? std::clamp(behind, 0.5f, 6.0f) : 1.0f;
+        gHuman.hover    = form && flying ? std::clamp(hover, 0.0f, 20.0f) : 0.0f;
     }
 
     uintptr_t HumanPlayerAgent() {

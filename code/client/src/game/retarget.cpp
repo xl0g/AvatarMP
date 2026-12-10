@@ -964,6 +964,10 @@ namespace AvatarMP::Game {
         int gWeaponMainSource = -1; // the Na'vi's C_weaponAttachmentWorld
         int gWeaponChestSource = -1, gWeaponChestTarget = -1;
         std::atomic<uintptr_t> gFollowTarget {0}, gFollowSource {0}; // client agents
+        // A form follows (game/forms.h SetFormFollow): placed only, no bone retarget, its own graph left alone
+        // (no aim or speed held: it plays its own locomotion from its server agent's move orders).
+        std::atomic<bool> gFormFollow {false};
+        std::atomic<float> gFormLift {0.0f}; // m: a flying form above the Na'vi on foot (SetFormFollowLift)
         // The weapon hand's rest axes from the Na'vi's to the human's (rows of conj(Qn) * Qh, rotation only): the
         // two skeletons' R_handWeapon bones are not oriented alike, and the grip measured in the Na'vi's hand
         // turned the weapon in the human's (2026-12-10). retarget switch weaponfix on|off.
@@ -2462,6 +2466,39 @@ namespace AvatarMP::Game {
             reinterpret_cast<void *>(gFollowTarget.load()), reinterpret_cast<void *>(gFollowSource.load()));
     }
 
+    void SetFormFollow(uintptr_t replica, uintptr_t source, uintptr_t serverTarget) {
+        if (!replica || !source || !serverTarget) {
+            SetRetargetFollow(0, 0);
+            SetRetargetTest(0, 0, 0.72f);
+            gFormFollow = false;
+            return;
+        }
+        // No bone retarget: what an earlier human left is taken down first (it also clears the follow's agents).
+        SetRetargetTest(0, 0, 0.72f);
+        {
+            std::lock_guard lock(gMutex);
+            gTargetForFollow = replica;
+            gSourceForFollow = source;
+        }
+        gWeaponOnHuman = false; // nothing of the Na'vi's is drawn on a form
+        gFormFollow    = true;
+        SetRetargetFollow(serverTarget, 0);
+    }
+
+    void SetFormFollowLift(float metres) {
+        gFormLift = metres;
+    }
+
+    bool FormFollowing() {
+        return gFormFollow.load() && gFollowTarget.load() != 0;
+    }
+
+    void DisableFollowerPhantoms(uintptr_t agent) {
+        if (agent) {
+            DisablePhantoms(agent);
+        }
+    }
+
     void RetargetServerTick() {
         const uintptr_t target = gServerTarget.load(), source = gServerSource.load();
         float at[3] {}, heading = 0.0f;
@@ -2767,6 +2804,9 @@ namespace AvatarMP::Game {
     }
 
     void SetRetargetTest(uintptr_t target, uintptr_t source, float scale) {
+        if (target) {
+            gFormFollow = false; // a bone retarget again: the human's path
+        }
         std::lock_guard lock(gMutex);
         gScale = scale > 0.05f && scale < 5.0f ? scale : 0.72f;
         if (target && source) {
@@ -3115,8 +3155,11 @@ namespace AvatarMP::Game {
         if (agent == gFollowTarget.load() && !gSideBySide.load()) {
             float at[3] {}, heading = 0.0f;
             if (ReadPlace(gFollowSource.load(), at, &heading)) {
+                if (gFormFollow.load(std::memory_order_relaxed)) {
+                    at[1] += gFormLift.load(std::memory_order_relaxed);
+                }
                 PlaceEntity(agent, at, heading + gYawOffset.load());
-                if (gHoldAim.load()) {
+                if (gHoldAim.load() && !gFormFollow.load(std::memory_order_relaxed)) {
                     HoldAimAhead(agent, heading + gYawOffset.load());
                 }
             }
@@ -3193,6 +3236,9 @@ namespace AvatarMP::Game {
                     // 1.5 m to the source's right, to see both poses together.
                     at[0] += 1.5f * std::cos(heading);
                     at[2] -= 1.5f * std::sin(heading);
+                }
+                if (gFormFollow.load(std::memory_order_relaxed)) {
+                    at[1] += gFormLift.load(std::memory_order_relaxed);
                 }
                 PlaceEntity(agent, at, heading + gYawOffset.load());
             }

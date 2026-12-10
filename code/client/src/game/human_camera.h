@@ -8,4 +8,7 @@ namespace AvatarMP::Game {
     void SetHumanCamera(bool on);
     // On whatever SetHumanCamera says (the old play-as-human mode turns it off every frame when off).
     void ForceHumanCamera(bool on);
+    // The ratios applied to the game's distance, anchor height and shoulder offset while on: a form's
+    // (game/forms.h), from its size. distance <= 0: the human's (1.0, 0.65, 0.85).
+    void SetHumanCameraScale(float distance, float height, float shoulder);
 } // namespace AvatarMP::Game
