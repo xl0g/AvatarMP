@@ -26,7 +26,7 @@ namespace AvatarMP::Features::Recording {
 }
 
 namespace AvatarMP::Features::Player {
-    // Each connection's avatar, its look kept by nickname, its animation variables relayed to everyone
+    // Each connection's avatar, its look kept by account, its animation variables relayed to everyone
     // else, and what the server tells about who is playing (the log, the launcher's server list).
     //
     // Threads: OnPlayerConnect, OnPlayerDisconnect and the RPC handlers run on the packet thread;
@@ -47,6 +47,7 @@ namespace AvatarMP::Features::Player {
         void OnPlayerDisconnect(MafiaNet::PeerGuid guid, Framework::Networking::Replication::World &world);
 
         // Tick thread, each on its own period.
+        void ApplyLooks();
         void LogPositions();
         void UpdateInfo();
 
@@ -58,9 +59,11 @@ namespace AvatarMP::Features::Player {
         Bot::BotModule &_bot;
         Recording::RecordingService &_recording;
 
-        // Players' looks, by nickname, kept while the server runs (packet thread: SetLook, connects).
+        // Players' looks, by accountId, kept while the server runs (packet thread: SetLook, connects).
         std::mutex _looksMutex;
         std::map<std::string, Shared::Entities::PlayerLook> _looks;
+        std::map<uint64_t, Shared::Entities::PlayerLook> _pendingLooks; // by avatar, the latest SetLook
+        std::map<uint64_t, double> _lookAppliedAt; // tick thread
 
         double _lastPositionsLog = 0.0;
         // For the launcher's server list (GET /avatarmp on the HTTP API port): who is playing,

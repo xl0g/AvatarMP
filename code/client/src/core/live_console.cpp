@@ -816,6 +816,15 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             auto fail = [&]() {
                 Out("  error: %s", error.c_str());
             };
+#if !AVATARMP_DEV
+            // Raw memory writes, calls and allocations, watches and game files saved anywhere: developer
+            // builds only (docs/design/security_audit_2026-12-10.md M6).
+            if (cmd == "w" || cmd == "wq" || cmd == "wi" || cmd == "wf" || cmd == "ws" || cmd == "blockw" || cmd == "alloc" || cmd == "call" || cmd == "callf" || cmd == "watch"
+                || (cmd == "assets" && words.size() > 1 && words[1] == "save")) {
+                error = "'" + cmd + "' exists in developer builds only";
+                return fail();
+            }
+#endif
 
             if (cmd == "help") {
                 std::istringstream lines(kHelp);
@@ -2338,6 +2347,7 @@ if (words.size() > 3 && words[1] == "lift") {
             }
         }
 
+#if AVATARMP_DEV
         // New command files, in name order: their lines queued, the files removed.
         void PickUp() {
             auto &c               = TheConsole();
@@ -2381,6 +2391,7 @@ if (words.size() > 3 && words[1] == "lift") {
                 c.queue.insert(c.queue.end(), lines.begin(), lines.end());
             }
         }
+#endif
     } // namespace
 
     void Poll() {
@@ -2390,10 +2401,15 @@ if (words.size() > 3 && words[1] == "lift") {
             c.base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         }
         const ULONGLONG now = GetTickCount64();
+#if AVATARMP_DEV
+        // Command files from tools/live: developer builds only (security_audit_2026-12-10.md M6).
         if (now - c.polledAt >= kPollMs) {
             c.polledAt = now;
             PickUp();
         }
+#else
+        (void)now;
+#endif
         Drain(Where::Client);
     }
 

@@ -92,7 +92,8 @@ namespace AvatarMP::Game {
     // area and locked, 0 left to the game (areas unlocked). Applied on the server thread.
     void FollowSharedWeather(int state, bool immediate);
     float LastWorldHour();
-    void SetWorldPopulation(bool serverOnly);
+    // The kinds of the game's own population let in (Shared::RPC::Population bits; 0: the server's NPCs only).
+    void SetWorldPopulation(uint8_t kinds);
     // The game's HUD hidden (client).
     void SetHudHidden(bool hidden);
 

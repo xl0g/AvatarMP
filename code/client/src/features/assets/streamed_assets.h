@@ -6,7 +6,8 @@ namespace AvatarMP::Features::Assets {
     // The server's asset paks put to use (docs/design/streamed_assets.md): each pak's entries copied to
     // AvatarMP/streamed/<resource>/<lane>/, then
     //   mods/  every file served in the place of the game's of the same name;
-    //   props/ every prop.txt run (its {dir} made the folder it sits in): the props of our own registered.
+    //   props/ every prop.txt read as data (its asset mappings and prop registrations only, checked): the
+    //          props of our own registered.
     // Main thread, whenever the paks change (Application::OnResourceAssetPaksChanged).
     void Install();
     // The same registrations again: a game module reload forgot them.

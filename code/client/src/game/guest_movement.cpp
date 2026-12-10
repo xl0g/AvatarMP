@@ -2,6 +2,9 @@
 
 #include "guest_movement.h"
 
+#include "anim_records.h"
+#include "remote_checks.h"
+
 #include "core/test_switches.h"
 #include "core/crash.h"
 #include "core/trace.h"
@@ -104,6 +107,50 @@ namespace AvatarMP::Game {
                 }
             }
             return kKindCount;
+        }
+
+        // A remote block that is plain values only (security_audit_2026-12-10.md H3), as every recording
+        // of tests/recordings is: no 4-byte value a NaN or an infinity (but small integers such as -1),
+        // no 8-byte one an address, the rider's and the mount's positions inside the world, and the
+        // single bytes flags (0 or 1) but riding +0x188 (the gait, 2..6 seen: up to 15 taken). The other
+        // fields' meanings (enums, indices) are not known; their ranges are not checked.
+        bool PlainBlock(const KindInfo &info, const uint8_t *values, uint32_t *badField) {
+            size_t at = 0;
+            for (size_t i = 0; i < info.fieldCount; ++i) {
+                const Field &field   = info.fields[i];
+                const uint8_t *value = values + at;
+                at += field.size;
+                *badField = field.offset;
+                if (field.size == 1) {
+                    const uint8_t limit = info.kind == MovementKind::Riding && field.offset == 0x188 ? 15 : 1;
+                    if (*value > limit) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (!RemoteChecks::PlainBytes(value, field.size)) {
+                    return false;
+                }
+                if (field.size == 8) {
+                    uint64_t qword = 0;
+                    std::memcpy(&qword, value, 8);
+                    if (AnimRecords::LooksLikePointer(qword)) {
+                        return false;
+                    }
+                }
+            }
+            for (const size_t position : {info.riderAt, info.mountAt}) {
+                if (position == kNoField) {
+                    continue;
+                }
+                float p[3];
+                std::memcpy(p, values + position, sizeof(p));
+                *badField = 0xFFFF;
+                if (!RemoteChecks::InWorld(p)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         // Version 3: the kind byte names one of kKinds. Version 2 (on foot only, same layout) is read too.
@@ -930,8 +977,12 @@ namespace AvatarMP::Game {
                             skip = q == nodeAt[k] || q == nodeAt[k] + 8; // a node and its dirty byte
                         }
                         const uint64_t mine = *reinterpret_cast<const uint64_t *>(slot + q);
-                        if (skip || LooksLikeAddress(mine) || std::memcmp(&mine, in + at + q, 8) == 0) {
-                            continue; // a pointer of ours (the sender's were zeroed), or unchanged
+                        uint64_t theirs     = 0;
+                        std::memcpy(&theirs, in + at + q, 8);
+                        // A pointer of ours, one of theirs (a sender's are zeroed, unless it is not one
+                        // of ours: security_audit_2026-12-10.md H3), a NaN, or unchanged.
+                        if (skip || LooksLikeAddress(mine) || LooksLikeAddress(theirs) || !AnimRecords::PlainQword(theirs) || mine == theirs) {
+                            continue;
                         }
                         std::memcpy(reinterpret_cast<void *>(slot + q), in + at + q, 8);
                         changed = true;
@@ -1125,6 +1176,14 @@ namespace AvatarMP::Game {
             return;
         }
         const uint8_t *payload = reinterpret_cast<const uint8_t *>(data.data()) + header;
+        if (uint32_t badField = 0; !PlainBlock(*info, payload, &badField)) {
+            static std::atomic<int> traces {0};
+            if (traces.fetch_add(1) < 20) {
+                Core::Trace("move: %s block of player %llu dropped: field +0x%x holds a value no game writes (NaN, an address, a byte out of range; 0xffff: a position outside the world)",
+                    MovementKindName(kind), static_cast<unsigned long long>(playerId), badField);
+            }
+            return;
+        }
         uint32_t taken32       = 0;
         if (version == kVersion) {
             std::memcpy(&taken32, data.data() + 2, sizeof(taken32));

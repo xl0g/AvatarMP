@@ -241,9 +241,12 @@ namespace {
         opts.modVersion      = AvatarMP::Version::rel;
 #ifdef AVATARMP_RPC_IDENTIFIER_SALT
         opts.rpcIdentifierSalt = AVATARMP_RPC_IDENTIFIER_SALT;
-        // The server's props/ and mods/ asset paks, checked as the server built them (docs/design/streamed_assets.md).
-        opts.assetPakPolicy = std::make_shared<AvatarMP::Shared::StreamedAssetPolicy>();
 #endif
+        // The server's props/ and mods/ asset paks, checked as the server built them (docs/design/streamed_assets.md):
+        // in every build (it sat under the salt's #ifdef: without a salt, paks were announced unchecked).
+        opts.assetPakPolicy = std::make_shared<AvatarMP::Shared::StreamedAssetPolicy>();
+        // A first download over 500 MB waits for the player's OK (the Server tab of the menu, F8; L5).
+        opts.assetConsentThreshold = 500ull * 1024 * 1024;
 
         AvatarMP::Core::Trace("starting the Framework client: swap chain %p (%u buffers, %ux%u), window %p, queue %p from %s", swapChain, desc.BufferCount, desc.BufferDesc.Width, desc.BufferDesc.Height, desc.OutputWindow, queue, source);
         AvatarMP::Core::gApplication = std::make_unique<AvatarMP::Core::Application>();

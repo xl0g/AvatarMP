@@ -24,7 +24,7 @@ namespace AvatarMP::Features::World {
     // server's NPCs) goes to the players with the game rules (RulesModule). The server's NPCs are
     // WorldNpc entities, which every client within range spawns on its game's server: those of
     // server.json "world_npcs" and those of world.json (beside the server), which the in-game editor
-    // (Shared::RPC::WorldEdit, from players in "editors") adds to, moves and removes from. Its props
+    // (Shared::RPC::WorldEdit, from the accounts in "admins" and "editors") adds to, moves and removes from. Its props
     // are WorldProp entities, the same way ("world_props", world.json "props").
     class WorldModule final {
       public:
@@ -71,6 +71,7 @@ namespace AvatarMP::Features::World {
             bool saved    = false; // from world.json or the editor: written back to world.json
         };
         bool ShareEntityStates();
+        size_t SavedCount() const; // under _mutex
         uint64_t Make(const Npc &npc);
         uint64_t Make(const Prop &prop);
         void ApplyPropEdit(const Shared::RPC::WorldEdit &edit, float scale, const std::string &nickname);

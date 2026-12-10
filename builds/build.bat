@@ -36,7 +36,10 @@ if not defined FW_SDK_CACHE_DIR set "FW_SDK_CACHE_DIR=%CD%/builds/framework-sdk"
 set "AVATARMP_FRAMEWORK_ARGS=-UFW_SDK_ROOT -UFW_SOURCE_DIR"
 if defined FW_SDK_ROOT set "AVATARMP_FRAMEWORK_ARGS=-DFW_SDK_ROOT=%FW_SDK_ROOT% -UFW_SOURCE_DIR"
 if defined FW_SOURCE_DIR set "AVATARMP_FRAMEWORK_ARGS=-DFW_SOURCE_DIR=%FW_SOURCE_DIR% -UFW_SDK_ROOT"
-cmake -S . -B "builds\%AVATARMP_BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=%AVATARMP_CONFIG% -DBUILD_SHARED_LIBS=OFF -DCMAKE_MAKE_PROGRAM="%CD%\scripts\ninja_utf8.cmd" -DCMAKE_PROJECT_INCLUDE_BEFORE="%CD%\cmake\MSVCUtf8.cmake" %AVATARMP_FRAMEWORK_ARGS% %AVATARMP_CMAKE_ARGS%
+rem Developer surfaces (code/client/CMakeLists.txt): ON unless AVATARMP_DEV says otherwise, given on every
+rem configure so that a published build (AVATARMP_DEV=OFF) does not stay in the cache.
+if not defined AVATARMP_DEV set "AVATARMP_DEV=ON"
+cmake -S . -B "builds\%AVATARMP_BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=%AVATARMP_CONFIG% -DBUILD_SHARED_LIBS=OFF -DCMAKE_MAKE_PROGRAM="%CD%\scripts\ninja_utf8.cmd" -DCMAKE_PROJECT_INCLUDE_BEFORE="%CD%\cmake\MSVCUtf8.cmake" %AVATARMP_FRAMEWORK_ARGS% -DAVATARMP_DEV=%AVATARMP_DEV% %AVATARMP_CMAKE_ARGS%
 if errorlevel 1 goto failed
 cmake --build "builds\%AVATARMP_BUILD%" --target "%~1" --parallel %CMAKE_BUILD_PARALLEL_LEVEL%
 if errorlevel 1 goto failed

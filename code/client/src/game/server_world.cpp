@@ -21,6 +21,8 @@
 #include "core/crash.h"
 #include "core/trace.h"
 
+#include "shared/rpc/population.h"
+
 #include <MinHook.h>
 #include <intrin.h>
 
@@ -292,7 +294,10 @@ namespace AvatarMP::Game {
             return 0;
         }
 
-        bool WorldSpawningOn(); // the server's population rule and the test switch (below)
+        bool WorldSpawningOn();                  // any of the game's own population let in (below)
+        bool KindLetIn(uint8_t kind);           // that kind of it (Shared::RPC::Population)
+        uint8_t KindOfConfig(uintptr_t config); // by the config's name
+
 
         // --- The game's own population (docs/design/world_sync.md): every NPC record of the world is
         // made by SpawnMgr::SpawnNPC (0x140E56740; a call trace while a village loaded: 70 records
@@ -307,12 +312,12 @@ namespace AvatarMP::Game {
 
         uintptr_t __fastcall SpawnNPCHook(uintptr_t manager, uintptr_t config, const float *position, float heading, const int *reason, void *spawner, const int *mode, const int *faction,
             const uint64_t *recordId, const uint64_t *groupId, const int *a11, const uint64_t *ownerId, const int *a13) {
-            if (!gOurSpawns && !WorldSpawningOn()) {
+            if (!gOurSpawns && !KindLetIn(KindOfConfig(config))) {
                 const uint32_t n = gRefusedSpawns.fetch_add(1);
                 if (n < 20 || n % 100 == 0) {
                     char name[128] {};
                     ReadEngineString(config + kConfigName, name, sizeof(name));
-                    Core::Trace("world: the game's spawn of %s refused (world_spawning off, %u so far)", name, n + 1);
+                    Core::Trace("world: the game's spawn of %s refused (its kind is off, %u so far)", name, n + 1);
                 }
                 return 0;
             }
@@ -344,7 +349,8 @@ namespace AvatarMP::Game {
         }
 
         uintptr_t __fastcall SpawnAgentForRecordHook(uintptr_t manager, uintptr_t record, const int *mode) {
-            if (!gOurSpawns && !WorldSpawningOn()) {
+            uintptr_t recordConfig = 0;
+            if (!gOurSpawns && !KindLetIn(ReadPointer(record + 0xB8, &recordConfig) ? KindOfConfig(recordConfig) : Shared::RPC::Population::kOther)) {
                 QueueRecordDespawn(record);
                 const uint32_t n = gRefusedAgents.fetch_add(1);
                 if (n < 20 || n % 200 == 0) {
@@ -353,7 +359,7 @@ namespace AvatarMP::Game {
                     if (ReadPointer(record + 0xB8, &config) && config) {
                         ReadEngineString(config + kConfigName, name, sizeof(name));
                     }
-                    Core::Trace("world: the game's agent for a %s record refused (world_spawning off, %u so far)", name, n + 1);
+                    Core::Trace("world: the game's agent for a %s record refused (its kind is off, %u so far)", name, n + 1);
                 }
                 return 0;
             }
@@ -370,7 +376,7 @@ namespace AvatarMP::Game {
         std::atomic<uint32_t> gRefusedGhosts {0};
 
         uintptr_t __fastcall ActivateGhostHook(uintptr_t instance) {
-            if (!WorldSpawningOn()) {
+            if (!KindLetIn(Shared::RPC::Population::kDecor)) {
                 const uint32_t n = gRefusedGhosts.fetch_add(1);
                 if (n < 5 || n % 100 == 0) {
                     Core::Trace("world: the level's ghost CAP %p refused (world_spawning off, %u so far)", reinterpret_cast<void *>(instance), n + 1);
@@ -1384,11 +1390,29 @@ namespace AvatarMP::Game {
         // The server's "world_population" (GameRules): "server" leaves the world to the server's NPCs.
         // Kept in AvatarMP/world_population.txt and read at Init: the rules come with the connection,
         // in the same second the world starts to load, and the game spawns from its first update.
-        std::atomic_bool gServerPopulation {false};
+        // Now a mask of the kinds let in (Shared::RPC::Population); the file holds it as a number, or
+        // the old "native" (all) / "server" (none).
+        std::atomic<uint8_t> gPopulation {Shared::RPC::Population::kAll};
 
         // The game's own population let in: neither the server's rule nor the test switch says no.
         bool WorldSpawningOn() {
-            return Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed) && !gServerPopulation.load(std::memory_order_relaxed);
+            return Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed) && gPopulation.load(std::memory_order_relaxed) != 0;
+        }
+
+        bool KindLetIn(uint8_t kind) {
+            return Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed) && (gPopulation.load(std::memory_order_relaxed) & kind) != 0;
+        }
+
+        uint8_t KindOfConfig(uintptr_t config) {
+            using namespace Shared::RPC::Population;
+            char name[128] {};
+            if (!config || !ReadEngineString(config + kConfigName, name, sizeof(name))) {
+                return kOther;
+            }
+            const auto starts = [&](const char *prefix) {
+                return std::strncmp(name, prefix, std::strlen(prefix)) == 0;
+            };
+            return starts("wildlife_") ? kWildlife : starts("navi_") ? kNavi : starts("human_resistance") ? kResistance : starts("rda_") ? kRda : kOther;
         }
 
         std::string PopulationFile() {
@@ -1515,7 +1539,7 @@ namespace AvatarMP::Game {
             if (now - gAmbientCheckAt >= 5000) {
                 gAmbientCheckAt = now;
                 bool changed    = false;
-                const bool wanted = gRuleAmbient.load() && WorldSpawningOn();
+                const bool wanted = gRuleAmbient.load() && KindLetIn(Shared::RPC::Population::kAmbient);
                 const bool ok     = SetAmbient(world, wanted, &changed);
                 if (changed || !ok) {
                     static int traces = 0;
@@ -1755,8 +1779,8 @@ namespace AvatarMP::Game {
             std::ifstream in(PopulationFile());
             std::string mode;
             in >> mode;
-            gServerPopulation = mode == "server";
-            Core::Trace("world: population %s (as the server last said)", mode.empty() ? "native (no word from a server yet)" : mode.c_str());
+            gPopulation = mode == "server" ? 0 : (mode.empty() || mode == "native") ? Shared::RPC::Population::kAll : static_cast<uint8_t>(std::strtoul(mode.c_str(), nullptr, 10) & Shared::RPC::Population::kAll);
+            Core::Trace("world: population 0x%02X (%s)", gPopulation.load(), mode.empty() ? "no word from a server yet" : "as the server last said");
         }
         ApplyAiSpawning();
         // After a reload of the game module the world is long built: its spawn manager as the
@@ -2926,10 +2950,11 @@ namespace AvatarMP::Game {
         return gLastHour.load();
     }
 
-    void SetWorldPopulation(bool serverOnly) {
-        if (gServerPopulation.exchange(serverOnly) != serverOnly) {
-            std::ofstream(PopulationFile(), std::ios::trunc) << (serverOnly ? "server" : "native") << "\n";
-            Core::Trace("world: population now %s (server rule)", serverOnly ? "server" : "native");
+    void SetWorldPopulation(uint8_t kinds) {
+        kinds &= Shared::RPC::Population::kAll;
+        if (gPopulation.exchange(kinds) != kinds) {
+            std::ofstream(PopulationFile(), std::ios::trunc) << static_cast<unsigned>(kinds) << "\n";
+            Core::Trace("world: population now 0x%02X (server rule)", kinds);
         }
     }
 

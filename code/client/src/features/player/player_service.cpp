@@ -13,6 +13,7 @@
 #include "game/native_mount.h"
 #include "game/player_clone.h"
 #include "game/pvp.h"
+#include "game/remote_checks.h"
 #include "game/server_world.h"
 #include "game/teleport.h"
 
@@ -59,11 +60,18 @@ namespace AvatarMP::Features::Player {
             return;
         }
         Event event {EventKind::StreamedIn, playerId, nickname, look, health, mount, {position.x, position.y, position.z}};
+        // Another player's values, as their client sent them: checked before they reach the game (M5).
+        Game::RemoteChecks::SanitizeLook(event.look);
+        Game::RemoteChecks::SanitizeMount(event.mount);
         std::lock_guard lock(_inboxMutex);
         _inbox.push_back(std::move(event));
     }
 
-    void PlayerService::NotifyState(uint64_t playerId, const Look &look, float health, const Mount &mount) {
+    void PlayerService::NotifyState(uint64_t playerId, const Look &remoteLook, float health, const Mount &remoteMount) {
+        Look look   = remoteLook;
+        Mount mount = remoteMount;
+        Game::RemoteChecks::SanitizeLook(look);
+        Game::RemoteChecks::SanitizeMount(mount);
         std::lock_guard lock(_inboxMutex);
         // Only the latest state counts: one waiting for this player is replaced (the inbox does not
         // grow while the game's server does not tick, in menus and loading screens).

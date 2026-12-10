@@ -7,8 +7,8 @@
 
 namespace AvatarMP::Shared::RPC {
     // Client -> server: an edit of the server's world from the in-game editor (docs/design/
-    // world_sync.md). Only players listed in server.json "editors" (or anyone while it is empty) are
-    // heard; the server keeps the world in world.json beside it.
+    // world_sync.md). Only the accounts in server.json "admins" and "editors" are heard; the server
+    // keeps the world in world.json beside it.
     struct WorldEdit {
         static constexpr auto kIdentifier  = FW_RPC_IDENTIFIER("AvatarMP::WorldEdit");
         static constexpr uint32_t kMaxText = 256;

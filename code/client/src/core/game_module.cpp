@@ -228,13 +228,15 @@ namespace AvatarMP::Core::GameModule {
         if (now - gFlagPolledAt < kFlagPollMs) {
             return;
         }
-        gFlagPolledAt          = now;
+        gFlagPolledAt = now;
+#if AVATARMP_DEV
         const std::string flag = gProjectPath + "\\reload.flag";
         if (GetFileAttributesA(flag.c_str()) == INVALID_FILE_ATTRIBUTES) {
             return;
         }
         DeleteFileA(flag.c_str());
         Reload();
+#endif
     }
 } // namespace AvatarMP::Core::GameModule
 

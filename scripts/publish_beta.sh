@@ -44,6 +44,9 @@ bin=$repo/builds/build-prod-64/bin
 runtime=(msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids vcruntime140 vcruntime140_1 concrt140)
 
 if [[ ${1:-} != --no-build ]]; then
+    # Without the developer surfaces (console file pickup, raw memory verbs, reload.flag): builds/build.bat
+    # passes it to CMake; the next build without it is a developer build again.
+    export AVATARMP_DEV=OFF
     for target in AvatarMPClient AvatarMPProxy; do
         "$repo/scripts/build_windows_container.sh" "$target" Release
     done

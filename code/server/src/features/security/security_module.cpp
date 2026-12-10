@@ -1,0 +1,251 @@
+#include "security_module.h"
+
+#include "core/module_support.h"
+#include "core/server.h"
+
+#include <logging/logger.h>
+#include <networking/connection.h>
+#include <networking/network_server.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+
+namespace AvatarMP::Features::Security {
+    namespace {
+        using Clock = std::chrono::steady_clock;
+
+        // Messages a second and burst, per connection. A client sends each animation part 20 times a
+        // second (application.cpp), a full set every 500 ms (up to ~23 KB for part 0).
+        struct Rate {
+            double rate;
+            double burst;
+            const char *name;
+        };
+        constexpr Rate kRates[] = {
+            {40.0, 80.0, "AnimationState part 0"},
+            {40.0, 80.0, "AnimationState part 1"},
+            {40.0, 80.0, "AnimationState part 2"},
+            {40.0, 80.0, "AnimationState part 3"},
+            {160.0 * 1024, 320.0 * 1024, "AnimationState bytes"},
+            {20.0, 40.0, "Shots"},
+            {10.0, 20.0, "Arrows"},
+            {30.0, 30.0, "Damage"},
+            {30.0, 60.0, "NpcDamage"},
+            {5.0, 10.0, "SetLook"}, // coalesced: applied at most once a second (PlayerModule)
+            {5.0, 10.0, "WorldEdit"},
+            {10.0, 20.0, "EntityStates"},
+            {2.0, 5.0, "WorldTime"},
+            {3.0, 10.0, "chat"},
+            {2.0, 6.0, "command"},
+        };
+        static_assert(std::size(kRates) == static_cast<size_t>(Budget::Count));
+
+        // Drops counted over this window against server.json "abuse_kick".
+        constexpr auto kAbuseWindow = std::chrono::seconds(10);
+        constexpr auto kLogEvery    = std::chrono::seconds(5);
+
+        CheckMode ModeOf(const std::string &text) {
+            return text == "off" ? CheckMode::Off : text == "enforce" ? CheckMode::Enforce : CheckMode::Log;
+        }
+
+        std::vector<std::string> Strings(const nlohmann::json &list) {
+            std::vector<std::string> out;
+            if (list.is_array()) {
+                for (const auto &entry : list) {
+                    if (entry.is_string() && !entry.get<std::string>().empty()) {
+                        out.push_back(entry.get<std::string>());
+                    }
+                }
+            }
+            return out;
+        }
+    } // namespace
+
+    SecurityModule::SecurityModule(Server &server): _server(server) {
+        _readAt = Clock::time_point {};
+        Update();
+    }
+
+    void SecurityModule::Update() {
+        const auto now = Clock::now();
+        if (now - _readAt < std::chrono::seconds(1)) {
+            return;
+        }
+        _readAt           = now;
+        const auto config = _server.GetModConfig();
+        _movementMode.store(ModeOf(config.Get<std::string>("movement_check")), std::memory_order_relaxed);
+        _healthMode.store(ModeOf(config.Get<std::string>("health_check")), std::memory_order_relaxed);
+        _healthRegen.store(static_cast<float>(std::max(0.0, config.Get<double>("health_regen"))), std::memory_order_relaxed);
+        _abuseKick.store(static_cast<uint32_t>(std::max(0.0, config.Get<double>("abuse_kick"))), std::memory_order_relaxed);
+        auto admins  = Strings(config.Get<nlohmann::json>("admins"));
+        auto editors = Strings(config.Get<nlohmann::json>("editors"));
+        std::lock_guard lock(_mutex);
+        _admins  = std::move(admins);
+        _editors = std::move(editors);
+        // Grants long past: forgotten.
+        for (auto *grants : {&_teleportGrants, &_healGrants}) {
+            std::erase_if(*grants, [&](const auto &entry) {
+                return entry.second < now;
+            });
+        }
+    }
+
+    void SecurityModule::OnPlayerConnect(uint64_t avatarId, MafiaNet::PeerGuid guid, const std::string &accountId, const std::string &nickname) {
+        std::lock_guard lock(_mutex);
+        _accounts[avatarId] = {guid, accountId, nickname};
+        _connections[guid]  = Connection {};
+    }
+
+    void SecurityModule::OnPlayerDisconnect(MafiaNet::PeerGuid guid) {
+        std::lock_guard lock(_mutex);
+        _connections.erase(guid);
+        std::erase_if(_accounts, [&](const auto &entry) {
+            return entry.second.guid == guid;
+        });
+    }
+
+    std::string SecurityModule::AccountOf(uint64_t avatarId) const {
+        std::lock_guard lock(_mutex);
+        const auto it = _accounts.find(avatarId);
+        return it == _accounts.end() ? std::string() : it->second.accountId;
+    }
+
+    // Under _mutex.
+    bool SecurityModule::Listed(const char *key, const std::string &accountId) const {
+        const auto &list = std::string_view(key) == "admins" ? _admins : _editors;
+        return !accountId.empty() && std::find(list.begin(), list.end(), accountId) != list.end();
+    }
+
+    bool SecurityModule::IsAdmin(uint64_t avatarId) const {
+        if (avatarId == kConsole) {
+            return true;
+        }
+        std::lock_guard lock(_mutex);
+        const auto it = _accounts.find(avatarId);
+        return it != _accounts.end() && Listed("admins", it->second.accountId);
+    }
+
+    bool SecurityModule::IsEditor(uint64_t avatarId) const {
+        if (avatarId == kConsole) {
+            return true;
+        }
+        std::lock_guard lock(_mutex);
+        const auto it = _accounts.find(avatarId);
+        return it != _accounts.end() && (Listed("admins", it->second.accountId) || Listed("editors", it->second.accountId));
+    }
+
+    bool SecurityModule::Allow(MafiaNet::PeerGuid guid, Budget budget, double cost) {
+        const auto now  = Clock::now();
+        const Rate rate = kRates[static_cast<size_t>(budget)];
+        bool kick       = false;
+        {
+            std::lock_guard lock(_mutex);
+            Connection &connection = _connections[guid];
+            if (connection.kicked) {
+                return false;
+            }
+            Bucket &bucket = connection.buckets[static_cast<size_t>(budget)];
+            if (bucket.tokens < 0.0) {
+                bucket.tokens = rate.burst;
+                bucket.at     = now;
+            }
+            else if (now > bucket.at) {
+                bucket.tokens = std::min(rate.burst, bucket.tokens + std::chrono::duration<double>(now - bucket.at).count() * rate.rate);
+                bucket.at     = now;
+            }
+            // A message bigger than the whole burst only ever goes through on a full bucket.
+            if (bucket.tokens >= std::min(cost, rate.burst)) {
+                bucket.tokens -= cost;
+                return true;
+            }
+            kick = Dropped(guid, connection, budget, "over its rate");
+        }
+        if (kick) {
+            Kick(guid, "Too many messages");
+        }
+        return false;
+    }
+
+    void SecurityModule::Reject(MafiaNet::PeerGuid guid, Budget budget, const char *why) {
+        bool kick = false;
+        {
+            std::lock_guard lock(_mutex);
+            Connection &connection = _connections[guid];
+            if (connection.kicked) {
+                return;
+            }
+            kick = Dropped(guid, connection, budget, why);
+        }
+        if (kick) {
+            Kick(guid, "Malformed messages");
+        }
+    }
+
+    bool SecurityModule::Dropped(MafiaNet::PeerGuid guid, Connection &connection, Budget budget, const char *why) {
+        const auto now = Clock::now();
+        ++connection.droppedSinceLog[static_cast<size_t>(budget)];
+        if (now - connection.windowAt > kAbuseWindow) {
+            connection.windowAt        = now;
+            connection.droppedInWindow = 0;
+        }
+        ++connection.droppedInWindow;
+        if (now - connection.loggedAt >= kLogEvery) {
+            connection.loggedAt = now;
+            std::string nickname = "?";
+            for (const auto &[id, account] : _accounts) {
+                if (account.guid == guid) {
+                    nickname = account.nickname;
+                }
+            }
+            std::string counts;
+            for (size_t i = 0; i < connection.droppedSinceLog.size(); ++i) {
+                if (connection.droppedSinceLog[i]) {
+                    counts += fmt::format("{}{} {}", counts.empty() ? "" : ", ", connection.droppedSinceLog[i], kRates[i].name);
+                    connection.droppedSinceLog[i] = 0;
+                }
+            }
+            Framework::Logging::GetLogger("Security")->warn("{}: dropped {} (last: {} {})", nickname, counts, kRates[static_cast<size_t>(budget)].name, why);
+        }
+        const uint32_t limit = _abuseKick.load(std::memory_order_relaxed);
+        if (limit && connection.droppedInWindow >= limit) {
+            connection.kicked = true;
+            return true;
+        }
+        return false;
+    }
+
+    void SecurityModule::Kick(MafiaNet::PeerGuid guid, const std::string &reason) {
+        Framework::Logging::GetLogger("Security")->warn("Connection {} kicked: {} (server.json \"abuse_kick\")", static_cast<uint64_t>(guid), reason);
+        _server.PostToTick([this, guid, reason]() {
+            if (auto *net = _server.GetNetworkingEngine()->GetNetworkServer()) {
+                net->KickPlayer(MafiaNet::ToGuid(guid), Framework::Networking::DisconnectionReason::KICKED_CUSTOM, reason);
+            }
+        });
+    }
+
+    void SecurityModule::GrantTeleport(uint64_t avatarId, double seconds) {
+        std::lock_guard lock(_mutex);
+        _teleportGrants[avatarId] = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
+    }
+
+    bool SecurityModule::TeleportGranted(uint64_t avatarId) const {
+        std::lock_guard lock(_mutex);
+        const auto it = _teleportGrants.find(avatarId);
+        return it != _teleportGrants.end() && Clock::now() < it->second;
+    }
+
+    void SecurityModule::GrantHeal(uint64_t avatarId, double seconds) {
+        std::lock_guard lock(_mutex);
+        _healGrants[avatarId] = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
+    }
+
+    bool SecurityModule::HealGranted(uint64_t avatarId) const {
+        std::lock_guard lock(_mutex);
+        const auto it = _healGrants.find(avatarId);
+        return it != _healGrants.end() && Clock::now() < it->second;
+    }
+
+    Framework::Networking::Replication::ReplicationManager *SecurityModule::Replication() const {
+        return AvatarMP::Replication(_server);
+    }
+} // namespace AvatarMP::Features::Security

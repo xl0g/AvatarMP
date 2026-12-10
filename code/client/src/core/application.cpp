@@ -234,7 +234,7 @@ namespace AvatarMP::Core {
                 Game::SetHudHidden(!_serverHud);
                 Game::SetWorldRules(rules.timeHour, rules.timeFrozen != 0, rules.ambient != 0);
                 Game::SetServerSpawn(rules.hasSpawn != 0, rules.spawn);
-                Game::SetWorldPopulation(rules.serverPopulation != 0);
+                Game::SetWorldPopulation(rules.population);
             });
             net->RegisterRPC<Shared::RPC::EntityStates>([](const Shared::RPC::EntityStates &payload, MafiaNet::Packet *) {
                 std::vector<Game::EntityStateChange> changes;
@@ -1166,7 +1166,10 @@ namespace AvatarMP::Core {
             case Phase::Authenticating: serverDetail = "Checking the account"; break;
             case Phase::Downloading: {
                 const auto &d = GetAssetDownloadStatus();
-                if (d.waitingForSlot) {
+                if (const uint64_t consent = GetAssetConsentBytes()) {
+                    serverDetail = fmt::format("The server wants to send {:.0f} MB of files: allow it in the menu (F8)", consent / 1048576.0);
+                }
+                else if (d.waitingForSlot) {
                     serverDetail = d.queuePosition >= 0 ? fmt::format("Server busy: {} ahead in the download queue", d.queuePosition) : "Server busy: waiting for a download slot";
                 }
                 else if (d.filesTotal) {
@@ -1414,6 +1417,15 @@ namespace AvatarMP::Core {
                 }
                 else if (WideButton("Disconnect")) {
                     (void)GetNetworkingEngine()->GetNetworkClient()->Disconnect();
+                }
+                // A first download over InstanceOptions::assetConsentThreshold waits for the player's OK
+                // (security_audit_2026-12-10.md L5).
+                if (const uint64_t consent = GetAssetConsentBytes()) {
+                    ImGui::Spacing();
+                    ImGui::TextWrapped("This server wants to send %.0f MB of files before you join.", consent / 1048576.0);
+                    if (WideButton("Download them")) {
+                        GrantAssetConsent();
+                    }
                 }
                 if (!_status.empty()) {
                     ImGui::Spacing();

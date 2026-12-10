@@ -34,6 +34,9 @@ namespace AvatarMP::Features {
     namespace Rules {
         class RulesModule;
     }
+    namespace Security {
+        class SecurityModule;
+    }
     namespace World {
         class WorldModule;
     }
@@ -59,6 +62,14 @@ namespace AvatarMP {
         void OnPlayerDisconnect(MafiaNet::PeerGuid guid, EntityWorld &world) override;
         void OnChatMessage(uint64_t senderNetworkId, const std::string &text, EntityWorld &world) override;
         void OnChatCommand(uint64_t senderNetworkId, const std::string &text, const std::string &command, const std::vector<std::string> &args, EntityWorld &world) override;
+        // A server console line no built-in command claimed: a chat command with every right.
+        void OnConsoleCommand(const std::string &text, const std::string &command, const std::vector<std::string> &args) override;
+
+        // Permissions, message budgets and the server's grants (features/security). Built first in
+        // PostInit; any thread.
+        Features::Security::SecurityModule &GetSecurity() {
+            return *_security;
+        }
 
         // The bot, the test commands and the chat commands keep their state on the tick thread. What
         // the packet thread (RPC handlers, the On* overrides above) has for them is queued here and
@@ -83,6 +94,7 @@ namespace AvatarMP {
         std::mutex _tickTasksMutex;
         std::vector<std::function<void()>> _tickTasks;
 
+        std::unique_ptr<Features::Security::SecurityModule> _security;
         std::unique_ptr<Features::Bot::BotModule> _bot;
         std::unique_ptr<Features::Rules::RulesModule> _rules;
         std::unique_ptr<Features::World::WorldModule> _world;

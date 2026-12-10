@@ -80,6 +80,15 @@ set(AVATARMP_CLIENT_FILES
 
 add_library(AvatarMPClient SHARED ${AVATARMP_CLIENT_FILES})
 target_include_directories(AvatarMPClient PRIVATE src)
+
+# Developer surfaces (docs/design/security_audit_2026-12-10.md M6): the live console's command-file pickup
+# (console/in/*.cmd) and its raw memory verbs, and the game module's reload.flag. builds/build.bat passes
+# -DAVATARMP_DEV from the AVATARMP_DEV environment variable (ON when unset) on every configure, so a
+# published build (scripts/publish_beta.sh: AVATARMP_DEV=OFF) leaves nothing behind in the shared tree.
+option(AVATARMP_DEV "Build the developer surfaces (console file pickup, raw memory verbs, reload.flag)" ON)
+foreach(_avatarmp_target AvatarMPGame AvatarMPClient)
+    target_compile_definitions(${_avatarmp_target} PRIVATE AVATARMP_DEV=$<BOOL:${AVATARMP_DEV}>)
+endforeach()
 target_link_libraries(AvatarMPClient Framework::Client d3d12 dxgi dxguid AvatarMPGame delayimp)
 # The game module delay-loaded, and unloadable: core/game_module.h reloads it.
 target_link_options(AvatarMPClient PRIVATE /SAFESEH:NO /MANIFEST:NO /DELAYLOAD:AvatarMPGame.dll /DELAY:UNLOAD)

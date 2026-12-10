@@ -1,5 +1,6 @@
 #include <cstdlib>
 #include "core/server.h"
+#include "features/security/server_player.h"
 
 #include <memory>
 
@@ -9,6 +10,7 @@
 #include "shared/version.h"
 
 #include <logging/logger.h>
+#include <networking/replication/entity_registry.h>
 #include <nlohmann/json.hpp>
 #include <utils/config_schema.h>
 
@@ -46,8 +48,27 @@ int main(int argc, char **argv) {
         ConfigField {"ambient_npcs", ConfigFieldType::Bool, true, false, false, {}, "The game's ambient NPCs"},
         ConfigField {"weather", ConfigFieldType::String, std::string("free"), false, false, {}, "The world's weather for everyone: good, overcast, clearing, rain, storm, or free (each game's own); /weather changes it"},
         ConfigField {"world_population", ConfigFieldType::String, std::string("native"), false, false, {}, "Who peoples the world: native (each player's game: wildlife, villagers, enemies, base staff, not shared) or server (only world_npcs)"},
+        ConfigField {"native_population", ConfigFieldType::Json, nlohmann::json::array({"wildlife", "navi", "resistance", "rda", "other", "decor", "ambient"}), false, false, {},
+            "With world_population native: the kinds of the game's own population let in (wildlife, navi, resistance, rda, other, decor, ambient); /population changes it"},
+        // Permissions go by accountId, the one id a client cannot choose: the log has it when a player
+        // joins ("Player <nick> joined (account <id>)"). Put yours in "admins", then restart.
+        ConfigField {"admins", ConfigFieldType::Json, nlohmann::json::array(), false, false, {},
+            "accountIds with every right: /tp, /heal and /revive of anyone, /setspawn, /time, /weather, /population, /rec, /bot, the world editor. "
+            "The log shows a joining player's accountId. The server console has every right"},
         ConfigField {"editors", ConfigFieldType::Json, nlohmann::json::array(), false, false, {},
-            "Nicknames allowed to edit the world in game (NPCs put, moved, removed; kept in world.json); empty: everyone"},
+            "accountIds allowed to edit the world in game besides the admins (NPCs and props put, moved, removed; kept in world.json); empty: admins only"},
+        ConfigField {"player_heal", ConfigFieldType::Bool, false, false, false, {}, "Players may /heal and /revive themselves (else admins only)"},
+        ConfigField {"pvp_max_hit", ConfigFieldType::Number, 200.0, false, false, {}, "Most health one hit between players may take; larger claims are refused"},
+        ConfigField {"pvp_max_distance", ConfigFieldType::Number, 600.0, false, false, {}, "Farthest (metres) a player may hit another from"},
+        ConfigField {"npc_max_hit", ConfigFieldType::Number, 2000.0, false, false, {}, "Most health one hit may take off a server NPC"},
+        ConfigField {"movement_check", ConfigFieldType::String, std::string("log"), false, false, {"off", "log", "enforce"},
+            "Players' speed per movement kind and teleports the server did not make: off, log (warn in the log), enforce (put them back). "
+            "enforce also puts back the game's own fast travel and /tpm"},
+        ConfigField {"health_check", ConfigFieldType::String, std::string("log"), false, false, {"off", "log", "enforce"},
+            "A player's health rising faster than health_regen without a server heal or a respawn: off, log, enforce (others see it held back)"},
+        ConfigField {"health_regen", ConfigFieldType::Number, 15.0, false, false, {}, "Health a second a player may regain on their own (health_check)"},
+        ConfigField {"abuse_kick", ConfigFieldType::Number, 600.0, false, false, {},
+            "Messages over their rate (or malformed) within 10 s that get a connection kicked; 0: never"},
         ConfigField {"world_npcs", ConfigFieldType::Json, nlohmann::json::array(), false, false, {},
             "NPCs the server puts in the world, every player sees the same: [{\"config\": name, \"position\": [x, y, z], \"heading\": radians}]"},
         ConfigField {"spawn", ConfigFieldType::Json, nlohmann::json::array(), false, false, {}, "[x, y, z, heading]: where players are put on entering the world; empty: where their game puts them"},
@@ -60,6 +81,8 @@ int main(int argc, char **argv) {
     opts.argv = argv;
 
     AvatarMP::Shared::Entities::RegisterEntities();
+    // The server's own player leaf: what clients report is checked (features/security).
+    Framework::Networking::Replication::EntityRegistry::Get().Register<AvatarMP::Features::Security::ServerPlayer>(AvatarMP::Shared::Entities::PlayerEntity::kTypeName);
 
     AvatarMP::Server server;
     if (const auto result = server.Init(opts); !result) {

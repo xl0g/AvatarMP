@@ -16,6 +16,7 @@
 #include "map_teleport.h"
 #include "warpaint.h"
 #include "paint_pose.h"
+#include "remote_checks.h"
 #include "inventory_watch.h"
 #include "server_world.h"
 #include "guest_movement.h"
@@ -1989,6 +1990,7 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gLookMutex);
         gRemoteMounts.clear();
         for (auto &[id, mount] : mounts) {
+            RemoteChecks::SanitizeMount(mount);
             gRemoteMounts[id] = mount;
         }
     }
@@ -2041,6 +2043,7 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gLookMutex);
         gRemoteWeapons.clear();
         for (auto &[id, weapon] : weapons) {
+            RemoteChecks::SanitizeWeapon(weapon);
             gRemoteWeapons[id] = weapon;
         }
     }

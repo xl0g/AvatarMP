@@ -14,7 +14,8 @@ namespace AvatarMP::Features::Recording {
 
 namespace AvatarMP::Features::Combat {
     // Gun shots and arrows relayed to everyone else, and PvP damage forwarded to the victim's game.
-    // Nothing is decided here: the shooter's game saw the hit, the victim's game applies it.
+    // The shooter's game saw the hit, the victim's game applies it; the server only refuses what is
+    // impossible (pvp off, dead players, out of range, too much, too often).
     //
     // Threads: the handlers run on the packet thread and keep no state; what the bot needs (the
     // anchor's shots, a hit on the bot) is posted to the tick thread.

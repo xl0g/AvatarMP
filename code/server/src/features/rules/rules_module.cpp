@@ -4,6 +4,7 @@
 #include "core/server.h"
 #include "features/bot/bot_module.h"
 #include "features/player/player_snapshot.h"
+#include "features/security/security_module.h"
 
 #include "shared/features/player/player_entity.h"
 #include "shared/rpc/game_rules.h"
@@ -33,7 +34,7 @@ namespace AvatarMP::Features::Rules {
         // The keeper's game reporting its time of day: the clock everyone follows.
         net->RegisterRPC<Shared::RPC::WorldTime>([this](const Shared::RPC::WorldTime &report, Framework::Networking::Sender sender, EntityWorld &) {
             const uint64_t from = sender.Avatar();
-            if (!from || !(report.hour >= 0.0f && report.hour < 24.0f)) {
+            if (!from || !(report.hour >= 0.0f && report.hour < 24.0f) || !_server.GetSecurity().Allow(sender.Guid(), Security::Budget::WorldTime)) {
                 return;
             }
             _server.PostToTick([this, from, hour = report.hour]() {
@@ -89,7 +90,7 @@ namespace AvatarMP::Features::Rules {
         rules.timeFrozen  = (_timeHour >= 0.0f || config.Get<bool>("time_frozen")) ? 1 : 0;
         rules.timeHour    = !rules.timeFrozen ? -1.0f : (_timeHour >= 0.0f ? _timeHour : static_cast<float>(config.Get<double>("time_hour")));
         rules.ambient     = config.Get<bool>("ambient_npcs") ? 1 : 0;
-        rules.serverPopulation = config.Get<std::string>("world_population") == "server" ? 1 : 0;
+        rules.population  = PopulationMask();
         if (_spawnSet) {
             rules.hasSpawn = 1;
             std::copy(std::begin(_spawn), std::end(_spawn), std::begin(rules.spawn));
@@ -128,7 +129,19 @@ namespace AvatarMP::Features::Rules {
                 _rulesSent.push_back(id);
             }
         });
+        // A /population change: everyone in the world gets the rules again (no new playerReady).
+        if (_populationChanged) {
+            _populationChanged = false;
+            for (const auto &[id, owner] : inWorld) {
+                if (std::none_of(newcomers.begin(), newcomers.end(), [&](const Newcomer &n) { return n.id == id; })) {
+                    net->SendRPC(rules, MafiaNet::ToGuid(owner));
+                }
+            }
+        }
         for (const auto &newcomer : newcomers) {
+            if (rules.hasSpawn) {
+                _server.GetSecurity().GrantTeleport(newcomer.id, 15.0); // their game puts them at the spawn
+            }
             net->SendRPC(rules, MafiaNet::ToGuid(newcomer.owner));
             _server.EmitPlayerEvent("playerReady", newcomer.id); // in the world: scripts can talk to it
             Framework::Logging::GetLogger("AvatarMP")->info("Rules sent to {} (pvp {}, shot scale {:.2f}, arrow {:.0f}, hud {})", newcomer.nickname, rules.pvp, rules.shotScale, rules.arrowDamage, rules.hud);
@@ -242,6 +255,59 @@ namespace AvatarMP::Features::Rules {
         }
         const int configured = WeatherByName(_server.GetModConfig().Get<std::string>("weather"));
         return configured >= 0 ? configured : 0;
+    }
+
+    uint8_t RulesModule::PopulationMask() {
+        if (_population >= 0) {
+            return static_cast<uint8_t>(_population);
+        }
+        const auto config = _server.GetModConfig();
+        if (config.Get<std::string>("world_population") == "server") {
+            return 0;
+        }
+        uint8_t mask = 0;
+        for (const auto &item : config.Get<nlohmann::json>("native_population")) {
+            for (const auto &kind : Shared::RPC::Population::kKinds) {
+                if (item.is_string() && item.get<std::string>() == kind.name) {
+                    mask |= kind.bit;
+                }
+            }
+        }
+        return mask;
+    }
+
+    void RulesModule::HandlePopulation(const std::vector<std::string> &args) {
+        using namespace Shared::RPC::Population;
+        auto list = [](uint8_t mask) {
+            std::string out;
+            for (const auto &kind : kKinds) {
+                out += fmt::format("{}{} {}", out.empty() ? "" : ", ", kind.name, (mask & kind.bit) ? "on" : "off");
+            }
+            return out;
+        };
+        uint8_t mask = PopulationMask();
+        if (args.empty()) {
+            _say(fmt::format("Population: {}. Usage: /population all|none|config|<kind> [on|off]", list(mask)));
+            return;
+        }
+        if (args[0] == "config") {
+            _population = -1;
+        }
+        else if (args[0] == "all" || args[0] == "none") {
+            _population = args[0] == "all" ? kAll : 0;
+        }
+        else {
+            const auto kind = std::find_if(std::begin(kKinds), std::end(kKinds), [&](const Kind &k) { return args[0] == k.name; });
+            if (kind == std::end(kKinds)) {
+                _say("Usage: /population all|none|config|<kind> [on|off]; kinds: wildlife, navi, resistance, rda, other, decor, ambient");
+                return;
+            }
+            const bool on = args.size() < 2 ? !(mask & kind->bit) : args[1] == "on";
+            _population   = on ? (mask | kind->bit) : (mask & ~kind->bit);
+        }
+        _populationChanged = true;
+        _lastSent          = 0.0;
+        _say(fmt::format("Population: {} (new spawns; what is already there stays).", list(PopulationMask())));
     }
 
     void RulesModule::HandleWeather(const std::vector<std::string> &args) {

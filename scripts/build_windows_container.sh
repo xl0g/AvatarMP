@@ -36,7 +36,7 @@ if [[ "$engine" == podman ]]; then
     user_options=(--userns=keep-id)
 fi
 exec "${runtime[@]}" run --rm --init "${user_options[@]}" \
-    --env FW_CMAKE_ARGS \
+    --env FW_CMAKE_ARGS --env AVATARMP_DEV \
     --env "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" --env "VCPKG_MAX_CONCURRENCY=$jobs" \
     --mount "type=bind,src=$repo,dst=/workspace" \
     --entrypoint /bin/bash "$image" /workspace/scripts/windows-container/entrypoint.sh "$target" "$arch" "$config"

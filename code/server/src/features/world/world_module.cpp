@@ -2,6 +2,8 @@
 
 #include "core/module_support.h"
 #include "core/server.h"
+#include "features/security/security_module.h"
+#include "features/security/server_player.h"
 
 #include "shared/features/player/player_entity.h"
 #include "shared/features/world/world_npc_entity.h"
@@ -15,6 +17,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <string>
@@ -64,7 +67,48 @@ namespace AvatarMP::Features::World {
             asNpc["config"]      = entry["name"];
             return ReadNpc(asNpc, name, position, heading);
         }
+        // NPCs and props world.json keeps at most (the editor's adds).
+        constexpr size_t kMaxSaved = 2000;
+
+        // A config or prop name: letters, digits and _ . - / only.
+        bool ValidName(const std::string &name) {
+            return !name.empty() && name.size() <= 128 && std::all_of(name.begin(), name.end(), [](unsigned char c) {
+                return std::isalnum(c) || c == '_' || c == '.' || c == '-' || c == '/';
+            });
+        }
+
+        // Finite values, a place in the world, a known action (security audit H5).
+        bool ValidEdit(const Shared::RPC::WorldEdit &edit) {
+            if (edit.action < Shared::RPC::WorldEdit::AddNpc || edit.action > Shared::RPC::WorldEdit::MoveProp) {
+                return false;
+            }
+            const auto finite = [](const auto &values) {
+                return std::all_of(std::begin(values), std::end(values), [](float v) {
+                    return std::isfinite(v);
+                });
+            };
+            if (!finite(edit.position) || !finite(edit.rotation) || !std::isfinite(edit.heading) || !std::isfinite(edit.scale)) {
+                return false;
+            }
+            constexpr float kHalf = Security::ServerPlayer::kWorldHalfSize;
+            if (std::abs(edit.position[0]) > kHalf || std::abs(edit.position[2]) > kHalf || edit.position[1] < Security::ServerPlayer::kWorldMinY || edit.position[1] > Security::ServerPlayer::kWorldMaxY) {
+                return false;
+            }
+            const bool adds = edit.action == Shared::RPC::WorldEdit::AddNpc || edit.action == Shared::RPC::WorldEdit::AddProp;
+            return !adds || ValidName(edit.config);
+        }
     } // namespace
+
+    size_t WorldModule::SavedCount() const {
+        size_t count = 0;
+        for (const auto &[id, npc] : _npcs) {
+            count += npc.saved ? 1 : 0;
+        }
+        for (const auto &[id, prop] : _props) {
+            count += prop.saved ? 1 : 0;
+        }
+        return count;
+    }
 
     // server.json "share_entity_states" (false): the client keeps them local (game/entity_states.cpp
     // kShare) since its game sets hundreds a minute on its own and a joining player replaying them
@@ -82,7 +126,13 @@ namespace AvatarMP::Features::World {
         using Framework::Networking::Sender;
         // World entity states a player's game changed: kept, and to everyone else.
         net->RegisterRPC<Shared::RPC::EntityStates>([this, net](const Shared::RPC::EntityStates &payload, Sender sender, EntityWorld &) {
-            if (!sender.Avatar() || payload.changes.empty()) {
+            if (!sender.Avatar() || payload.changes.empty() || !_server.GetSecurity().Allow(sender.Guid(), Security::Budget::EntityStates)) {
+                return;
+            }
+            // A state is a 32-bit mask per uid (docs/re/world.md): a bit outside it is a write out of
+            // bounds on every game it reaches (security audit L2).
+            if (std::any_of(payload.changes.begin(), payload.changes.end(), [](const auto &change) { return change.bit < 0 || change.bit > 31 || change.on > 1; })) {
+                _server.GetSecurity().Reject(sender.Guid(), Security::Budget::EntityStates, "bit out of range");
                 return;
             }
             if (!ShareEntityStates()) {
@@ -108,17 +158,32 @@ namespace AvatarMP::Features::World {
         });
         // Damage a player's game saw on its copy of an NPC: to the NPC's simulator, or off the
         // entity's health when nobody simulates it.
-        net->RegisterRPC<Shared::RPC::NpcDamage>([this, net](const Shared::RPC::NpcDamage &payload, Sender sender, EntityWorld &) {
-            if (!sender.Avatar() || payload.amount <= 0.0f || payload.amount > 100000.0f) {
+        net->RegisterRPC<Shared::RPC::NpcDamage>([this, net](const Shared::RPC::NpcDamage &payload, Sender sender, EntityWorld &world) {
+            auto &security = _server.GetSecurity();
+            if (!sender.Avatar() || !security.Allow(sender.Guid(), Security::Budget::NpcDamage)) {
                 return;
             }
-            _server.PostToTick([this, net, payload]() {
+            // Finite, capped, and from a player near the NPC (security audit M3).
+            const float maxHit = static_cast<float>(_server.GetModConfig().Get<double>("npc_max_hit"));
+            if (!std::isfinite(payload.amount) || payload.amount <= 0.0f || payload.amount > maxHit) {
+                security.Reject(sender.Guid(), Security::Budget::NpcDamage, "amount out of range");
+                return;
+            }
+            glm::vec3 from;
+            if (const auto player = world.Read<Shared::Entities::PlayerEntity>(sender.Avatar())) {
+                from = player->position;
+            }
+            else {
+                return;
+            }
+            const float maxRange = static_cast<float>(_server.GetModConfig().Get<double>("pvp_max_distance"));
+            _server.PostToTick([this, net, payload, from, maxRange]() {
                 auto *replication = Replication(_server);
                 if (!replication) {
                     return;
                 }
                 auto npc = replication->GetWorld().Write<Shared::Entities::WorldNpcEntity>(payload.npcId);
-                if (!npc || npc->health == 0.0f) {
+                if (!npc || npc->health == 0.0f || glm::length(npc->position - from) > maxRange) {
                     return;
                 }
                 if (npc->ownerGUID != MafiaNet::UNASSIGNED_PEER_GUID) {
@@ -131,17 +196,21 @@ namespace AvatarMP::Features::World {
             });
         });
         net->RegisterRPC<Shared::RPC::WorldEdit>([this](const Shared::RPC::WorldEdit &edit, Sender sender, EntityWorld &world) {
+            auto &security = _server.GetSecurity();
             std::string nickname;
             if (const auto player = world.Read<Shared::Entities::PlayerEntity>(sender.Avatar())) {
                 nickname = player->nickname;
             }
-            const auto editors = _server.GetModConfig().Get<nlohmann::json>("editors");
-            const bool allowed = !editors.is_array() || editors.empty()
-                                 || std::any_of(editors.begin(), editors.end(), [&](const nlohmann::json &name) {
-                                        return name.is_string() && name.get<std::string>() == nickname;
-                                    });
-            if (!allowed) {
-                Framework::Logging::GetLogger("AvatarMP")->warn("World edit from {} refused: not in server.json \"editors\"", nickname);
+            if (!sender.Avatar() || !security.IsEditor(sender.Avatar())) {
+                Framework::Logging::GetLogger("AvatarMP")->warn("World edit from {} refused: their account is not in server.json \"admins\" or \"editors\"", nickname);
+                return;
+            }
+            if (!security.Allow(sender.Guid(), Security::Budget::WorldEdit)) {
+                return;
+            }
+            if (!ValidEdit(edit)) {
+                security.Reject(sender.Guid(), Security::Budget::WorldEdit, "malformed");
+                Framework::Logging::GetLogger("AvatarMP")->warn("World edit from {} refused: malformed (action {}, config \"{}\")", nickname, edit.action, edit.config.substr(0, 64));
                 return;
             }
             // The world is written on the tick thread, as the NPCs are made there.
@@ -152,6 +221,10 @@ namespace AvatarMP::Features::World {
                 }
                 auto &world = replication->GetWorld();
                 std::lock_guard lock(_mutex);
+                if ((edit.action == Shared::RPC::WorldEdit::AddNpc || edit.action == Shared::RPC::WorldEdit::AddProp) && SavedCount() >= kMaxSaved) {
+                    Framework::Logging::GetLogger("AvatarMP")->warn("World edit from {} refused: the world keeps {} NPCs and props at most", nickname, kMaxSaved);
+                    return;
+                }
                 if (edit.action >= Shared::RPC::WorldEdit::AddProp && edit.action <= Shared::RPC::WorldEdit::MoveProp) {
                     ApplyPropEdit(edit, std::clamp(edit.scale, 0.05f, 20.0f), nickname);
                 }

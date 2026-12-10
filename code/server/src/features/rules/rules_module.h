@@ -37,6 +37,8 @@ namespace AvatarMP::Features::Rules {
         void HandleTime(const std::vector<std::string> &args);
         // /weather good|overcast|clearing|rain|storm|free.
         void HandleWeather(const std::vector<std::string> &args);
+        // /population [all|none|config|<kind> [on|off]]: the kinds of the game's own population.
+        void HandlePopulation(const std::vector<std::string> &args);
 
       private:
         Server &_server;
@@ -58,6 +60,9 @@ namespace AvatarMP::Features::Rules {
         std::vector<uint64_t> _weatherSent;
         double _weatherSentAt = 0.0;
         bool _weatherSmooth   = false; // a /weather change blends, a newcomer's is immediate
+        int _population         = -1; // /population: overrides server.json's (-1: server.json's)
+        bool _populationChanged = false;
+        uint8_t PopulationMask();
         bool _spawnSet  = false; // /setspawn: overrides server.json's spawn
         float _spawn[4] {};
     };

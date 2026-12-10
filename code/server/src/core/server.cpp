@@ -12,6 +12,8 @@
 #include "features/player/player_module.h"
 #include "features/recording/recording_service.h"
 #include "features/rules/rules_module.h"
+#include "features/security/security_module.h"
+#include "features/security/server_player.h"
 #include "shared/features/player/player_entity.h"
 
 #include <logging/logger.h>
@@ -21,8 +23,10 @@
 
 namespace AvatarMP {
     // The modules are complete types only here.
-    Server::Server()  = default;
-    Server::~Server() = default;
+    Server::Server() = default;
+    Server::~Server() {
+        Features::Security::ServerPlayer::security.store(nullptr, std::memory_order_release);
+    }
 
     void Server::PostInit() {
         // The modules are built here, before the packet thread starts (the Framework starts it after
@@ -31,6 +35,8 @@ namespace AvatarMP {
         const auto say = [this](const std::string &text) {
             _commands->Say(text);
         };
+        _security = std::make_unique<Features::Security::SecurityModule>(*this);
+        Features::Security::ServerPlayer::security.store(_security.get(), std::memory_order_release);
         _recordingService = std::make_unique<Features::Recording::RecordingService>(*this, say);
         _bot              = std::make_unique<Features::Bot::BotModule>(*this, say);
         _rules            = std::make_unique<Features::Rules::RulesModule>(*this, *_bot, say);
@@ -73,10 +79,12 @@ namespace AvatarMP {
     }
 
     void Server::PostUpdate() {
+        _security->Update();
         RunTickTasks();
         _commands->RunTestCommands();
         _bot->Update();
         _recordingService->Update();
+        _player->ApplyLooks();
         _player->LogPositions();
         _player->UpdateInfo();
         _rules->Update();
@@ -115,6 +123,10 @@ namespace AvatarMP {
 
     void Server::OnChatCommand(uint64_t senderNetworkId, const std::string &, const std::string &command, const std::vector<std::string> &args, EntityWorld &) {
         _commands->OnChatCommand(senderNetworkId, command, args);
+    }
+
+    void Server::OnConsoleCommand(const std::string &, const std::string &command, const std::vector<std::string> &args) {
+        _commands->OnConsoleCommand(command, args);
     }
 
     void Server::OnPlayerConnect(const Framework::Integrations::Server::PlayerConnectionData &info, EntityWorld &world) {
@@ -175,5 +187,6 @@ namespace AvatarMP {
             EmitPlayerEvent("playerDisconnect", avatar);
         }
         _player->OnPlayerDisconnect(guid, world);
+        _security->OnPlayerDisconnect(guid);
     }
 } // namespace AvatarMP
