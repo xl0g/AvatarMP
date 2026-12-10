@@ -2,6 +2,7 @@
 
 #include "server.h"
 
+#include "features/security/security_module.h"
 #include "features/world/world_module.h"
 
 #include <logging/logger.h>
@@ -145,6 +146,18 @@ namespace AvatarMP::ScriptWorld {
             });
             args.GetReturnValue().Set(true);
         }
+
+        // Security.isAdmin(accountId) -> bool: listed in server.json "admins" (pass player.accountId, the
+        // proven one).
+        void IsAdmin(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 1 || !args[0]->IsString() || !gServer) {
+                args.GetReturnValue().Set(false);
+                return;
+            }
+            const v8::String::Utf8Value account(isolate, args[0]);
+            args.GetReturnValue().Set(*account && account.length() > 0 && gServer->GetSecurity().IsAdminAccount(*account));
+        }
     } // namespace
 
     void Attach(Server &server, Features::World::WorldModule &world) {
@@ -170,5 +183,8 @@ namespace AvatarMP::ScriptWorld {
         world->Set(context, v8::String::NewFromUtf8Literal(isolate, "spawnNpc"), v8::FunctionTemplate::New(isolate, SpawnNpc)->GetFunction(context).ToLocalChecked()).Check();
         world->Set(context, v8::String::NewFromUtf8Literal(isolate, "removeNpc"), v8::FunctionTemplate::New(isolate, RemoveNpc)->GetFunction(context).ToLocalChecked()).Check();
         global->Set(context, v8::String::NewFromUtf8Literal(isolate, "World"), world).Check();
+        auto security = v8::Object::New(isolate);
+        security->Set(context, v8::String::NewFromUtf8Literal(isolate, "isAdmin"), v8::FunctionTemplate::New(isolate, IsAdmin)->GetFunction(context).ToLocalChecked()).Check();
+        global->Set(context, v8::String::NewFromUtf8Literal(isolate, "Security"), security).Check();
     }
 } // namespace AvatarMP::ScriptWorld

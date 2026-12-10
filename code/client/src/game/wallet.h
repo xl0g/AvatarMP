@@ -18,6 +18,9 @@ namespace AvatarMP::Game {
     // Game's server thread, every tick, with our character's server agent: its wallet compared with the
     // last time, every change kept (TakeWalletChanges). A new agent starts a new baseline.
     void WalletServerTick(uintptr_t localAgent);
+    // The same at once, whatever the time since the last read (the inventory sync reads every pending
+    // change of the player's before it writes its own). Game's server thread.
+    void WalletReadNow(uintptr_t localAgent);
     struct WalletChange {
         std::string item;
         int64_t delta;

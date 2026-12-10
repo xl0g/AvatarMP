@@ -2,6 +2,7 @@
 
 #include "inventory_watch.h"
 
+#include "appearance.h"
 #include "patterns.h"
 #include "wallet.h"
 
@@ -9,13 +10,16 @@
 #include "core/trace.h"
 
 #include <MinHook.h>
+#include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -84,8 +88,17 @@ namespace AvatarMP::Game {
         };
         std::map<std::string, LastAdd> gLastAdds; // under gEventsMutex
 
+        // The server's sync writing to the game (game's server thread): its own adds and removes are not
+        // the player's, and the wallet amounts it set are not reported back (until the time given).
+        std::atomic_bool gApplying {false};
+        struct Echo {
+            int64_t amount;
+            ULONGLONG until;
+        };
+        std::map<std::string, Echo> gEchoes; // under gEventsMutex
+
         void Record(uintptr_t inventory, const Seen &seen, int64_t delta) {
-            if (!inventory || inventory != gLocalInventory.load()) {
+            if (!inventory || inventory != gLocalInventory.load() || gApplying.load()) {
                 return;
             }
             std::lock_guard lock(gEventsMutex);
@@ -228,11 +241,279 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    namespace {
+        // --- The server's counts written into the game (InventoryCall "sync") ---
+        constexpr int kReasonSync        = 0x17; // Script: replicated to our own client realm, so the menu shows it
+        constexpr ULONGLONG kLoadedAfter = 12000; // a new agent's inventory and wallet are loaded by then
+        constexpr int kMaxPerItem        = 64;    // non-wallet items added or removed per item and sync
+
+        struct Target {
+            std::map<std::string, int64_t> counts;
+            std::vector<std::string> prefixes;
+        };
+        std::mutex gSyncMutex;
+        Target gTarget;              // under gSyncMutex
+        uint64_t gTargetVersion = 0; // under gSyncMutex
+        std::string gSyncReport = "no sync yet"; // under gSyncMutex
+        // Game's server thread only.
+        std::atomic<uint64_t> gAppliedVersion {0}; // read by syncstate
+        uintptr_t gSyncAgent     = 0;
+        ULONGLONG gSyncAgentAt   = 0;
+        ULONGLONG gSyncTriedAt   = 0;
+
+        struct TypeInfo {
+            uintptr_t type;
+            uint32_t kind, pouch;
+        };
+        std::map<std::string, TypeInfo> gTypes; // game's server thread, built once
+        bool gTypesBuilt = false;
+
+        bool ReadDatabase(uintptr_t *array, uint32_t *count) {
+            __try {
+                const uintptr_t base  = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+                const uintptr_t realm = *reinterpret_cast<const uintptr_t *>(base + 0x98ADBC0);
+                const uintptr_t db    = realm ? *reinterpret_cast<const uintptr_t *>(realm + 0x218) : 0;
+                if (!db) {
+                    return false;
+                }
+                *array = *reinterpret_cast<const uintptr_t *>(db + 0x08);
+                *count = *reinterpret_cast<const uint32_t *>(db + 0x10);
+                return *array && *count && *count < 200000;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool ReadTypeAt(uintptr_t array, uint32_t i, uintptr_t *type, uint32_t *kind, uint32_t *pouch) {
+            __try {
+                *type = *reinterpret_cast<const uintptr_t *>(array + i * 8);
+                if (!*type) {
+                    return false;
+                }
+                *kind  = *reinterpret_cast<const uint32_t *>(*type + 0x128);
+                *pouch = *reinterpret_cast<const uint32_t *>(*type + 0x12C);
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        bool BuildTypes() {
+            if (gTypesBuilt) {
+                return true;
+            }
+            uintptr_t array = 0;
+            uint32_t count  = 0;
+            if (!ReadDatabase(&array, &count)) {
+                return false;
+            }
+            char name[96];
+            for (uint32_t i = 0; i < count; ++i) {
+                uintptr_t type = 0;
+                uint32_t kind = 0, pouch = 0;
+                if (ReadTypeAt(array, i, &type, &kind, &pouch) && TypeName(type, name, sizeof(name))) {
+                    gTypes.emplace(name, TypeInfo {type, kind, pouch});
+                }
+            }
+            gTypesBuilt = !gTypes.empty();
+            Core::Trace("inventory sync: %zu item types", gTypes.size());
+            return gTypesBuilt;
+        }
+
+        // The kinds a sync may touch: stackable materials, stackables and food, in the material, food,
+        // ammo-material, food and quick-consume pouches. Never quest (19, pouch 8), gear, tools, weapons.
+        bool Touchable(const TypeInfo &t) {
+            const bool kind  = t.kind == 0 || t.kind == 3 || t.kind == 17;
+            const bool pouch = t.pouch <= 3 || t.pouch == 12;
+            return kind && pouch;
+        }
+
+        void Apply(uintptr_t agent, const Target &target, std::string &report) {
+            // What the game holds now: wallet amounts, and the pouch items (markers too) one by one.
+            std::map<std::string, int64_t> wallet;
+            for (const auto &w : ReadWallet(agent)) {
+                wallet[w.item] = w.amount;
+            }
+            std::map<std::string, int64_t> pouched;
+            uintptr_t inventory = 0;
+            if (ReadInventory(agent, &inventory) && inventory) {
+                static uintptr_t types[4096];
+                char name[96];
+                for (const uint32_t pouch : kCountedPouches) {
+                    const uint32_t n = ReadPouchTypes(inventory, pouch, types, 4096);
+                    for (uint32_t i = 0; i < n; ++i) {
+                        if (TypeName(types[i], name, sizeof(name))) {
+                            ++pouched[name];
+                        }
+                    }
+                }
+            }
+            const auto covered = [&](const std::string &item) {
+                for (const auto &p : target.prefixes) {
+                    if (!p.empty() && item.compare(0, p.size(), p) == 0) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            std::set<std::string> names;
+            for (const auto &[item, count] : target.counts) {
+                names.insert(item);
+            }
+            for (const auto &[item, amount] : wallet) {
+                if (covered(item)) {
+                    names.insert(item);
+                }
+            }
+            for (const auto &[item, count] : pouched) {
+                if (covered(item)) {
+                    names.insert(item);
+                }
+            }
+            int changed = 0, same = 0, skipped = 0;
+            const ULONGLONG now = GetTickCount64();
+            char line[256];
+            for (const auto &item : names) {
+                const auto t      = target.counts.find(item);
+                const int64_t want = t == target.counts.end() ? 0 : std::max<int64_t>(0, t->second);
+                const auto info   = gTypes.find(item);
+                if (info == gTypes.end() || !Touchable(info->second)) {
+                    ++skipped;
+                    if (info == gTypes.end()) {
+                        Core::Trace("inventory sync: %s skipped (no such item type)", item.c_str());
+                    }
+                    else {
+                        Core::Trace("inventory sync: %s skipped (kind %u, pouch %u)", item.c_str(), info->second.kind, info->second.pouch);
+                    }
+                    continue;
+                }
+                const uintptr_t type = info->second.type;
+                if (IsWalletItem(item)) {
+                    const auto w        = wallet.find(item);
+                    const int64_t have  = w == wallet.end() ? 0 : w->second;
+                    const bool marker   = pouched.count(item) != 0;
+                    if (have == want && marker == (want > 0)) {
+                        ++same;
+                        continue;
+                    }
+                    int added = 0, removed = 0;
+                    if (want > 0 && !marker) {
+                        added = AddItemsOfType(agent, type, 1, kReasonSync); // the marker, and +1 in the wallet
+                    }
+                    int64_t after = SetWalletAmount(agent, item, want);
+                    if (want == 0 && marker) {
+                        removed = RemoveItemsOfType(agent, type, 1, kReasonSync);
+                        after   = SetWalletAmount(agent, item, 0);
+                    }
+                    {
+                        std::lock_guard lock(gEventsMutex);
+                        gEchoes[item] = {want, now + 3000};
+                    }
+                    ++changed;
+                    std::snprintf(line, sizeof(line), "inventory sync: %s wallet %lld -> %lld (now %lld, marker %s%s)", item.c_str(), static_cast<long long>(have), static_cast<long long>(want),
+                        static_cast<long long>(after), marker ? "kept" : "none", added > 0 ? ", added" : removed > 0 ? ", removed" : "");
+                    Core::Trace("%s", line);
+                    continue;
+                }
+                const auto p       = pouched.find(item);
+                const int64_t have = p == pouched.end() ? 0 : p->second;
+                if (have == want) {
+                    ++same;
+                    continue;
+                }
+                const int n    = static_cast<int>(std::min<int64_t>(kMaxPerItem, have < want ? want - have : have - want));
+                const int done = have < want ? AddItemsOfType(agent, type, n, kReasonSync) : RemoveItemsOfType(agent, type, n, kReasonSync);
+                ++changed;
+                Core::Trace("inventory sync: %s items %lld -> %lld (%s %d of %d)", item.c_str(), static_cast<long long>(have), static_cast<long long>(want), have < want ? "added" : "removed", done, n);
+            }
+            std::snprintf(line, sizeof(line), "%d changed, %d already right, %d skipped (of %zu items; server lists %zu)", changed, same, skipped, names.size(), target.counts.size());
+            report = line;
+            Core::Trace("inventory sync: %s", line);
+        }
+
+        void SyncServerTick(uintptr_t agent) {
+            const ULONGLONG now = GetTickCount64();
+            if (agent != gSyncAgent) {
+                gSyncAgent      = agent;
+                gSyncAgentAt    = now;
+                gAppliedVersion = 0; // a new character: its inventory is the game's again
+            }
+            if (!agent || now - gSyncAgentAt < kLoadedAfter || now - gSyncTriedAt < 500) {
+                return;
+            }
+            Target target;
+            uint64_t version = 0;
+            {
+                std::lock_guard lock(gSyncMutex);
+                version = gTargetVersion;
+                if (!version || version == gAppliedVersion) {
+                    return;
+                }
+                target = gTarget;
+            }
+            gSyncTriedAt = now;
+            if (!BuildTypes() || ReadWallet(agent).empty()) {
+                return; // not loaded yet: tried again
+            }
+            // The player's own changes so far are read first: they are reported, not overwritten.
+            WalletReadNow(agent);
+            std::string report;
+            gApplying = true;
+            Apply(agent, target, report);
+            gApplying = false;
+            WalletReadNow(agent); // our writes become the baseline
+            gAppliedVersion = version;
+            std::lock_guard lock(gSyncMutex);
+            gSyncReport = report;
+        }
+
+        std::string SetTarget(const std::string &args) {
+            const auto in = nlohmann::json::parse(args, nullptr, false);
+            if (!in.is_object() || !in.contains("items") || !in.contains("prefixes") || !in["prefixes"].is_array()) {
+                return "{\"error\":\"expected {items: {name: count}, prefixes: [...]}\"}";
+            }
+            Target target;
+            const auto &items = in["items"];
+            if (items.is_object()) {
+                for (const auto &[name, count] : items.items()) {
+                    if (count.is_number() && name.size() < 96) {
+                        target.counts[name] = std::max<int64_t>(0, count.get<int64_t>());
+                    }
+                }
+            }
+            else if (items.is_array()) {
+                for (const auto &e : items) {
+                    if (e.is_object() && e.contains("item") && e["item"].is_string() && e.contains("count") && e["count"].is_number()) {
+                        target.counts[e["item"].get<std::string>()] = std::max<int64_t>(0, e["count"].get<int64_t>());
+                    }
+                }
+            }
+            for (const auto &p : in["prefixes"]) {
+                if (p.is_string() && p.get_ref<const std::string &>().size() >= 4) {
+                    target.prefixes.push_back(p.get<std::string>());
+                }
+            }
+            const bool resend = in.value("resend", false);
+            std::lock_guard lock(gSyncMutex);
+            const bool same = target.counts == gTarget.counts && target.prefixes == gTarget.prefixes;
+            if (!(resend && same && gTargetVersion)) {
+                gTarget = std::move(target);
+                ++gTargetVersion;
+            }
+            char out[96];
+            std::snprintf(out, sizeof(out), "{\"version\":%llu}", static_cast<unsigned long long>(gTargetVersion));
+            return out;
+        }
+    } // namespace
+
     void InventoryWatchServerTick(uintptr_t localAgent) {
         uintptr_t inventory = 0;
         if (ReadInventory(localAgent, &inventory)) {
             gLocalInventory = inventory;
         }
+        SyncServerTick(localAgent);
         static ULONGLONG readAt = 0;
         const ULONGLONG now     = GetTickCount64();
         if (!inventory || now - readAt < 1000) {
@@ -262,6 +543,14 @@ namespace AvatarMP::Game {
         }
         const ULONGLONG now = GetTickCount64();
         for (auto &c : TakeWalletChanges()) {
+            {
+                // The sync's own write (or the game finishing it later): not the player's.
+                std::lock_guard lock(gEventsMutex);
+                const auto echo = gEchoes.find(c.item);
+                if (echo != gEchoes.end() && now < echo->second.until && c.amount == echo->second.amount) {
+                    continue;
+                }
+            }
             uint32_t reason = 0xFFFFFFFF;
             if (c.delta > 0) {
                 std::lock_guard lock(gEventsMutex);
@@ -276,8 +565,19 @@ namespace AvatarMP::Game {
         return out;
     }
 
-    std::string InventoryCall(const std::string &op, const std::string &) {
+    std::string InventoryCall(const std::string &op, const std::string &args) {
         std::string out;
+        if (op == "sync") {
+            return SetTarget(args);
+        }
+        if (op == "syncstate") {
+            std::lock_guard lock(gSyncMutex);
+            std::string text;
+            AppendEscaped(text, gSyncReport);
+            char number[96];
+            std::snprintf(number, sizeof(number), "{\"version\":%llu,\"applied\":%llu,\"report\":\"", static_cast<unsigned long long>(gTargetVersion), static_cast<unsigned long long>(gAppliedVersion.load()));
+            return number + text + "\"}";
+        }
         char number[64];
         if (op == "events") {
             out = "[";

@@ -229,6 +229,11 @@ namespace AvatarMP::Game {
         }
     }
 
+    void WalletReadNow(uintptr_t localAgent) {
+        gReadAt = 0;
+        WalletServerTick(localAgent);
+    }
+
     namespace {
         // The ammo component's reserve setter (appearance.cpp ResolveAmmo, docs/re/ammo.md): it writes
         // the wallet amount of a key; tried on every wallet key.

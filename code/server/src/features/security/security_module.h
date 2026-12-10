@@ -74,6 +74,8 @@ namespace AvatarMP::Features::Security {
         // The proven account of an avatar ("" when unknown: the bot, replays).
         std::string AccountOf(uint64_t avatarId) const;
         bool IsAdmin(uint64_t avatarId) const;
+        // The same by a proven accountId (the resources' player.accountId: Security.isAdmin in scripts).
+        bool IsAdminAccount(const std::string &accountId) const;
         // World editor: admins, and the accounts of server.json "editors" (empty: nobody else).
         bool IsEditor(uint64_t avatarId) const;
 

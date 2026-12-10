@@ -125,6 +125,11 @@ namespace AvatarMP::Features::Security {
         return it != _accounts.end() && Listed("admins", it->second.accountId);
     }
 
+    bool SecurityModule::IsAdminAccount(const std::string &accountId) const {
+        std::lock_guard lock(_mutex);
+        return Listed("admins", accountId);
+    }
+
     bool SecurityModule::IsEditor(uint64_t avatarId) const {
         if (avatarId == kConsole) {
             return true;

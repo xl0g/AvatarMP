@@ -237,6 +237,14 @@ up to 30 per minute. The first `inv:hello` per account imports whatever stock th
 farmed. This matters once inventory affects PvP (ammo, weapon mods).
 - **Fix:** gains come from server-known sources only (server NPC loot tables, harvest nodes the server
   tracks with cooldowns). Drop the first-join import, or cap it at a fixed starter kit.
+- **Status: fixed server-side (2026-12-10), not yet tested in game.** `resources/inventory/server/main.js`:
+  "other" gains (any reason but harvest `0x18`) are logged `unverified gain … not credited`; harvests keep
+  their checks (harvestable kind, ≤10 per event, ≤20 per 10 s) until shared harvest nodes exist (inventory
+  plan step 3: they are still client-declared, so a modified client can still claim harvests at that rate).
+  The first-visit import is gone: a new account gets the starter kit (`inventory.json` `"starterKit"`, default
+  6 kinds, 28 items); stored accounts keep their items. `/give`: server.json `admins` (`Security.isAdmin`,
+  new script global) or `inventory.json` `admins`, tracked items only. The server's counts are written back
+  into the game (`Inventory.call("sync")`), so refused gains and dropped items leave the game too.
 
 ### M3. Server NPCs: the simulating client is authoritative; `NpcDamage` is unverified
 Any client can damage any `WorldNpcEntity` from anywhere. NaN amounts pass the server's check and kill

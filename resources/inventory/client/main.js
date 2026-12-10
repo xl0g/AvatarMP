@@ -1,7 +1,8 @@
 // Inventory example - client script.
-// The game plays as usual; the server checks and keeps what matters. Every change of the character's
-// items (harvests, eating, crafting) is reported; the server checks it and keeps its own count (inv:items,
-// shown with F2 or "/inv").
+// The server owns the counts and the game mirrors them. Every change of the character's items (harvests,
+// eating, crafting) is reported; the server checks it, keeps its own count and sends the counts back
+// (inv:items, shown with F2 or "/inv"), which the game is made to hold (Inventory.call("sync"): the
+// native menu shows the server's inventory).
 
 const PAGE_URL = "fw://resources/inventory/client/inventory.html";
 
@@ -39,12 +40,30 @@ function open() {
     });
 }
 
+// The server's counts into the game. The game module applies them on its server thread once the
+// character's inventory is loaded; what it changes is not reported back as gains.
+let lastSync = null;
+function sync(resend) {
+    if (!lastSync || !hasCall) return;
+    const answer = Inventory.call("sync", Object.assign({ resend: !!resend }, lastSync));
+    if (!resend) console.log(`[INVENTORY] sync ${JSON.stringify(answer)} (${lastSync.prefixes.length} kinds, ${Object.keys(lastSync.items).length} items)`);
+}
+
 Events.on("inv:items", (payload) => {
     const data = parsed(payload);
     if (data.hello) answered = true;
     items = data.items || [];
     show();
+    if (Array.isArray(data.prefixes) && data.prefixes.length) {
+        const counts = {};
+        for (const it of items) counts[it.item] = it.count;
+        lastSync = { items: counts, prefixes: data.prefixes };
+        sync(false);
+    }
 });
+// Again now and then: a respawned character or a reloaded game module gets the counts back (applied only
+// when they differ from the last ones or the character is new).
+setInterval(() => sync(true), 15000);
 
 // Picked up: a line in the chat (the page may be closed).
 Events.on("inv:gained", (payload) => {

@@ -25,23 +25,30 @@ User decisions this note follows:
 | Change events of our character | `InventoryWatchServerTick` / `TakeInventoryEvents` (inventory = `*(agent+0x210)`) | Non-wallet items: ±`ItemCount()`, which is **always 1** (`TODO`, stack count not measured). |
 | Wallet (stack counts of materials, food, ammo) | `code/client/src/game/wallet.cpp` (`*(A+0x738)`, read every ¼ s, `SetWalletAmount` through the game's reserve setter, `a003685`) | A wallet gain within 2 s of the marker item's `AddItem` takes that add's reason. Otherwise the reason is `-1`. First 10 s after a spawn = baseline. |
 | Pouch stock (pouches 0,1,2,3,12) | `inventory_watch.cpp` `ReadPouchTypes` (pouch `*(inv+0x28+p*8)`, `+0x08` handles, `+0x10` count, `handle+0x28` item) | `Inventory.call("stock")` returns wallet + pouch items (one each). |
-| Generic native | `Inventory.call(op)`: `events`, `wallet`, `stock` | New ops are added in the game module. No core change needed. |
+| Generic native | `Inventory.call(op)`: `events`, `wallet`, `stock`, `sync`, `syncstate` | New ops are added in the game module. No core change needed. |
+| Server → game sync (added 2026-12-10, **not yet run in game**) | `inventory_watch.cpp` `SetTarget` / `SyncServerTick` / `Apply`; `appearance.cpp` `AddItemsOfType` / `RemoveItemsOfType` / `HasItemOfType`; `wallet.cpp` `WalletReadNow` | `Inventory.call("sync", {items, prefixes})` stores the server's counts; the game's server thread applies them 12 s after a new agent (wallet read): wallet items by `SetWalletAmount` (marker added with `AddItem` when missing, removed at 0), other items added/removed one by one, reason `0x17` (replicated to our own client realm, so the menu shows it), notifications off and restored. Only kinds 0/3/17 in pouches 0–3 and 12, never worn items. Guard: `Record` skips while applying, and wallet changes equal to a value the sync set within 3 s are dropped. Trace `inventory sync: …`; `Inventory.call("syncstate")` gives the last report. |
 
 ### 1.2 Server (JS resource `resources/inventory/server/main.js`)
 
 - Storage `inventory.db` (`node:sqlite`): `items(account,item,count)`, `accounts(imported)`, `log` (every verdict).
 - Tracks only `item_craftingmaterial_*`, `item_ammocomponent_*`, `item_cookingingredient_*`, `item_foodmaterial_*`,
-  `item_food_*`, `item_consumable_*`, `mount_food_*`. Ammo and gear are left to the game.
-- `inv:hello`: on an account's first visit, **imports whatever stock the client claims** (up to 9999 per item).
+  `item_food_*`, `item_consumable_*`, `mount_food_*` (`PREFIXES`). Ammo, gear, weapons and quest items are left to the game.
+- `inv:hello`: a **new** account (no `accounts` row and no items) gets the **starter kit** (`inventory.json`
+  `"starterKit": {item: count}`; default `item_food_player_leanmeat_001` 3, `item_food_player_fruit_005` 3,
+  `item_consumable_health_001` 2, `item_ammocomponent_stick_001` 10, `item_ammocomponent_oilyseed` 5,
+  `item_craftingmaterial_fiber_001_a` 5). Stored accounts keep their items. The client's stock is only logged.
 - `inv:events` → `judge()`:
   - Gain with reason `0x18`: accepted if the name is harvestable, ≤10 per event and ≤20 per 10 s.
-  - **Any other gain is accepted** at ≤30 per minute.
+  - **Any other gain is not credited** (`unverified gain (reason N): not credited` in the log).
   - A loss is taken from the server count; a loss beyond the count is logged `MISMATCH` and never refused.
-- `inv:harvest` (older clients): the same checks. `inv:drop`: takes from the server count only. `inv:give`: admin only (`inventory.json`).
-- **This is audit M2, still open** (`docs/design/security_audit_2026-12-10.md` §M2). Every gain is
-  declared by the client. The import makes a fresh account start with anything it claims. Nothing the
-  server decides flows back into the game: the game is still the source and the server only keeps a
-  checked shadow ledger.
+- After every batch with a tracked item, after `inv:harvest`, `inv:drop`, `/give` and `hello`, the server
+  sends `inv:items {items, prefixes}`; the client script passes it to `Inventory.call("sync")` (and resends it
+  every 15 s, applied only when changed or for a new agent). The game then holds the server's counts.
+- `inv:harvest` (older clients): the same checks. `inv:drop`: takes from the server count; the sync removes it
+  from the game. `inv:give`: server.json `admins` (`Security.isAdmin(accountId)`, a new script global,
+  `code/server/src/core/script_world.cpp`) or `inventory.json` `admins`; tracked items only.
+- **Audit M2: closed server-side** (`security_audit_2026-12-10.md` §M2), except that harvests are still
+  client-declared until step 3.
 
 ### 1.3 Client script and page (`resources/inventory/client/`)
 
@@ -50,9 +57,10 @@ User decisions this note follows:
   - Sends `hello` until answered.
   - F2 or `/inv` opens a CEF page. `/give` is forwarded.
 - `inventory.html`: the list grouped by category, with counts, a highlight on new gains, and **Drop**.
-- Bugs found while reading:
-  - **Drop** removes the item on the server only. The game still has it, so the next game use logs a `MISMATCH`.
-  - The page category key `ingredient` never matches `item_cookingingredient_*`. Those items show under "Other".
+- Bugs found while reading (fixed 2026-12-10):
+  - **Drop** removed the item on the server only. Now the server's new counts are synced into the game.
+  - The page category key `ingredient` never matched `item_cookingingredient_*`. Now `cookingingredient`
+    (plus `consumable` and `mount_food` categories).
 
 ---
 
@@ -330,13 +338,15 @@ can be written directly. Rule for every step: **the client asks, the server deci
 the server.** A gain is accepted only from a source the server knows: a node it tracks, an NPC it killed, a
 recipe it checked, or an admin `/give`.
 
-1. **Close M2 now (build, server only).**
+1. **Close M2 now (build, server only).** **Done 2026-12-10** (starter kit, "other" gains not credited,
+   admin `/give`, Drop and category fixed); harvest `0x18` stays accepted with its checks until step 3.
    - Drop the first-visit import, or replace it with a fixed starter kit from `inventory.json`.
    - Refuse "other" gains (log only).
    - Accept reason `0x18` only once step 3 can tie it to a node.
    - Fix Drop (also remove in the game: `SetWalletAmount` for wallet items, `RemoveItem` otherwise) and the
      `ingredient` category key.
-2. **Server → game mirror (build).** `Inventory.call("set", {item, count})` in the game module, on the
+2. **Server → game mirror (build).** **Built 2026-12-10, not yet run in game** (`Inventory.call("sync")`,
+   §1.1). Live check: join, wait 12 s, look for `inventory sync:` traces and open the menu (I). `Inventory.call("set", {item, count})` in the game module, on the
    server thread, with notifications off so the save stays untouched:
    - wallet items: `SetWalletAmount`;
    - marker and pouch items: `AddItem` / `RemoveItem`.

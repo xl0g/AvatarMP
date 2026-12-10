@@ -46,6 +46,15 @@ namespace AvatarMP::Game {
     // if it has none, not worn by this call. Its instance GUID in iid; worn: whether it is worn now.
     // 0 if it failed. Server thread.
     uintptr_t OwnItem(uintptr_t agent, const uint8_t *typeGuid, uint8_t *iid, bool *worn);
+    // Inventory sync (inventory_watch.cpp): `count` items of an item type (from the server realm's item
+    // database) made and added to / taken out of the character's inventory with the given add/remove
+    // reason (docs/re/item_catalog.md 2.3), the inventory's notifications off meanwhile (no save write,
+    // quest counter, codex or profile bit). A wallet type's first add makes its marker item and every add
+    // +1 in the wallet. Worn items are never taken. How many were done, -1 unusable. Server thread.
+    int AddItemsOfType(uintptr_t agent, uintptr_t type, int count, int reason);
+    int RemoveItemsOfType(uintptr_t agent, uintptr_t type, int count, int reason);
+    // Whether the character's inventory holds an item of that type (a wallet type's marker). Server thread.
+    bool HasItemOfType(uintptr_t agent, uintptr_t type);
     // Catalog kind of an item type GUID (0 unknown): 11 customization feature, 12 outfit piece...
     uint32_t CatalogKind(const uint8_t *guid);
     // Whether this item of the character's inventory is worn (false if it cannot tell).

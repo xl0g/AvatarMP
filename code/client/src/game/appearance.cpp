@@ -1189,6 +1189,104 @@ namespace AvatarMP::Game {
         }
     }
 
+    namespace {
+        // Under __try: one item of the type made and added (AddItem: a wallet type's first one is its
+        // marker and +1 in the wallet, later ones +1 each). The inventory's notifications are off for
+        // the call and set back after.
+        bool AddOneOfType(uintptr_t agent, uintptr_t inv, uintptr_t type, int reason) {
+            __try {
+                alignas(16) uint8_t info[0x30] {};
+                alignas(16) uint8_t ctx[0x80] {};
+                const int source = 5;
+                gFn.makeItemInfo(info, type, &source);
+                const uintptr_t item = gFn.createItem(agent, info);
+                if (!item) {
+                    return false;
+                }
+                gFn.addCtxInit(ctx, &reason);
+                return gFn.addItem(inv, item, ctx) != 0;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+
+        // 1 removed, 0 none there (or worn: kept), -1 refused or crashed.
+        int RemoveOneOfType(uintptr_t inv, uintptr_t type, int reason) {
+            __try {
+                const int pouch      = *reinterpret_cast<const int *>(type + 0x12C);
+                const uintptr_t item = gFn.findInPouch(inv, &pouch, type);
+                if (!item || gFn.isEquipped(inv, item)) {
+                    return 0;
+                }
+                alignas(16) uint8_t ctx[0x80] {};
+                gFn.addCtxInit(ctx, &reason);
+                return gFn.removeItem(inv, item, ctx) ? 1 : -1;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return -1;
+            }
+        }
+
+        bool NotificationsOf(uintptr_t agent, uintptr_t *inv, uint8_t *was) {
+            __try {
+                *inv = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+                *was = *inv ? *reinterpret_cast<const uint8_t *>(*inv + 0x221) : 0;
+                return *inv != 0;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+    } // namespace
+
+    int AddItemsOfType(uintptr_t agent, uintptr_t type, int count, int reason) {
+        Resolve();
+        uintptr_t inv = 0;
+        uint8_t was   = 0;
+        if (!gItemsUsable || !type || count <= 0 || !NotificationsOf(agent, &inv, &was)) {
+            return -1;
+        }
+        gFn.setNotifications(inv, 0);
+        int added = 0;
+        while (added < count && AddOneOfType(agent, inv, type, reason)) {
+            ++added;
+        }
+        gFn.setNotifications(inv, was);
+        return added;
+    }
+
+    int RemoveItemsOfType(uintptr_t agent, uintptr_t type, int count, int reason) {
+        Resolve();
+        uintptr_t inv = 0;
+        uint8_t was   = 0;
+        if (!gItemsUsable || !gFn.removeItem || !type || count <= 0 || !NotificationsOf(agent, &inv, &was)) {
+            return -1;
+        }
+        gFn.setNotifications(inv, 0);
+        int removed = 0;
+        while (removed < count && RemoveOneOfType(inv, type, reason) == 1) {
+            ++removed;
+        }
+        gFn.setNotifications(inv, was);
+        return removed;
+    }
+
+    bool HasItemOfType(uintptr_t agent, uintptr_t type) {
+        Resolve();
+        if (!gFn.findInPouch || !type) {
+            return false;
+        }
+        __try {
+            const uintptr_t inv = *reinterpret_cast<const uintptr_t *>(agent + 0x210);
+            const int pouch     = *reinterpret_cast<const int *>(type + 0x12C);
+            return inv && gFn.findInPouch(inv, &pouch, type) != 0;
+        }
+        __except (AVATARMP_EXCEPT) {
+            return false;
+        }
+    }
+
     uint32_t CatalogKind(const uint8_t *guid) {
         for (const auto &item : GetCatalog()) {
             if (std::memcmp(item.guid, guid, 16) == 0) {

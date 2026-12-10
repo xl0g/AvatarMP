@@ -1,14 +1,18 @@
 // Inventory example - server script.
-// The game plays as usual; the server checks and keeps what matters, like FiveM resources do. The client
-// reports every change of its character's items (Inventory.call("events")): the server keeps its own
-// count of the items it tracks (inventory.db) and checks each change:
-//   gains   - a harvest (reason 0x18) only for harvestable items, at a human rate; other gains are
-//             kept and logged with their reason, at most a few a minute
+// The server owns the count of every item it tracks (inventory.db), and the game mirrors it. The client
+// reports every change of its character's items (Inventory.call("events")); the server checks each:
+//   gains   - only from sources the server can check (security audit M2). Today: a harvest (reason
+//             0x18) of a harvestable item, at a human rate and a plausible amount, until shared harvest
+//             nodes exist. Every other gain (loot, crafting, rewards, save leftovers) is logged as
+//             unverified and not credited.
 //   uses    - eating, crafting, cooking take from the server's count; using more than the server knows
-//             is logged as a mismatch (and refused once the game's counts follow the server's)
-// The first time an account is seen, what the game says it owns (wallet counts and pouch items) is
-// taken as its starting stock. "/give <item> [count]": admins only (inventory.json beside the server:
-// {"admins": [...]}).
+//             is logged as a mismatch.
+// After every change, and when the player joins, the server sends its counts (inv:items) and the client
+// makes the game hold exactly those (Inventory.call("sync")): refused gains and dropped items leave the
+// game, items the server does not list are removed (tracked kinds only: see PREFIXES).
+// A new account starts with the starter kit (inventory.json "starterKit"); accounts already stored keep
+// what they have. "/give <item> [count]": server.json "admins" (Security.isAdmin), or inventory.json
+// "admins".
 
 const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
 const fs = process.getBuiltinModule("node:fs");
@@ -46,6 +50,7 @@ const writeLog = db.prepare("INSERT INTO log (at, account, item, delta, reason, 
 const MAX_STACK = 9999;
 const REASON = { harvest: 0x18, harvestAgent: 0x19, fieldCraft: 0x1a, assemblyCraft: 0x1b, quickSlot: 0x20, consume: 0x3a };
 
+// inventory.json beside the server: {"admins": [accountId...], "starterKit": {item: count}}.
 function config() {
     try {
         return JSON.parse(fs.readFileSync("inventory.json", "utf8"));
@@ -53,12 +58,31 @@ function config() {
         return {};
     }
 }
-const isAdmin = (player) => !!player.accountId && (config().admins || []).includes(player.accountId);
+const isAdmin = (player) =>
+    !!player.accountId &&
+    ((typeof Security !== "undefined" && Security.isAdmin(player.accountId)) || (config().admins || []).includes(player.accountId));
+
+// What a new account starts with (inventory.json "starterKit" replaces it).
+const STARTER_KIT = {
+    item_food_player_leanmeat_001: 3,
+    item_food_player_fruit_005: 3,
+    item_consumable_health_001: 2,
+    item_ammocomponent_stick_001: 10,
+    item_ammocomponent_oilyseed: 5,
+    item_craftingmaterial_fiber_001_a: 5,
+};
+function starterKit() {
+    const kit = config().starterKit;
+    return kit && typeof kit === "object" && !Array.isArray(kit) ? kit : STARTER_KIT;
+}
 
 // Item names the game uses: letters, digits, _ - . only.
 const isItemName = (v) => typeof v === "string" && v.length >= 3 && v.length <= 96 && /^[\w.\-]+$/.test(v);
-// What the server keeps: materials, food and ingredients. (Ammunition is the game's for now.)
-const TRACKED = /^(item_craftingmaterial|item_ammocomponent|item_cookingingredient|item_foodmaterial|item_food|item_consumable|mount_food)_/;
+// What the server keeps, and what the game is made to match: materials, food and ingredients.
+// (Ammunition, gear, weapons, tools and quest items stay the game's.) The client also only touches
+// stackable kinds (Material, Stackable, Food) in the material, food and quick-consume pouches.
+const PREFIXES = ["item_craftingmaterial_", "item_ammocomponent_", "item_cookingingredient_", "item_foodmaterial_", "item_food_", "item_consumable_", "mount_food_"];
+const TRACKED = new RegExp(`^(${PREFIXES.map((p) => p.replace(/_$/, "")).join("|")})_`);
 // What a harvest can give.
 const HARVESTABLE = /^(item_craftingmaterial|item_ammocomponent|item_cookingingredient|item_foodmaterial)_/;
 
@@ -70,8 +94,9 @@ const payloadOf = (payload) => (typeof payload === "string" ? JSON.parse(payload
 function items(account) {
     return selectItems.all(account).map((r) => ({ item: r.item, count: r.count }));
 }
+// The server's counts: shown by the page, and written into the game by the client (Inventory.call "sync").
 function sendItems(player, hello) {
-    if (player.accountId) send(player, "inv:items", { items: items(player.accountId), hello: !!hello });
+    if (player.accountId) send(player, "inv:items", { items: items(player.accountId), hello: !!hello, prefixes: PREFIXES });
 }
 function countOf(account, item) {
     const row = selectCount.get(account, item);
@@ -115,8 +140,9 @@ function judge(account, e) {
             if (!allow(account, "harvest", delta, 20, 10000)) return { verdict: "refused: harvesting too fast" };
             return { verdict: "harvest", added: add(account, item, delta) };
         }
-        if (!allow(account, "other", delta, 30, 60000)) return { verdict: `refused: too many gains (reason ${reason})` };
-        return { verdict: `gain (reason ${reason})`, added: add(account, item, delta) };
+        // Not a source the server can check (loot, crafting, rewards, save leftovers): not credited. The
+        // sync that follows takes it back out of the game.
+        return { verdict: `unverified gain (reason ${reason}): not credited` };
     }
     const wanted = -delta;
     const taken = take(account, item, wanted);
@@ -131,18 +157,23 @@ Events.onClient("inv:hello", (player, payload) => {
     try {
         data = payloadOf(payload);
     } catch {}
-    // First time: what the game says we own (wallet counts and pouch items) is the starting stock.
+    // A new account: the starter kit. What the game says it owns is never taken (M2); it is only logged.
+    // Accounts already stored (imported before, or with items) keep what they have.
     const known = selectAccount.get(account);
-    const stock = data.stock || data.wallet;
-    if ((!known || !known.imported) && stock && typeof stock === "object" && Object.keys(stock).length) {
-        let n = 0;
-        for (const [item, amount] of Object.entries(stock)) {
-            const count = Math.floor(Number(amount) || 0);
-            if (isItemName(item) && TRACKED.test(item) && count > 0) n += add(account, item, Math.min(count, MAX_STACK)) ? 1 : 0;
+    if (!known) {
+        if (!items(account).length) {
+            let n = 0;
+            for (const [item, amount] of Object.entries(starterKit())) {
+                const count = Math.floor(Number(amount) || 0);
+                if (isItemName(item) && TRACKED.test(item) && count > 0) n += add(account, item, Math.min(count, MAX_STACK)) ? 1 : 0;
+            }
+            console.log(`[INVENTORY] ${account}: new account, starter kit (${n} item kinds)`);
         }
         markImported.run(account);
-        console.log(`[INVENTORY] ${account}: first visit, ${n} item kinds taken from the game as starting stock`);
     }
+    const stock = data.stock && typeof data.stock === "object" ? data.stock : {};
+    const claimed = Object.keys(stock).filter((item) => TRACKED.test(item)).length;
+    console.log(`[INVENTORY] ${account}: hello, ${items(account).length} item kinds on the server, the game holds ${claimed} tracked kinds (synced to the server's)`);
     sendItems(player, true);
 });
 
@@ -157,7 +188,7 @@ Events.onClient("inv:events", (player, payload) => {
     }
     if (!Array.isArray(list) || !list.length || list.length > 64) return;
     const gained = [];
-    let changed = false;
+    let seen = false;
     for (const e of list) {
         if (!e || !isItemName(e.item) || !TRACKED.test(e.item)) continue;
         const delta = Math.trunc(Number(e.delta) || 0);
@@ -167,10 +198,11 @@ Events.onClient("inv:events", (player, payload) => {
         writeLog.run(Date.now(), account, e.item, delta, Number.isFinite(reason) ? reason : -1, result.verdict);
         console.log(`[INVENTORY] ${account}: ${e.item} ${delta > 0 ? "+" : ""}${delta} -> ${result.verdict}`);
         if (result.added) gained.push({ item: e.item, count: result.added });
-        if (result.added || result.taken) changed = true;
+        seen = true;
     }
     if (gained.length) send(player, "inv:gained", { items: gained });
-    if (changed) sendItems(player);
+    // Every tracked change: the server's counts back, so the game holds them (a refused gain leaves it).
+    if (seen) sendItems(player);
 });
 
 // Harvests from a client without Inventory.call (older client): checked the same way.
@@ -193,10 +225,8 @@ Events.onClient("inv:harvest", (player, payload) => {
         console.log(`[INVENTORY] ${account}: ${entry.item} +${delta} -> ${result.verdict}`);
         if (result.added) gained.push({ item: entry.item, count: result.added });
     }
-    if (gained.length) {
-        send(player, "inv:gained", { items: gained });
-        sendItems(player);
-    }
+    if (gained.length) send(player, "inv:gained", { items: gained });
+    sendItems(player);
 });
 
 Events.onClient("inv:drop", (player, payload) => {
@@ -207,9 +237,14 @@ Events.onClient("inv:drop", (player, payload) => {
     } catch {
         return;
     }
-    const count = Math.floor(Number(data.count) || 0);
+    const count = Math.min(MAX_STACK, Math.floor(Number(data.count) || 0));
     if (!account || !isItemName(data.item) || count < 1) return;
-    if (take(account, data.item, count)) console.log(`[INVENTORY] ${account} dropped ${data.item} x${count}`);
+    const taken = take(account, data.item, count);
+    if (taken) {
+        writeLog.run(Date.now(), account, data.item, -taken, -1, "dropped (page)");
+        console.log(`[INVENTORY] ${account} dropped ${data.item} x${taken}`);
+    }
+    // The new counts: the client's sync takes the dropped items out of the game too.
     sendItems(player);
 });
 
@@ -231,7 +266,12 @@ Events.onClient("inv:give", (player, payload) => {
         Chat.sendToPlayer(player, "Usage: /give <item> [count]");
         return;
     }
+    if (!TRACKED.test(data.item)) {
+        Chat.sendToPlayer(player, `/give: only ${PREFIXES.join("* ")}* items (the others stay the game's).`);
+        return;
+    }
     const n = add(player.accountId, data.item, count);
+    writeLog.run(Date.now(), player.accountId, data.item, n, -1, "admin give");
     Chat.sendToPlayer(player, `Given: ${data.item} x${n}.`);
     console.log(`[INVENTORY] ${player.accountId} gave themselves ${data.item} x${n}`);
     sendItems(player);
