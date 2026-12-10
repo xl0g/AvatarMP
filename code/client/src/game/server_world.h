@@ -147,7 +147,10 @@ namespace AvatarMP::Game {
     // hidden Na'vi goes (docs/re/play_as_human.md). HumanPlayerFrame: main thread, every frame (hides
     // our Na'vi, brings the camera down).
     void SetHumanPlayer(bool on, const std::string &config, bool followOnly = false);
-    uintptr_t HumanPlayerAgent(); // the `s human on` human's server agent, 0 if none
+    uintptr_t HumanPlayerAgent();
+    // The parts the human player is made with; respawn: made again with them now (new clothes).
+    void SetHumanPlayerLook(const std::vector<std::string> &parts, bool respawn);
+    void RespawnHumanPlayer(); // the `s human on` human's server agent, 0 if none
     void HumanPlayerFrame();
     // Every NPC config name in the game's database, sorted (empty until it is read, in the world).
     std::vector<std::string> NpcConfigNames();

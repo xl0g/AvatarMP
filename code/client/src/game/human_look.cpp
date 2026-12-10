@@ -1,6 +1,7 @@
 #include <utils/safe_win32.h>
 
 #include "human_look.h"
+#include "server_world.h"
 
 #include "core/crash.h"
 #include "core/live_console.h"
@@ -306,20 +307,29 @@ namespace AvatarMP::Game {
     }
 
     namespace {
-        // The human the retarget was made and checked with (its server controller is a plain NPC's;
-        // the mechanic's has no phantom component where DisablePhantoms reads it). Its 4-part list
-        // grows to the look's.
+        // The human the retarget was made and checked with. Played as the human player of
+        // game/server_world.h (`s human on`): its server agent walks natively where the Na'vi goes (server
+        // move orders), its replica is placed on the Na'vi and drawn with its own animation, the retarget
+        // writing only the arms (the path checked on 2026-12-09/10; a plain NPC under a full retarget
+        // showed the leg blade). The Na'vi is hidden once the human follows.
         constexpr const char *kHumanConfig = "human_resistance_male";
 
-        std::string TeardownScript() {
-            return "s rfollow off\n"
-                   "retarget off\n"
-                   "s unnpc hum_r\n";
-        }
-
-        bool gHumanUp       = false; // a human of ours exists (hum_r record, hum_a agent, hum_c its replica)
-        bool gHumanAttached = false; // and follows the Na'vi (else it is hidden where it was left)
+        bool gHumanUp       = false; // the human player exists
+        bool gHumanAttached = false; // and follows the Na'vi
         std::string gHumanParts;     // what it wears
+
+        // Once the human's replica is built: the retarget on it (before the follow: the other order
+        // records no client agent), the follow, the weapon in its hand, the human-sized capsule.
+        const char *AttachScript() {
+            return "awaitbuilt human 20000\n"
+                   "let hum_c ca\n"
+                   "retarget hum_c local 0.72\n"
+                   "s rfollow human me\n"
+                   "retarget switch weaponhand on\n"
+                   "capsule human on\n"
+                   "awaitbuilt-else\n"
+                   "#endawait\n";
+        }
     } // namespace
 
     void PlayHumanWithLook(const std::vector<std::string> &parts) {
@@ -327,56 +337,41 @@ namespace AvatarMP::Game {
         for (const auto &part : parts) {
             list += " " + part;
         }
-        // The same human, left hidden by StopHumanPlayer: shown and followed again at once.
-        if (gHumanUp && !gHumanAttached && list == gHumanParts) {
-            gHumanAttached = true;
-            Core::LiveConsole::Submit("visible hum_c on\n"
-                                      "retarget hum_c local 0.72\n"
-                                      "s rfollow hum_a me\n");
-            Core::Trace("human look: the human back (same clothes)");
+        if (gHumanUp && gHumanAttached && list == gHumanParts) {
             return;
         }
-        // A human already up (new clothes): the new one is made while the old one stays, the follow and
-        // the retarget move over to it, then the old one goes. The Na'vi is never shown in between.
-        const bool swap    = gHumanUp;
-        std::string script = swap ? std::string("s let hum_o hum_r\n") : TeardownScript();
-        script += std::string("s npc ") + kHumanConfig + "\n";
-        script += "s look set npca" + list + "\n"; // same server tick: before the client builds the replica
-        script += "s let hum_r npcr\n"
-                  "s let hum_a npca\n"
-                  // Its replica takes from a few frames to seconds (more while the world loads): only then
-                  // is the retarget put on it and the Na'vi hidden (a fixed wait left us invisible).
-                  "awaitbuilt hum_a 20000\n"
-                  "let hum_c ca\n"
-                  "retarget hum_c local 0.72\n"
-                  "s rfollow hum_a me\n";
-        if (swap) {
-            script += "s unnpc hum_o\n";
+        // New clothes on a human already up: made again with them (the Na'vi stays hidden meanwhile).
+        const bool respawn = gHumanUp && list != gHumanParts;
+        // The follow and the retarget let go of the old replica before it is taken down.
+        std::string script;
+        if (gHumanUp) {
+            script += "s rfollow off\n"
+                      "retarget off\n";
         }
-        // Never built: that one goes, the old one (if any) stays ours.
-        script += "awaitbuilt-else\n"
-                  "s unnpc hum_r\n";
-        if (swap) {
-            script += "s let hum_r hum_o\n";
+        if (respawn) {
+            script += "human respawn\n";
         }
-        script += "#endawait\n";
+        SetHumanPlayerLook(parts, false);
+        SetHumanPlayer(true, kHumanConfig);
         gHumanUp       = true;
         gHumanAttached = true;
         gHumanParts    = list;
-        Core::LiveConsole::Submit(script);
-        Core::Trace("human look: play as a human with%s", list.c_str());
+        Core::LiveConsole::Submit(script + AttachScript());
+        Core::Trace("human look: play as a human with%s%s", list.c_str(), respawn ? " (made again)" : "");
     }
 
-    // Back to the Na'vi at once: the human is let go and hidden, not taken down, so that the same human
-    // comes back at once (the creator's Na'vi / Human switch); new clothes swap it as above.
+    // Back to the Na'vi: the human goes (made again on the next Human.play, ~2.5 s).
     void StopHumanPlayer() {
-        if (!gHumanUp || !gHumanAttached) {
+        if (!gHumanUp) {
             return;
         }
+        gHumanUp       = false;
         gHumanAttached = false;
+        gHumanParts.clear();
         Core::LiveConsole::Submit("s rfollow off\n"
                                   "retarget off\n"
-                                  "visible hum_c off\n");
+                                  "capsule human off\n"
+                                  "human off\n");
         Core::Trace("human look: back to the Na'vi");
     }
 } // namespace AvatarMP::Game

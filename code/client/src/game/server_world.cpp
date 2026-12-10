@@ -12,6 +12,7 @@
 #include "player_clone.h"
 #include "keep_store.h"
 #include "human_camera.h"
+#include "human_look.h"
 #include "local_player.h"
 
 #include "core/live_console.h"
@@ -2363,6 +2364,8 @@ namespace AvatarMP::Game {
             float lastHuman[3] {};
             double stuckSince = 0.0;
             bool stoppedFacing = false; // the stop's order (facing as the Na'vi) given
+            std::vector<std::string> look; // under configMutex: the parts it is made with (Human.play)
+            std::atomic_bool respawn {false}; // made again with the new look on the next tick
         };
         HumanPlayer gHuman;
         std::atomic_bool gHumanHidden {false}; // main thread: our Na'vi hidden by us
@@ -2423,6 +2426,15 @@ namespace AvatarMP::Game {
                 }
                 return;
             }
+            // New clothes: the human is made again (its look is read when its replica is built).
+            if (gHuman.respawn.exchange(false) && gHuman.record) {
+                DropHumanOrder();
+                DespawnNpcGroup(gHuman.group);
+                Keep::Set(Keep::Slot::HumanGroup0, 0);
+                Keep::Set(Keep::Slot::HumanGroup1, 0);
+                Core::Trace("human: made again with new clothes");
+                gHuman.record = 0;
+            }
             uintptr_t me = 0, a = 0, b = 0;
             float navi[3] {};
             if (!ReadPointer(worldOwner + 0x60, &a) || !a || !ReadPointer(a + 0x10, &b) || !b || !ReadPointer(b + 0xA0, &me) || !me || !ReadPosition(me, navi)) {
@@ -2452,6 +2464,16 @@ namespace AvatarMP::Game {
                 gHuman.lastAt      = now;
                 gHuman.velocity[0] = gHuman.velocity[1] = 0.0f;
                 Core::Trace("human: %s spawned (agent %p)", config.c_str(), reinterpret_cast<void *>(agent));
+                // Its look in the same server tick, before the client builds the replica.
+                std::vector<std::string> look;
+                {
+                    std::lock_guard lock(gHuman.configMutex);
+                    look = gHuman.look;
+                }
+                EntityGuid guid;
+                if (!look.empty() && agent && ReadEntityGuid(agent, &guid)) {
+                    Core::Trace("human: look of %zu parts %s", look.size(), SetEntityLook(guid, ExpandLookParts(look)) ? "set" : "NOT set");
+                }
                 return;
             }
             const uintptr_t agent = HumanAgent();
@@ -2558,7 +2580,21 @@ namespace AvatarMP::Game {
     }
 
     uintptr_t HumanPlayerAgent() {
-        return HumanAgent();
+        return gHuman.respawn.load() ? 0 : HumanAgent();
+    }
+
+    void RespawnHumanPlayer() {
+        gHuman.respawn = true;
+    }
+
+    void SetHumanPlayerLook(const std::vector<std::string> &parts, bool respawn) {
+        {
+            std::lock_guard lock(gHuman.configMutex);
+            gHuman.look = parts;
+        }
+        if (respawn) {
+            gHuman.respawn = true;
+        }
     }
 
     void HumanPlayerFrame() {

@@ -811,6 +811,10 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     error = "missing argument " + std::to_string(i);
                     return false;
                 }
+                if (words[i] == "human") { // the human player's server agent (game/server_world.h)
+                    *v = Game::HumanPlayerAgent();
+                    return true;
+                }
                 return Eval(words[i], v, &error);
             };
             auto fail = [&]() {
@@ -1234,13 +1238,14 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 // skipped and the lines after "awaitbuilt-else" in it run instead (or nothing).
                 uint64_t agent = 0, ms = 0;
                 Game::EntityGuid guid;
-                if (!eval(1, &agent) || !eval(2, &ms) || !Game::ReadEntityGuid(agent, &guid)) {
+                if (!eval(1, &agent) || !eval(2, &ms)) {
                     error = error.empty() ? "awaitbuilt <agent> <ms>" : error;
                     return fail();
                 }
                 const ULONGLONG now = GetTickCount64();
-                // Built, and its skeleton readable: a retarget set up on it before maps no bone.
-                uintptr_t built = Game::BuiltAgentOfEntity(guid);
+                // Built, and its skeleton readable: a retarget set up on it before maps no bone. An agent
+                // not there yet (0: "human" before its spawn) is waited for too.
+                uintptr_t built = agent && Game::ReadEntityGuid(agent, &guid) ? Game::BuiltAgentOfEntity(guid) : 0;
                 if (built && !Game::RetargetSkeletonReady(built)) {
                     built = 0;
                 }
@@ -1582,11 +1587,18 @@ if (words.size() > 3 && words[1] == "lift") {
                 Out("  back to the Na'vi");
             }
             else if (cmd == "human") {
-                // human on [config] | human off: play as a human NPC walked natively where our Na'vi goes.
-                const bool on     = words.size() > 1 && (words[1] == "on" || words[1] == "follow");
-                const bool follow = words.size() > 1 && words[1] == "follow"; // test: Na'vi shown, camera untouched
-                Game::SetHumanPlayer(on, on && words.size() > 2 ? words[2] : std::string(), follow);
-                Out("  %s", on ? "playing as a human" : "back to the Na'vi");
+                // human on [config] | human off | human respawn: play as a human NPC walked natively where our
+                // Na'vi goes; respawn: made again (new clothes, Human.play).
+                if (words.size() > 1 && words[1] == "respawn") {
+                    Game::RespawnHumanPlayer();
+                    Out("  made again");
+                }
+                else {
+                    const bool on     = words.size() > 1 && (words[1] == "on" || words[1] == "follow");
+                    const bool follow = words.size() > 1 && words[1] == "follow"; // test: Na'vi shown, camera untouched
+                    Game::SetHumanPlayer(on, on && words.size() > 2 ? words[2] : std::string(), follow);
+                    Out("  %s", on ? "playing as a human" : "back to the Na'vi");
+                }
             }
             else if (cmd == "walk") {
                 // s walk <metres> <m/s>: the test NPC (npca) walks that far ahead of where it faces.
