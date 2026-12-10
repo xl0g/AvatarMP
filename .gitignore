@@ -46,3 +46,6 @@ IGNORE
 !/cmake/
 !/cmake/*.cmake
 code/launcher/update_url.txt
+
+# Server runtime: resource packages and keys
+.packages/
