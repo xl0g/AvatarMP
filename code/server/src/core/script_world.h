@@ -17,6 +17,7 @@ namespace AvatarMP::ScriptWorld {
     //   World.spawnNpc(config, position, heading?, options?) -> npc   position [x, y, z] or {x, y, z};
     //       options.respawn (false): back where it was made, npc_respawn_seconds after its death
     //   World.removeNpc(npc) -> bool (false: unknown)
+    //   World.getNpc(npc) -> {position, heading, health} or null
     //   Events.on("npcDied", (npc) => ...)
     // And the Security object: Security.isAdmin(accountId) -> bool (server.json "admins"; pass the
     // proven player.accountId).

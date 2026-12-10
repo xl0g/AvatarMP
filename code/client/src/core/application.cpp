@@ -34,6 +34,8 @@
 #include "shared/rpc/entity_states.h"
 #include "shared/rpc/game_rules.h"
 #include "shared/rpc/player_action.h"
+#include "shared/rpc/script_command.h"
+#include "features/script_ui/script_ui.h"
 #include "shared/constants.h"
 #include "game/pvp.h"
 
@@ -199,6 +201,10 @@ namespace AvatarMP::Core {
                     Game::QueueLocalAction(action.kind, action.position, action.heading);
                 }
             });
+            // What the server's scripts ask of our game: on-screen pieces, items (features/script_ui).
+            net->RegisterRPC<Shared::RPC::ScriptCommand>([](const Shared::RPC::ScriptCommand &command, MafiaNet::Packet *) {
+                Features::ScriptUi::Apply(command.op, command.args);
+            });
             // The world's time, one clock for everyone: followed, and reported when ours keeps it.
             net->RegisterRPC<Shared::RPC::WorldTime>([this](const Shared::RPC::WorldTime &time, MafiaNet::Packet *) {
                 if (_timeKeeper.exchange(time.keeper != 0) != (time.keeper != 0)) {
@@ -218,6 +224,7 @@ namespace AvatarMP::Core {
             // The server's rules for the session.
             net->RegisterRPC<Shared::RPC::GameRules>([this](const Shared::RPC::GameRules &rules, MafiaNet::Packet *) {
                 Game::SetPvpRules(rules.pvp != 0, rules.shotScale, rules.arrowDamage);
+                Game::SetPvpHostile(rules.pvpHostile);
                 std::vector<std::string> loadout;
                 std::string line;
                 for (const char c : rules.loadout) {
@@ -313,6 +320,7 @@ namespace AvatarMP::Core {
         v8::Local<v8::Context> context = engine->GetContext();
         v8::Context::Scope contextScope(context);
         ScriptNatives::Register(isolate, context);
+        Features::ScriptUi::Register(isolate, context);
     }
 
     bool Application::WornLook(Shared::Entities::PlayerLook &look) const {
@@ -995,6 +1003,7 @@ namespace AvatarMP::Core {
             DrawNametags();
             if (!out) {
                 _voiceService.DrawLocalIndicator();
+                Features::ScriptUi::Draw();
             }
             GetChatBox().Render();
             if (_worldEditorVisible) {

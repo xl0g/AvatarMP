@@ -39,6 +39,10 @@ namespace AvatarMP::Features::Rules {
         void HandleWeather(const std::vector<std::string> &args);
         // /population [all|none|config|<kind> [on|off]]: the kinds of the game's own population.
         void HandlePopulation(const std::vector<std::string> &args);
+        // Other players' characters to each player's reticle (GameRules::pvpHostile): overrides
+        // server.json "pvp_hostile" and sends the rules again to everyone in the world. -1: server.json's.
+        void SetPvpHostile(int mode);
+        uint8_t PvpHostile();
 
       private:
         Server &_server;
@@ -62,6 +66,8 @@ namespace AvatarMP::Features::Rules {
         bool _weatherSmooth   = false; // a /weather change blends, a newcomer's is immediate
         int _population         = -1; // /population: overrides server.json's (-1: server.json's)
         bool _populationChanged = false;
+        int _pvpHostile         = -1; // SetPvpHostile: overrides server.json's (-1: server.json's)
+        bool _rulesChanged      = false; // the rules sent again to everyone in the world
         uint8_t PopulationMask();
         bool _spawnSet  = false; // /setspawn: overrides server.json's spawn
         float _spawn[4] {};

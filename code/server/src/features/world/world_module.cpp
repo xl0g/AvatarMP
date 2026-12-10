@@ -388,7 +388,7 @@ namespace AvatarMP::Features::World {
         }
         std::lock_guard lock(_mutex);
         for (auto it = _props.begin(); it != _props.end();) {
-            if (it->second.saved) {
+            if (it->second.saved || it->second.scripted) {
                 ++it;
                 continue;
             }
@@ -474,6 +474,63 @@ namespace AvatarMP::Features::World {
         replication->GetWorld().Destroy(id);
         _npcs.erase(it);
         _diedAt.erase(id);
+        return true;
+    }
+
+    uint64_t WorldModule::SpawnScriptedProp(const std::string &name, const float position[3], float heading, float scale) {
+        Prop prop;
+        prop.name = name;
+        std::copy(position, position + 3, std::begin(prop.position));
+        prop.heading      = heading;
+        prop.scale        = scale;
+        prop.scripted     = true;
+        const glm::quat q = glm::angleAxis(heading, glm::vec3(0.0f, 1.0f, 0.0f));
+        prop.rotation[0]  = q.x;
+        prop.rotation[1]  = q.y;
+        prop.rotation[2]  = q.z;
+        prop.rotation[3]  = q.w;
+        std::lock_guard lock(_mutex);
+        const uint64_t id = Make(prop);
+        if (id) {
+            Framework::Logging::GetLogger("AvatarMP")->info("World prop {} ({}) made by a script at {:.1f} {:.1f} {:.1f}", id, name, position[0], position[1], position[2]);
+        }
+        return id;
+    }
+
+    bool WorldModule::RemoveScriptedProp(uint64_t id) {
+        auto *replication = Replication(_server);
+        std::lock_guard lock(_mutex);
+        const auto it = _props.find(id);
+        if (!replication || it == _props.end() || !it->second.scripted) {
+            return false;
+        }
+        replication->GetWorld().Destroy(id);
+        _props.erase(it);
+        return true;
+    }
+
+    bool WorldModule::MoveScriptedProp(uint64_t id, const float position[3], float heading) {
+        auto *replication = Replication(_server);
+        std::lock_guard lock(_mutex);
+        const auto it = _props.find(id);
+        if (!replication || it == _props.end() || !it->second.scripted) {
+            return false;
+        }
+        auto prop = replication->GetWorld().Write<Shared::Entities::WorldPropEntity>(id);
+        if (!prop) {
+            return false;
+        }
+        std::copy(position, position + 3, std::begin(it->second.position));
+        it->second.heading  = heading;
+        const glm::quat q   = glm::angleAxis(heading, glm::vec3(0.0f, 1.0f, 0.0f));
+        it->second.rotation[0] = q.x;
+        it->second.rotation[1] = q.y;
+        it->second.rotation[2] = q.z;
+        it->second.rotation[3] = q.w;
+        prop->position      = glm::vec3(position[0], position[1], position[2]);
+        prop->heading       = heading;
+        prop->rotation      = q;
+        ++prop->revision;
         return true;
     }
 

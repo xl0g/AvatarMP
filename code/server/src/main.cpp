@@ -42,6 +42,8 @@ int main(int argc, char **argv) {
         ConfigField {"pvp", ConfigFieldType::Bool, true, false, false, {}, "Shots and arrows hurt other players"},
         ConfigField {"pvp_shot_scale", ConfigFieldType::Number, 0.3, false, false, {}, "Share of a gun's normal damage between players"},
         ConfigField {"pvp_arrow_damage", ConfigFieldType::Number, 20.0, false, false, {}, "Health an arrow takes from another player"},
+        ConfigField {"pvp_hostile", ConfigFieldType::String, std::string("never"), false, false, {"never", "always"},
+            "Other players to a player's reticle: never (friends, green: freeroam) or always (enemies, red: deathmatch; needs pvp). RulesModule::SetPvpHostile changes it live"},
         ConfigField {"hud", ConfigFieldType::Bool, true, false, false, {}, "The game's HUD shown"},
         ConfigField {"time_hour", ConfigFieldType::Number, -1.0, false, false, {}, "World time of day for everyone (0-24); negative leaves each game its own"},
         ConfigField {"time_frozen", ConfigFieldType::Bool, false, false, false, {}, "Time stopped at time_hour"},

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <intrin.h>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 
@@ -246,9 +247,22 @@ namespace AvatarMP::Game {
 
         std::atomic<int> gImpactTraces {0};
 
+        // The server's pvp_hostile rule (Shared::RPC::GameRules::pvpHostile): other players' characters
+        // shown as enemies (red reticle) to our player. Only with PvP on.
+        std::atomic<int> gHostileMode {0};
+        bool HostileOn() {
+            return gHostileMode.load(std::memory_order_relaxed) == 1 && gPvpOn.load(std::memory_order_relaxed);
+        }
+        // Only inside the Blue nodes the reticle reads (docs/re/friendly_reticle.md 2): a relation
+        // answered "enemy" everywhere on the client made our arrows hit the replicas there (crash).
+        thread_local bool tInReticle = false;
+
         bool __fastcall ClientFriendly(uintptr_t self, uintptr_t other) {
             // (Not inside our arrows' sweeps: our arrow then hit the replica on our client, and
             // handling that hit crashed the game at 0x1415A1BA5; see CheckArrowHit.)
+            if (tInReticle && HostileOn() && IsClientPvpPair(self, other)) {
+                return false;
+            }
             if (tInImpactFx && IsClientPvpPair(self, other)) {
                 if (gImpactTraces.fetch_add(1) < 10) {
                     Core::Trace("pvp: shot impact on another player's character: shown as an enemy's");
@@ -259,7 +273,67 @@ namespace AvatarMP::Game {
         }
 
         bool __fastcall ClientHostile(uintptr_t self, uintptr_t other) {
-            return tInImpactFx && IsClientPvpPair(self, other) ? true : ClientHostile_original(self, other);
+            return (tInImpactFx || (tInReticle && HostileOn())) && IsClientPvpPair(self, other) ? true : ClientHostile_original(self, other);
+        }
+
+        // Blue nodes "Client/Player/Agent Is Hostile To Player" (0x143570860) and "Player Is Hostile
+        // To Agent" (0x143572990): client IsHostile (vf+0x268) between our player and the agent.
+        using BlueExec_t                  = void(__fastcall *)(uintptr_t, uintptr_t);
+        BlueExec_t AgentHostile_original  = nullptr;
+        BlueExec_t PlayerHostile_original = nullptr;
+        BlueExec_t FactionNode_original   = nullptr;
+
+        void __fastcall AgentHostileNode(uintptr_t self, uintptr_t ctx) {
+            const bool outer = !tInReticle;
+            tInReticle       = true;
+            AgentHostile_original(self, ctx);
+            if (outer) {
+                tInReticle = false;
+            }
+        }
+
+        void __fastcall PlayerHostileNode(uintptr_t self, uintptr_t ctx) {
+            const bool outer = !tInReticle;
+            tInReticle       = true;
+            PlayerHostile_original(self, ctx);
+            if (outer) {
+                tInReticle = false;
+            }
+        }
+
+        // Blue node "Entity/Agent/Agent Faction Relation" (0x141C74DE0): reads the faction table
+        // itself (no relation vfunc). Out enum RShared:FactionRelation 0 neutral, 1 friendly (also
+        // same or unknown faction: two players), 2 hostile; set to hostile between our player and
+        // another player's character. Inputs: entity handles from the node's pin getter 0x1408A1DD0
+        // (agent at handle+0x28); output: the int at *(ctx+0x20) when that pin is a single value.
+        using PinHandle_t      = uintptr_t *(__fastcall *)(uintptr_t, int);
+        PinHandle_t gPinHandle = nullptr;
+        std::atomic<int> gReticleTraces {0};
+
+        void PatchFactionNode(uintptr_t ctx) {
+            __try {
+                const uintptr_t *a     = gPinHandle(ctx, 1);
+                const uintptr_t *b     = gPinHandle(ctx, 2);
+                const uintptr_t agentA = a && *a ? *reinterpret_cast<const uintptr_t *>(*a + 0x28) : 0;
+                const uintptr_t agentB = b && *b ? *reinterpret_cast<const uintptr_t *>(*b + 0x28) : 0;
+                const uintptr_t out    = *reinterpret_cast<const uintptr_t *>(ctx + 0x20);
+                if (!agentA || !agentB || !out || (*reinterpret_cast<const uint32_t *>(out + 0x1C) & 0x1000FFFF) != 1 || !IsClientPvpPair(agentA, agentB)) {
+                    return;
+                }
+                *reinterpret_cast<int *>(out) = 2;
+                if (gReticleTraces.fetch_add(1) < 5) {
+                    Core::Trace("pvp: faction relation of another player's character answered hostile (reticle)");
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+
+        void __fastcall FactionNode(uintptr_t self, uintptr_t ctx) {
+            FactionNode_original(self, ctx);
+            if (ctx && gPinHandle && HostileOn()) {
+                PatchFactionNode(ctx);
+            }
         }
 
         // Client ShotImpactFx 0x144006840 (stack arguments passed through).
@@ -566,6 +640,22 @@ namespace AvatarMP::Game {
                               && MH_CreateHook(reinterpret_cast<void *>(cHostile), reinterpret_cast<LPVOID>(&ClientHostile), reinterpret_cast<void **>(&ClientHostile_original)) == MH_OK;
         Core::Trace("pvp: relations %s, gun hits %s, gun damage %s, arrows %s, impacts %s", friendlyOk ? "ok" : "NOT hooked", hitOk ? "ok" : "NOT hooked", amountOk ? "ok" : "NOT hooked",
             filterOk ? "ok" : "NOT hooked", impactOk ? "ok" : "NOT hooked");
+        // The reticle's relation to other players' characters (pvp_hostile, docs/re/friendly_reticle.md):
+        // the two hostility nodes share their prologue, checked in place; they go through the client
+        // relation hooks above.
+        static constexpr uint8_t kHostileNodeStart[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xCA, 0x48, 0x8B, 0xFA, 0x40, 0x32, 0xF6};
+        static constexpr uint8_t kPinGetterStart[]   = {0x48, 0x83, 0xEC, 0x48, 0x48, 0x63, 0xC2, 0x4C, 0x8D, 0x04, 0xC1, 0x48, 0x8B, 0x44, 0xC1, 0x20};
+        const auto agentNode   = gBase + 0x3570860;
+        const auto playerNode  = gBase + 0x3572990;
+        const auto factionNode = FindPattern("48 89 74 24 18 41 56 48 83 EC 20 4C 8B 72 20 48 8B F2 4D 85 F6");
+        const bool reticleOk   = impactOk && std::memcmp(reinterpret_cast<const void *>(agentNode), kHostileNodeStart, sizeof(kHostileNodeStart)) == 0
+                              && std::memcmp(reinterpret_cast<const void *>(playerNode), kHostileNodeStart, sizeof(kHostileNodeStart)) == 0
+                              && std::memcmp(reinterpret_cast<const void *>(gBase + 0x8A1DD0), kPinGetterStart, sizeof(kPinGetterStart)) == 0 && factionNode == gBase + 0x1C74DE0
+                              && MH_CreateHook(reinterpret_cast<void *>(agentNode), reinterpret_cast<LPVOID>(&AgentHostileNode), reinterpret_cast<void **>(&AgentHostile_original)) == MH_OK
+                              && MH_CreateHook(reinterpret_cast<void *>(playerNode), reinterpret_cast<LPVOID>(&PlayerHostileNode), reinterpret_cast<void **>(&PlayerHostile_original)) == MH_OK
+                              && MH_CreateHook(reinterpret_cast<void *>(factionNode), reinterpret_cast<LPVOID>(&FactionNode), reinterpret_cast<void **>(&FactionNode_original)) == MH_OK;
+        gPinHandle = reticleOk ? reinterpret_cast<PinHandle_t>(gBase + 0x8A1DD0) : nullptr;
+        Core::Trace("pvp: reticle relation %s", reticleOk ? "ok" : "NOT hooked");
         return gSetHealth && gKill;
     }
 
@@ -712,6 +802,13 @@ namespace AvatarMP::Game {
         gShotScale   = shotScale > 0.0f && shotScale <= 10.0f ? shotScale : 0.3f;
         gArrowDamage = arrowDamage >= 0.0f && arrowDamage <= 1000.0f ? arrowDamage : 20.0f;
         Core::Trace("pvp: rules from the server: %s, shot scale %.2f, arrow damage %.0f", on ? "on" : "off", gShotScale.load(), gArrowDamage.load());
+    }
+
+    void SetPvpHostile(int mode) {
+        const int value = mode == 1 ? 1 : 0;
+        if (gHostileMode.exchange(value) != value) {
+            Core::Trace("pvp: other players' characters shown as %s", value ? "enemies (pvp_hostile always)" : "friends (pvp_hostile never)");
+        }
     }
 
     bool HealFully(uintptr_t agent) {

@@ -1213,6 +1213,13 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 Game::QueueDamageDealt(playerId, std::strtof(words[2].c_str(), nullptr));
                 Out("  %s damage for player %llu queued", words[2].c_str(), static_cast<unsigned long long>(playerId));
             }
+            else if (cmd == "hostile") {
+                // hostile 0|1: other players' characters friends / enemies to our reticle (the server's
+                // pvp_hostile, here until its next rules; tests).
+                const int mode = words.size() > 1 ? std::atoi(words[1].c_str()) : 1;
+                Game::SetPvpHostile(mode);
+                Out("  other players' characters: %s (enemies need pvp on)", mode == 1 ? "enemies" : "friends");
+            }
             else if (cmd == "pickguid") {
                 // pickguid <agent>: the client agent built with a registered look for that agent's entity: let ca.
                 uint64_t agent = 0;

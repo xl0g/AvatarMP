@@ -4,6 +4,7 @@
 #include "core/server.h"
 #include "features/bot/bot_module.h"
 #include "features/recording/recording_service.h"
+#include "features/script_api/script_api.h"
 #include "features/security/security_module.h"
 #include "features/security/server_player.h"
 
@@ -113,6 +114,7 @@ namespace AvatarMP::Features::Combat {
                 forwarded.sourceId = senderId;
                 forwarded.amount   = payload.amount;
                 net->SendRPC(forwarded, MafiaNet::ToGuid(targetOwner));
+                ScriptApi::NotifyDamage(senderId, payload.targetId, payload.amount); // playerDamage, the killer of a death
                 Framework::Logging::GetLogger("AvatarMP")->info("{} hit {} for {:.0f}", senderName, targetName, payload.amount);
             });
             // Arrows likewise.

@@ -50,6 +50,12 @@ namespace AvatarMP::Features::World {
         uint64_t SpawnScripted(const std::string &config, const float position[3], float heading, bool respawn);
         // A scripted NPC removed (false: not one of them).
         bool RemoveScripted(uint64_t id);
+        // Tick thread, for the resources' scripts (World.spawnProp, features/scripting/script_api.h): a prop
+        // that is not saved to world.json nor removed by the tests' "unprop". Its entity id (0 if the world
+        // is not up). Moved: spawned again there by every client (a new revision), not slid.
+        uint64_t SpawnScriptedProp(const std::string &name, const float position[3], float heading, float scale);
+        bool RemoveScriptedProp(uint64_t id);
+        bool MoveScriptedProp(uint64_t id, const float position[3], float heading);
         // Tick thread: called once each time a server NPC dies (its entity id).
         std::function<void(uint64_t)> onNpcDied;
 
@@ -69,6 +75,7 @@ namespace AvatarMP::Features::World {
             float scale   = 1.0f;
             float rotation[4] {0.0f, 0.0f, 0.0f, 1.0f}; // quaternion x, y, z, w (heading: its yaw)
             bool saved    = false; // from world.json or the editor: written back to world.json
+            bool scripted = false; // made by a resource's script
         };
         bool ShareEntityStates();
         size_t SavedCount() const; // under _mutex

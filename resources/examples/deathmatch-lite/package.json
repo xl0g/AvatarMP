@@ -1,0 +1,11 @@
+{
+  "name": "deathmatch-lite",
+  "version": "0.1.0",
+  "description": "Example gamemode (not started by default): free-for-all deathmatch on the scripting API (docs/design/scripting_api.md)",
+  "mafiahub": {
+    "server": "server/main.js",
+    "client": "client/main.js",
+    "files": ["client/main.js"],
+    "priority": 30
+  }
+}

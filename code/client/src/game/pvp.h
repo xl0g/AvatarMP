@@ -12,6 +12,10 @@ namespace AvatarMP::Game {
     // The server's rules (Shared::RPC::GameRules): PvP on, the share of gun damage between players,
     // an arrow's damage.
     void SetPvpRules(bool on, float shotScale, float arrowDamage);
+    // The server's pvp_hostile (GameRules::pvpHostile): 1 other players' characters are enemies to
+    // our player's reticle (red, with PvP on), 0 they stay friends (the game's own: green). Other
+    // values (2 teams, reserved) count as 0.
+    void SetPvpHostile(int mode);
 
     // Game's server thread, every tick. localAgent: our server agent. characters: (player id,
     // their character's server agent, the health they report; negative when unknown).

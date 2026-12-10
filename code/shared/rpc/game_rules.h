@@ -24,6 +24,12 @@ namespace AvatarMP::Shared::RPC {
         uint8_t hasSpawn    = 0;     // players are put at spawn on entering the world
         float spawn[4] {};           // x, y, z, heading
         uint8_t population  = Population::kAll; // the kinds of the game's own population let in (0: the server's NPCs only)
+        // Other players' characters to a player's reticle (server.json "pvp_hostile", docs/re/friendly_reticle.md):
+        // kHostileNever friends (green, the game's own), kHostileAlways enemies (red; needs pvp).
+        static constexpr uint8_t kHostileNever  = 0;
+        static constexpr uint8_t kHostileAlways = 1;
+        static constexpr uint8_t kHostileTeams  = 2; // reserved: enemies unless on the same team (no teams yet)
+        uint8_t pvpHostile  = kHostileNever;
         std::string loadout;         // weapon item names given on entering the world, one per line
 
         void Serialize(MafiaNet::BitStream *bs, bool write) {
@@ -39,6 +45,7 @@ namespace AvatarMP::Shared::RPC {
                 bs->Serialize(write, value);
             }
             bs->Serialize(write, population);
+            bs->Serialize(write, pvpHostile);
             uint32_t size = static_cast<uint32_t>(loadout.size());
             bs->Serialize(write, size);
             if (write) {

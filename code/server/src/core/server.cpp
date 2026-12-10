@@ -11,6 +11,7 @@
 #include "features/commands/commands_module.h"
 #include "features/player/player_module.h"
 #include "features/recording/recording_service.h"
+#include "features/script_api/script_api.h"
 #include "features/rules/rules_module.h"
 #include "features/security/security_module.h"
 #include "features/security/server_player.h"
@@ -49,6 +50,7 @@ namespace AvatarMP {
         _voice            = std::make_unique<Features::Voice::VoiceModule>(*this);
 
         ScriptWorld::Attach(*this, *_world);
+        Features::ScriptApi::Attach(*this, *_world);
         _player->ConfigureStreaming();
         _api->RegisterEndpoints();
         _player->RegisterRpcs();
@@ -91,6 +93,7 @@ namespace AvatarMP {
         _player->UpdateInfo();
         _rules->Update();
         _world->Update();
+        Features::ScriptApi::Update();
         _voice->Update();
         WatchResourceFiles();
     }
@@ -183,6 +186,7 @@ namespace AvatarMP {
         v8::Local<v8::Context> context = nodeEngine->GetContext();
         v8::Context::Scope contextScope(context);
         ScriptWorld::Register(isolate, context->Global());
+        Features::ScriptApi::Register(isolate, context->Global());
     }
 
     void Server::OnPlayerDisconnect(MafiaNet::PeerGuid guid, EntityWorld &world) {
@@ -194,6 +198,7 @@ namespace AvatarMP {
         });
         if (avatar) {
             EmitPlayerEvent("playerDisconnect", avatar);
+            Features::ScriptApi::OnPlayerDisconnect(avatar);
         }
         _player->OnPlayerDisconnect(guid, world);
         _security->OnPlayerDisconnect(guid);

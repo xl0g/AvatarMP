@@ -4,6 +4,8 @@
 
 #include "features/security/security_module.h"
 #include "features/world/world_module.h"
+#include "core/module_support.h"
+#include "shared/features/world/world_npc_entity.h"
 
 #include <logging/logger.h>
 
@@ -147,6 +149,53 @@ namespace AvatarMP::ScriptWorld {
             args.GetReturnValue().Set(true);
         }
 
+        // World.getNpc(npc) -> {position: {x, y, z}, heading, health} (health: negative until known, 0 dead),
+        // or null (unknown, or not made yet).
+        void GetNpc(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            args.GetReturnValue().SetNull();
+            float n = 0.0f;
+            if (args.Length() < 1 || !Number(isolate, args[0], n) || !gServer) {
+                return;
+            }
+            uint64_t entity = 0;
+            {
+                std::lock_guard lock(gMutex);
+                const auto it = gEntityOf.find(static_cast<uint64_t>(args[0].As<v8::Number>()->Value()));
+                if (it == gEntityOf.end() || !it->second) {
+                    return;
+                }
+                entity = it->second;
+            }
+            auto *replication = Replication(*gServer);
+            if (!replication) {
+                return;
+            }
+            float position[3] {}, heading = 0.0f, health = -1.0f;
+            {
+                const auto npc = replication->GetWorld().Read<Shared::Entities::WorldNpcEntity>(entity);
+                if (!npc) {
+                    return;
+                }
+                position[0] = npc->position.x;
+                position[1] = npc->position.y;
+                position[2] = npc->position.z;
+                const glm::quat &q = npc->rotation;
+                heading            = std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+                health             = npc->health;
+            }
+            auto context = isolate->GetCurrentContext();
+            auto out     = v8::Object::New(isolate);
+            auto at      = v8::Object::New(isolate);
+            at->Set(context, v8::String::NewFromUtf8Literal(isolate, "x"), v8::Number::New(isolate, position[0])).Check();
+            at->Set(context, v8::String::NewFromUtf8Literal(isolate, "y"), v8::Number::New(isolate, position[1])).Check();
+            at->Set(context, v8::String::NewFromUtf8Literal(isolate, "z"), v8::Number::New(isolate, position[2])).Check();
+            out->Set(context, v8::String::NewFromUtf8Literal(isolate, "position"), at).Check();
+            out->Set(context, v8::String::NewFromUtf8Literal(isolate, "heading"), v8::Number::New(isolate, heading)).Check();
+            out->Set(context, v8::String::NewFromUtf8Literal(isolate, "health"), v8::Number::New(isolate, health)).Check();
+            args.GetReturnValue().Set(out);
+        }
+
         // Security.isAdmin(accountId) -> bool: listed in server.json "admins" (pass player.accountId, the
         // proven one).
         void IsAdmin(const v8::FunctionCallbackInfo<v8::Value> &args) {
@@ -182,6 +231,7 @@ namespace AvatarMP::ScriptWorld {
         auto world   = v8::Object::New(isolate);
         world->Set(context, v8::String::NewFromUtf8Literal(isolate, "spawnNpc"), v8::FunctionTemplate::New(isolate, SpawnNpc)->GetFunction(context).ToLocalChecked()).Check();
         world->Set(context, v8::String::NewFromUtf8Literal(isolate, "removeNpc"), v8::FunctionTemplate::New(isolate, RemoveNpc)->GetFunction(context).ToLocalChecked()).Check();
+        world->Set(context, v8::String::NewFromUtf8Literal(isolate, "getNpc"), v8::FunctionTemplate::New(isolate, GetNpc)->GetFunction(context).ToLocalChecked()).Check();
         global->Set(context, v8::String::NewFromUtf8Literal(isolate, "World"), world).Check();
         auto security = v8::Object::New(isolate);
         security->Set(context, v8::String::NewFromUtf8Literal(isolate, "isAdmin"), v8::FunctionTemplate::New(isolate, IsAdmin)->GetFunction(context).ToLocalChecked()).Check();

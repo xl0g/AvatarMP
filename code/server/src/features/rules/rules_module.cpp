@@ -91,6 +91,7 @@ namespace AvatarMP::Features::Rules {
         rules.timeHour    = !rules.timeFrozen ? -1.0f : (_timeHour >= 0.0f ? _timeHour : static_cast<float>(config.Get<double>("time_hour")));
         rules.ambient     = config.Get<bool>("ambient_npcs") ? 1 : 0;
         rules.population  = PopulationMask();
+        rules.pvpHostile  = PvpHostile();
         if (_spawnSet) {
             rules.hasSpawn = 1;
             std::copy(std::begin(_spawn), std::end(_spawn), std::begin(rules.spawn));
@@ -130,8 +131,9 @@ namespace AvatarMP::Features::Rules {
             }
         });
         // A /population change: everyone in the world gets the rules again (no new playerReady).
-        if (_populationChanged) {
+        if (_populationChanged || _rulesChanged) {
             _populationChanged = false;
+            _rulesChanged      = false;
             for (const auto &[id, owner] : inWorld) {
                 if (std::none_of(newcomers.begin(), newcomers.end(), [&](const Newcomer &n) { return n.id == id; })) {
                     net->SendRPC(rules, MafiaNet::ToGuid(owner));
@@ -144,7 +146,7 @@ namespace AvatarMP::Features::Rules {
             }
             net->SendRPC(rules, MafiaNet::ToGuid(newcomer.owner));
             _server.EmitPlayerEvent("playerReady", newcomer.id); // in the world: scripts can talk to it
-            Framework::Logging::GetLogger("AvatarMP")->info("Rules sent to {} (pvp {}, shot scale {:.2f}, arrow {:.0f}, hud {})", newcomer.nickname, rules.pvp, rules.shotScale, rules.arrowDamage, rules.hud);
+            Framework::Logging::GetLogger("AvatarMP")->info("Rules sent to {} (pvp {}, shot scale {:.2f}, arrow {:.0f}, hostile {}, hud {})", newcomer.nickname, rules.pvp, rules.shotScale, rules.arrowDamage, rules.pvpHostile, rules.hud);
         }
         // The time keeper: the one there is, else the first player in the world.
         std::sort(inWorld.begin(), inWorld.end());
@@ -308,6 +310,27 @@ namespace AvatarMP::Features::Rules {
         _populationChanged = true;
         _lastSent          = 0.0;
         _say(fmt::format("Population: {} (new spawns; what is already there stays).", list(PopulationMask())));
+    }
+
+    uint8_t RulesModule::PvpHostile() {
+        using Rules = Shared::RPC::GameRules;
+        if (_pvpHostile >= 0) {
+            return static_cast<uint8_t>(_pvpHostile);
+        }
+        // "teams" is reserved (GameRules::kHostileTeams): no team ids yet, so not accepted.
+        return _server.GetModConfig().Get<std::string>("pvp_hostile") == "always" ? Rules::kHostileAlways : Rules::kHostileNever;
+    }
+
+    void RulesModule::SetPvpHostile(int mode) {
+        using Rules = Shared::RPC::GameRules;
+        _pvpHostile   = mode < 0 ? -1 : (mode == Rules::kHostileAlways ? Rules::kHostileAlways : Rules::kHostileNever);
+        _rulesChanged = true;
+        _lastSent     = 0.0;
+        const uint8_t now = PvpHostile();
+        if (now == Rules::kHostileAlways && !_server.GetModConfig().Get<bool>("pvp")) {
+            Framework::Logging::GetLogger("AvatarMP")->warn("pvp_hostile always with pvp off: players' reticles stay friendly (enemies only with pvp)");
+        }
+        Framework::Logging::GetLogger("AvatarMP")->info("pvp_hostile: {}", now == Rules::kHostileAlways ? "always" : "never");
     }
 
     void RulesModule::HandleWeather(const std::vector<std::string> &args) {
