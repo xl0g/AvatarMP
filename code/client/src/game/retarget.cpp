@@ -2420,6 +2420,10 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
+    bool RetargetFollowing() {
+        return gFollowTarget.load(std::memory_order_relaxed) != 0;
+    }
+
     void SetRetargetFollow(uintptr_t serverTarget, uintptr_t serverSource) {
         // The retarget's target must be the followed NPC's own client agent: another human picked by
         // config (pick) left that NPC's replica on our place with its own animation and weapon, drawn

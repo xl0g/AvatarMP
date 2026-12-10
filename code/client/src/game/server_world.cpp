@@ -2567,7 +2567,9 @@ namespace AvatarMP::Game {
         if (!ReadLocalPlayer(local)) {
             return;
         }
-        if (wanted && !gHumanFollowOnly.load()) {
+        // The Na'vi stays shown until the human follows it (its replica built, the retarget on): hidden at
+        // once, we were nobody for the 5-8 s the human took to come (2026-12-10).
+        if (wanted && !gHumanFollowOnly.load() && (gHumanHidden.load() || RetargetFollowing())) {
             SetAgentVisible(local.entity, false);
             SetHumanCamera(true);
             gHumanHidden = true;
