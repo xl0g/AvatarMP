@@ -164,6 +164,10 @@ namespace AvatarMP::Game {
     // on their players every tick with no move order. Off: DriveForm's move orders.
     void SetFormDirectAnimation(bool on);
     bool FormDirectAnimation();
+    // Ground forms animated by a native plan kept on their player (docs/re/creature_animation.md 6): placed on
+    // the player exactly, the order's goal ahead of it, MoveComp::Stop when it stops.
+    void SetFormPlanAnimation(bool on);
+    bool FormPlanAnimation();
     // Game's server thread: a form's NPC under our control and friendly (docs/design/forms.md 7): its
     // brain off (perception, behaviour tree), the DoNothing order on its record, the player's faction.
     // Cheap when already done: call it every tick (it redoes what the game undid).

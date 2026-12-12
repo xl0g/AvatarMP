@@ -105,3 +105,19 @@ resource `*(graph+0x60)+0x220` name map, entries 0x18 B, handle at +0x10; descri
 | MotionParams::ApplyToGraph | `0x1415AFEF0` |
 | AnimVarOwner::SetVariable / GetVariable | `0x143E7B230` / `0x143E127A0` |
 | NPCVars::Bind | `0x143E25EB0` |
+
+## 6. Native plan kept on the player (2026-12-12, built and deployed, not yet run with movement)
+
+Live 12-12: named-state requests (main thread or the replica's own update thread) with the segment values
+did not start the gait either; only a real plan does (DriveForm animated, but lagged). So `form @plan:on`
+keeps a native plan and removes the lag on our side:
+- server (DriveForm, `gFormPlan`): the agent placed **exactly on the player** every tick (`CallPlace`,
+  which keeps the request); the locked MoveTo's goal max(1 s x speed, 4 m) ahead along the player's way,
+  at its speed, retargeted when the way turns by > 10 degrees, the speed changes by > 15 % or the goal
+  comes within half the lead (the agent never reaches it: the loop never ends);
+- stop: `MoveComp::Stop(mc, &requestId)` `0x14133AF70` (old `0x14133AF50`; graceful stop request on the
+  running one, id = MoveTo action `+0x68`) the moment the player stops, the order released 1.5 s later
+  (it idles natively);
+- client (drive): the player's speed, turn rate and way written over the plan's MovementSpeed /
+  RateOfTurn / MovementDirection every frame before the replica's update (the loop blends on them), no
+  state requests or segment values of ours (the plan's segments make them).

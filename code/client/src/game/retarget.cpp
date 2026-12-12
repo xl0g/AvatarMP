@@ -967,6 +967,7 @@ namespace AvatarMP::Game {
         // A form follows (game/forms.h SetFormFollow): placed only, no bone retarget, its own graph left alone
         // (no aim or speed held: it plays its own locomotion from its server agent's move orders).
         std::atomic<bool> gFormFollow {false};
+        std::atomic<bool> gFormOwnHeading {false}; // a form's replica keeps its own heading (its plan's), placed on the Na'vi
         std::atomic<float> gFormLift {0.0f}; // m: a flying form above the Na'vi on foot (SetFormFollowLift)
         // The weapon hand's rest axes from the Na'vi's to the human's (rows of conj(Qn) * Qh, rotation only): the
         // two skeletons' R_handWeapon bones are not oriented alike, and the grip measured in the Na'vi's hand
@@ -2750,6 +2751,9 @@ namespace AvatarMP::Game {
         if (std::strcmp(name, "server") == 0) {
             gServerFollow = on;
         }
+        else if (std::strcmp(name, "formheading") == 0) {
+            gFormOwnHeading = on;
+        }
         else if (std::strcmp(name, "aim") == 0) {
             gHoldAim = on;
         }
@@ -3241,6 +3245,10 @@ namespace AvatarMP::Game {
             if (ReadPlace(gFollowSource.load(), at, &heading)) {
                 if (gFormFollow.load(std::memory_order_relaxed)) {
                     at[1] += gFormLift.load(std::memory_order_relaxed);
+                    if (gFormOwnHeading.load(std::memory_order_relaxed)) {
+                        float place[3] {};
+                        ReadPlace(agent, place, &heading);
+                    }
                 }
                 PlaceEntity(agent, at, heading + gYawOffset.load());
                 if (gHoldAim.load() && !gFormFollow.load(std::memory_order_relaxed)) {
@@ -3323,6 +3331,10 @@ namespace AvatarMP::Game {
                 }
                 if (gFormFollow.load(std::memory_order_relaxed)) {
                     at[1] += gFormLift.load(std::memory_order_relaxed);
+                    if (gFormOwnHeading.load(std::memory_order_relaxed)) {
+                        float place[3] {};
+                        ReadPlace(agent, place, &heading);
+                    }
                 }
                 PlaceEntity(agent, at, heading + gYawOffset.load());
             }

@@ -482,6 +482,31 @@ namespace AvatarMP::Game {
                 const bool ok = RequestClientAnimState(AnimTarget(), parts[1]);
                 return "anim: state " + parts[1] + (ok ? " requested (main thread)" : " FAILED");
             }
+            if (what == "plan" && parts.size() >= 2) {
+                // The native plan kept on the player (server), the player's speed and turn rate over its
+                // values (client); no state requests or segment values of ours: the plan's segments make them.
+                const bool on = parts[1] == "on";
+                SetFormPlanAnimation(on);
+                SetFormDirectAnimation(false);
+                gAnimDrive   = on;
+                gSegmentVars = false;
+                {
+                    std::lock_guard lock(gStateMutex);
+                    gStartState = gLoopState = gStopState = gIdleState = on ? "-" : "";
+                    if (!on) {
+                        gStartState = "WalkStart";
+                        gLoopState  = "Ready";
+                        gStopState  = "Walk_Stop";
+                        gIdleState  = "Ready";
+                    }
+                }
+                return on ? "anim: plan on (native plan on the player, our speed/turn over it)" : "anim: plan off (DriveForm, drive off)";
+            }
+            if (what == "heading" && parts.size() >= 2) {
+                // The replica drawn on the player with its own heading (the plan's) or the player's.
+                SetRetargetSwitch("formheading", parts[1] == "plan");
+                return std::string("anim: the form drawn with ") + (parts[1] == "plan" ? "its plan's heading" : "the player's heading");
+            }
             if (what == "reqthread" && parts.size() >= 2) {
                 gRequestOnUpdate = parts[1] != "main";
                 return std::string("anim: states requested ") + (gRequestOnUpdate.load() ? "on the target's update" : "from the main thread");

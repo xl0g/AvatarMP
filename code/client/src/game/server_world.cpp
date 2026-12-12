@@ -2487,7 +2487,27 @@ namespace AvatarMP::Game {
         // Forms animated directly by the client (docs/re/creature_animation.md): their server agents only placed
         // on their players, no move orders (no plan reaches the replica's graph).
         std::atomic<bool> gFormDirect {false};
+        // Forms animated by a native plan kept on their player (docs/re/creature_animation.md 6): the server agent
+        // on the player exactly every tick, its move order's goal ahead along the player's way, a graceful
+        // stop request (MoveComp::Stop) the moment the player stops.
+        std::atomic<bool> gFormPlan {false};
+        constexpr uintptr_t kMoveCompStopRva = 0x133AF70; // (movement component, const int *request id)
         std::map<uint64_t, FormDrive> gFormDrives; // the other players' forms (server thread)
+
+        bool CallMoveStop(uintptr_t agent, uint32_t id) {
+            __try {
+                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(agent + kAgentMovement);
+                if (!mc) {
+                    return false;
+                }
+                const int request = static_cast<int>(id);
+                reinterpret_cast<void(__fastcall *)(uintptr_t, const int *)>(gBase + kMoveCompStopRva)(mc, &request);
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
 
         void ReleaseFormOrder(FormDrive &d, bool unlock) {
             if (d.action && unlock) {
@@ -2560,8 +2580,17 @@ namespace AvatarMP::Game {
                     else {
                         std::snprintf(who, sizeof(who), "our");
                     }
-                    Core::Trace("form drive: %s form %.1f m from its player (max %.1f), player %.1f m/s %s, order %.1f m/s (action %p state %u), %d orders (%d new), %d plans, %d teleports, placed %.2f m/s",
-                        who, lag, d.lagMax, speed, d.moving ? "moving" : (d.stopGiven ? "stopped" : "standing"), d.orderedSpeed, reinterpret_cast<void *>(d.action), state, d.orders, d.pushes, d.plans,
+                    float agentHeading = heading;
+                    ReadFloat(agent + 0xA0, &agentHeading);
+                    float dh = (agentHeading - heading) * 57.29578f;
+                    while (dh > 180.0f) {
+                        dh -= 360.0f;
+                    }
+                    while (dh < -180.0f) {
+                        dh += 360.0f;
+                    }
+                    Core::Trace("form drive: %s form %.1f m from its player (max %.1f), heading %+.0f deg off, player %.1f m/s %s, order %.1f m/s (action %p state %u), %d orders (%d new), %d plans, %d teleports, placed %.2f m/s",
+                        who, lag, d.lagMax, dh, speed, d.moving ? "moving" : (d.stopGiven ? "stopped" : "standing"), d.orderedSpeed, reinterpret_cast<void *>(d.action), state, d.orders, d.pushes, d.plans,
                         d.teleports, d.correction / static_cast<float>(now - d.tracedAt));
                 }
                 d.tracedAt = now;
@@ -2599,26 +2628,38 @@ namespace AvatarMP::Game {
                 // player the order never ended). Blended there: its own order already moves it at the
                 // player's speed, the blend takes out what it drifts (turns, its acceleration, its cap).
                 // No heading: the plan turns it (the replica is drawn with the player's heading anyway).
-                const float home[3] {player[0] - behind * d.dir[0], player[1], player[2] - behind * d.dir[1]};
-                const float k = 1.0f - std::exp(-dt / kFormEase);
+                const bool plan = gFormPlan.load(std::memory_order_relaxed);
+                const float back = behind;
+                const float home[3] {player[0] - back * d.dir[0], player[1], player[2] - back * d.dir[1]};
+                // Plan: its own order moves it (placed every tick, the follower's plan and our pose fought: 13 m
+                // off and yanked back, the gait not the player's way, 12-12); only a gentle pull past 2 m.
+                const float off = Horizontal(at, home);
+                const float k   = plan ? (off > 2.0f ? 1.0f - std::exp(-dt / 0.6f) : 0.0f) : 1.0f - std::exp(-dt / kFormEase);
                 float placed[3];
                 for (int i = 0; i < 3; ++i) {
                     placed[i] = at[i] + (home[i] - at[i]) * k;
                 }
-                d.correction += Horizontal(placed, at);
-                CallPlace(agent, placed, nullptr);
+                if (k > 0.0f) {
+                    d.correction += Horizontal(placed, at);
+                    CallPlace(agent, placed, nullptr);
+                }
                 // The order: to a goal ahead of the player, at its speed. Planned again only when the way or
                 // the speed changed or the goal comes near, not every tick (each new plan may start its gait
                 // over).
-                const float lead   = std::max(speed * kFormLeadSeconds, kFormLeadMin);
-                const float wanted = std::clamp(speed, 0.8f, maxSpeed);
+                const float lead   = plan ? std::max(speed * 1.0f, 4.0f) : std::max(speed * kFormLeadSeconds, kFormLeadMin);
+                // Plan: faster while behind its place, slower while ahead (its own motion keeps it there).
+                const float ahead  = (at[0] - home[0]) * d.dir[0] + (at[2] - home[2]) * d.dir[1];
+                const float wanted = std::clamp(plan ? speed - 0.8f * ahead : speed, 0.8f, maxSpeed);
                 const bool running = d.action && ActionRunning(d.action);
                 bool need          = !running;
-                if (running && now - d.orderedAt >= 0.15) {
+                if (plan && now - d.orderedAt < (running ? 0.25 : 0.5)) {
+                    need = false; // re-aimed at most 4 times a second, a new order at most twice
+                }
+                else if (running && now - d.orderedAt >= 0.15) {
                     const float ox = d.orderedGoal[0] - placed[0], oz = d.orderedGoal[2] - placed[2];
                     const float left  = std::sqrt(ox * ox + oz * oz);
                     const float along = left > 0.01f ? (ox * d.dir[0] + oz * d.dir[1]) / left : -1.0f;
-                    need = left < behind + lead * 0.5f || along < 0.94f || std::fabs(wanted - d.orderedSpeed) > std::max(0.5f, 0.15f * wanted);
+                    need = left < back + lead * 0.5f || along < (plan ? 0.985f : 0.94f) || std::fabs(wanted - d.orderedSpeed) > std::max(0.5f, (plan ? 0.1f : 0.15f) * wanted);
                 }
                 if (!need) {
                     return;
@@ -2651,6 +2692,36 @@ namespace AvatarMP::Game {
             // (a locked order on a reached goal left the human in a T-pose). The running order's goal is
             // metres ahead: let go of without a stop, it ran on there.
             const float facing[3] {std::sin(heading), 0.0f, std::cos(heading)};
+            if (gFormPlan.load(std::memory_order_relaxed)) {
+                // The plan's own stop, now: a graceful stop request on the running one (its Stop segment from
+                // its speed), the order given back a little later so that it idles natively. Pulled gently to its
+                // place only past 2 m (no snap).
+                {
+                    const float home[3] {player[0] - behind * d.dir[0], player[1], player[2] - behind * d.dir[1]};
+                    if (Horizontal(at, home) > 2.0f) {
+                        const float k = 1.0f - std::exp(-dt / 0.6f);
+                        float placed[3];
+                        for (int i = 0; i < 3; ++i) {
+                            placed[i] = at[i] + (home[i] - at[i]) * k;
+                        }
+                        d.correction += Horizontal(placed, at);
+                        CallPlace(agent, placed, nullptr);
+                    }
+                }
+                if (!d.stopGiven) {
+                    d.stopGiven = true;
+                    d.orderedAt = now;
+                    uint32_t id = 0;
+                    if (d.action && ReadU32(d.action + 0x68, &id) && id && CallMoveStop(agent, id)) {
+                        ++d.orders;
+                    }
+                    d.orderedSpeed = 0.0f;
+                }
+                else if (d.action && (!ActionRunning(d.action) || now - d.orderedAt > 1.5)) {
+                    ReleaseFormOrder(d, true);
+                }
+                return;
+            }
             if (!d.stopGiven) {
                 d.stopGiven = true;
                 const float run = std::clamp(d.orderedSpeed * 0.3f, 1.0f, 4.0f);
@@ -2918,6 +2989,14 @@ namespace AvatarMP::Game {
         gHuman.maxSpeed = form ? std::clamp(maxSpeed, 1.0f, 30.0f) : kHumanMaxSpeed;
         gHuman.behind   = form ? std::clamp(behind, 0.5f, 6.0f) : 1.0f;
         gHuman.hover    = form && flying ? std::clamp(hover, 0.0f, 20.0f) : 0.0f;
+    }
+
+    void SetFormPlanAnimation(bool on) {
+        gFormPlan = on;
+    }
+
+    bool FormPlanAnimation() {
+        return gFormPlan.load();
     }
 
     void SetFormDirectAnimation(bool on) {

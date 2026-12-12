@@ -362,3 +362,7 @@ and `@state`'s requests are made inside the replica's own animation update (its 
 segments make them (`@reqthread:main` for the old way), and the values a native segment writes with its
 state are written every frame (`@segvars:off` to stop): start AnimationDuration 1.13 + ExitSpeed, loop
 AnimationDuration 2.77, stop AnimationDuration 1 + EntrySpeed + DisplacementHorizontal 1.56, idle 0.
+
+**19:14 build: `form @plan:on`** (docs/re/creature_animation.md 6): native plan kept on the player (agent
+placed on it, goal ahead, MoveComp::Stop on stop) + our speed/turn over the plan's values. `@drive:off`
+keeps the plan without our values; `@plan:off` back to DriveForm.
