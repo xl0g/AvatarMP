@@ -348,3 +348,17 @@ console's `form` (one word after `@`, parts split by `:`):
 Remote observers are not driven yet: their copy of a form gets DriveForm's direct placement only when
 their game has `@direct:on` too (the switch is per game); the per-follower drive is the next step once
 test 4 works.
+
+**Live 2026-12-12.** Variables alone: nothing animates (MovementSpeed, events, RateOfTurn held). The gate
+is named graph states (creature_animation.md 3b). The drive now also requests them on the target:
+`WalkStart` when the player starts (> 0.7 m/s), `Ready` 0.6 s later (the loop), `Walk_Stop` when it
+stops (< 0.35 m/s), `Ready` 0.9 s later; traced `form anim: <state> requested`. Change them with
+`form @states:<start>:<loop>:<stop>:<idle>[:<loop s>:<idle s>]` ("-" = none); one state by hand:
+`form @state:<name>`. The pose probe does not detect a gait (judge by eye).
+
+**Live 2026-12-12 19:05.** State requests from the main thread were taken (`A+0x138` queue, our replica's
+`A`, nothing else requests idle meanwhile: call trace) but nothing animated. Now (19:08 build): the drive's
+and `@state`'s requests are made inside the replica's own animation update (its job thread), as the plan's
+segments make them (`@reqthread:main` for the old way), and the values a native segment writes with its
+state are written every frame (`@segvars:off` to stop): start AnimationDuration 1.13 + ExitSpeed, loop
+AnimationDuration 2.77, stop AnimationDuration 1 + EntrySpeed + DisplacementHorizontal 1.56, idle 0.

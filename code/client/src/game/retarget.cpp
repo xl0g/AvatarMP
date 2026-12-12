@@ -2686,27 +2686,19 @@ namespace AvatarMP::Game {
     }
 
     namespace {
-        // The agent's bones relative to its first one, turned into its heading frame (x, y, z per bone).
+        // The agent's local bone rotations as its animation instance evaluated them (4 floats a bone; the
+        // drawn matrices of a client NPC do not show its gait: 2026-12-12, 0 while a hexapede walked).
         int RelativeBones(uintptr_t agent, float *out, int max) {
-            const uintptr_t base    = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            const float sectorScale = *reinterpret_cast<const float *>(base + kSectorScaleRva);
-            Bones bones {};
-            if (!ReadBones(agent, bones, sectorScale)) {
+            const uintptr_t instance = InstanceOf(agent);
+            float *data    = nullptr;
+            uint32_t count = 0;
+            if (!instance || !RotationsOf(instance, &data, &count)) {
                 return 0;
             }
             __try {
-                const float heading = *reinterpret_cast<const float *>(agent + 0xA0);
-                const float c = std::cos(heading), s = std::sin(heading);
-                const float *m0 = bones.matrices;
-                const int count = std::min(bones.count, max);
-                for (int b = 0; b < count; ++b) {
-                    const float *m = bones.matrices + b * 16;
-                    const float x = m[12] - m0[12], y = m[13] - m0[13], z = m[14] - m0[14];
-                    out[b * 3 + 0] = c * x - s * z;
-                    out[b * 3 + 1] = y;
-                    out[b * 3 + 2] = s * x + c * z;
-                }
-                return count;
+                const int n = std::min(static_cast<int>(count) * 4, max * 3);
+                std::memcpy(out, data, sizeof(float) * n);
+                return n / 3;
             }
             __except (AVATARMP_EXCEPT) {
                 return 0;
@@ -2715,8 +2707,8 @@ namespace AvatarMP::Game {
     } // namespace
 
     float DrawnPoseChange(uintptr_t agent) {
-        // Against the last call's: the mean distance each bone moved in its own body (metres). A walk cycle
-        // moves the legs by centimetres a frame; an idle breathes by millimetres.
+        // Against the last call's: how much its local rotations changed (quaternion components, a mean over
+        // groups of three floats). A gait turns the legs' joints every frame; an idle barely.
         constexpr int kMax = 1024;
         static float last[kMax * 3], now[kMax * 3];
         static uintptr_t lastAgent = 0;

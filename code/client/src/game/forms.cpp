@@ -161,6 +161,21 @@ namespace AvatarMP::Game {
         std::atomic<float> gTurnSign {1.0f};
         // The player's motion (main thread, FormsFrame), what the drive writes.
         std::atomic<float> gDriveSpeed {0.0f}, gDriveTurn {0.0f}, gDriveAccel {0.0f}, gDriveDirX {0.0f}, gDriveDirZ {0.0f};
+        // The drive's named graph states (docs/re/creature_animation.md 2): requested as the client's plan segments
+        // request them (RequestAnimState), on start, once the start is under way, on stop and once stopped.
+        std::mutex gStateMutex;
+        std::string gStartState = "WalkStart", gLoopState = "Ready", gStopState = "Walk_Stop", gIdleState = "Ready";
+        float gLoopDelay = 0.6f, gIdleDelay = 0.9f;
+        // A request is made from the target's own animation update (as the plan's segments make them, on
+        // its update thread), not from the main thread (@reqthread:main for the other way).
+        std::string gPendingState;                    // under gStateMutex
+        std::atomic<bool> gRequestOnUpdate {true};
+        // The values a native segment writes with its state (live, a test hexapede, 2026-12-11): start:
+        // AnimationDuration 1.13 s, ExitSpeed, TurnAngle; loop: AnimationDuration 2.77 s; stop:
+        // AnimationDuration 1 s, EntrySpeed, DisplacementHorizontal 1.56 m; idle: all 0.
+        std::atomic<int> gSegment {3};                // 0 start, 1 loop, 2 stop, 3 idle
+        std::atomic<float> gSegmentSpeed {0.0f};
+        std::atomic<bool> gSegmentVars {true};
         // The probe (main thread): bones' motion in the body, a second's mean, m/s.
         float gProbePose = -1.0f;
 
@@ -214,6 +229,43 @@ namespace AvatarMP::Game {
 
         // Before the target's animation update (its update thread).
         void ApplyFormAnimation(uintptr_t agent) {
+            {
+                std::string pending;
+                {
+                    std::lock_guard lock(gStateMutex);
+                    pending.swap(gPendingState);
+                }
+                if (!pending.empty()) {
+                    const bool ok = RequestClientAnimState(agent, pending);
+                    static int traces = 0;
+                    if (traces++ < 200) {
+                        Core::Trace("form anim: %s requested on the update thread (%s)", pending.c_str(), ok ? "ok" : "FAILED");
+                    }
+                }
+            }
+            if (gAnimDrive.load(std::memory_order_relaxed) && gSegmentVars.load(std::memory_order_relaxed)) {
+                static uintptr_t cached = 0, duration = 0, exitSpeed = 0, entrySpeed = 0, turnAngle = 0, displacement = 0;
+                if (cached != agent) {
+                    cached       = agent;
+                    duration     = NpcVariableAddress(agent, "AnimationDuration");
+                    exitSpeed    = NpcVariableAddress(agent, "ExitSpeed");
+                    entrySpeed   = NpcVariableAddress(agent, "EntrySpeed");
+                    turnAngle    = NpcVariableAddress(agent, "TurnAngle");
+                    displacement = NpcVariableAddress(agent, "DisplacementHorizontal");
+                }
+                const int segment = gSegment.load(std::memory_order_relaxed);
+                const float speed = gSegmentSpeed.load(std::memory_order_relaxed);
+                const float zero  = 0.0f;
+                const float d     = segment == 0 ? 1.1333f : segment == 1 ? 2.7667f : segment == 2 ? 1.0f : 0.0f;
+                const float ex    = segment == 0 ? speed : 0.0f;
+                const float en    = segment == 2 ? speed : 0.0f;
+                const float dh    = segment == 2 ? 1.56f : 0.0f;
+                WriteVar(duration, 0, &d);
+                WriteVar(exitSpeed, 0, &ex);
+                WriteVar(entrySpeed, 0, &en);
+                WriteVar(turnAngle, 0, &zero);
+                WriteVar(displacement, 0, &dh);
+            }
             if (gAnimDrive.load(std::memory_order_relaxed)) {
                 static DriveAddresses a;
                 if (a.agent != agent) {
@@ -308,6 +360,48 @@ namespace AvatarMP::Game {
             if (!target || dt <= 0.0f) {
                 return;
             }
+            if (gAnimDrive.load(std::memory_order_relaxed)) {
+                static bool moving = false, followed = true;
+                static double changedAt = 0.0;
+                static uintptr_t drivenTarget = 0;
+                const double t   = static_cast<double>(GetTickCount64()) / 1000.0;
+                const float v    = gDriveSpeed.load(std::memory_order_relaxed);
+                const bool now   = moving ? v >= 0.35f : v > 0.7f;
+                std::string request;
+                {
+                    std::lock_guard lock(gStateMutex);
+                    if (target != drivenTarget) {
+                        drivenTarget = target;
+                        moving       = false;
+                        followed     = true;
+                    }
+                    if (now != moving) {
+                        moving    = now;
+                        changedAt = t;
+                        followed  = false;
+                        request   = moving ? gStartState : gStopState;
+                    }
+                    else if (!followed && t - changedAt >= (moving ? gLoopDelay : gIdleDelay)) {
+                        followed = true;
+                        request  = moving ? gLoopState : gIdleState;
+                    }
+                }
+                if (!request.empty()) {
+                    // Which segment it is now (start, loop, stop, idle), for the values written with it.
+                    gSegment      = moving ? (followed ? 1 : 0) : (followed ? 3 : 2);
+                    gSegmentSpeed = moving ? v : gSegmentSpeed.load();
+                }
+                if (!request.empty() && request != "-") {
+                    if (gRequestOnUpdate.load()) {
+                        std::lock_guard lock(gStateMutex);
+                        gPendingState = request;
+                    }
+                    else {
+                        RequestClientAnimState(target, request);
+                    }
+                    Core::Trace("form anim: %s asked (%s, player %.2f m/s, segment %d)", request.c_str(), gRequestOnUpdate.load() ? "on its update" : "main thread", v, gSegment.load());
+                }
+            }
             const float moved = DrawnPoseChange(target);
             if (moved >= 0.0f) {
                 probeSum += moved;
@@ -379,12 +473,43 @@ namespace AvatarMP::Game {
                 std::snprintf(line, sizeof(line), "anim: target %p (0: our form's replica %p)", reinterpret_cast<void *>(gAnimTarget.load()), reinterpret_cast<void *>(gLocalGroundReplica.load()));
                 return line;
             }
+            if (what == "state" && parts.size() >= 2) {
+                if (gRequestOnUpdate.load()) {
+                    std::lock_guard lock(gStateMutex);
+                    gPendingState = parts[1];
+                    return "anim: state " + parts[1] + " asked (on the target's next update)";
+                }
+                const bool ok = RequestClientAnimState(AnimTarget(), parts[1]);
+                return "anim: state " + parts[1] + (ok ? " requested (main thread)" : " FAILED");
+            }
+            if (what == "reqthread" && parts.size() >= 2) {
+                gRequestOnUpdate = parts[1] != "main";
+                return std::string("anim: states requested ") + (gRequestOnUpdate.load() ? "on the target's update" : "from the main thread");
+            }
+            if (what == "segvars" && parts.size() >= 2) {
+                gSegmentVars = parts[1] == "on";
+                return std::string("anim: segment values ") + (gSegmentVars.load() ? "written" : "not written");
+            }
+            if (what == "states" && parts.size() >= 5) {
+                std::lock_guard lock(gStateMutex);
+                gStartState = parts[1];
+                gLoopState  = parts[2];
+                gStopState  = parts[3];
+                gIdleState  = parts[4];
+                if (parts.size() >= 7) {
+                    gLoopDelay = std::strtof(parts[5].c_str(), nullptr);
+                    gIdleDelay = std::strtof(parts[6].c_str(), nullptr);
+                }
+                std::snprintf(line, sizeof(line), "anim: states start %s, then %s after %.2f s; stop %s, then %s after %.2f s (\"-\": none)", gStartState.c_str(), gLoopState.c_str(), gLoopDelay,
+                    gStopState.c_str(), gIdleState.c_str(), gIdleDelay);
+                return line;
+            }
             if (what == "probe") {
                 std::snprintf(line, sizeof(line), "anim: target %p, pose %.3f m/s (last second), drive %s, %zu held, server orders %s", reinterpret_cast<void *>(AnimTarget()), gProbePose,
                     gAnimDrive.load() ? "on" : "off", gAnimOverrides.size(), FormDirectAnimation() ? "off" : "on");
                 return line;
             }
-            return "form @f|i|v:<variable>:<value...> | @clear | @drive:on|off | @direct:on|off | @turnsign:1|-1 | @target:<agent>|0 | @probe";
+            return "form @f|i|v:<variable>:<value...> | @clear | @drive:on|off | @direct:on|off | @turnsign:1|-1 | @target:<agent>|0 | @probe | @state:<name> | @states:<start>:<loop>:<stop>:<idle>[:<loop s>:<idle s>]";
         }
 
         // Flight (docs/design/forms.md 3, static RE 2026-12-10; new-build RVAs).

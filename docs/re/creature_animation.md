@@ -68,6 +68,23 @@ Root motion: none to fight. Slot 16 applies graph root motion only when dead/dow
 is set (replica_height_snap.md 3); the replica is placed by us before and after its update. Without a
 plan (`gFormDirect`), the follower's `DriveTranslation` segments never run either.
 
+## 3b. The gate: named graph states requested by the plan segments [live 2026-12-12]
+
+Variables alone do not start the gait (live 12-12: MovementSpeed 2/5/10, events 1-5, RateOfTurn 90 held
+on the idle form: "nothing animates"). Call trace of `RequestAnimState(A, const char *name)`
+`0x143D85E00` filtered on a test hexapede's `A` (`*(*(agent+0x1A8)+0x508)`), within 120 m of the player
+(farther, its animation is not updated): on a move order the client's plan segments request, in order,
+`Ready` (idle), `WalkStart` (start; segment group "Start(-90 - 90)"), `Ready` (~1 s later: the loop,
+group "Walk"), `Walk_Stop` (group "Normal Walk Stop"), `Ready` (idle again). At 10 m/s the same names:
+walk/trot/run are one loop blended on MovementSpeed. The request only queues the name (`A+0x138`,
+0x38-byte entries, count `A+0x140`), consumed by the next graph update whether the name exists or not.
+The segment also writes TurnAngle, ExitSpeed, AnimationDuration (start: 0.31 rad, 1.28, 1.13 s).
+So the drive must request these states itself on start/stop, and write MovementSpeed every frame.
+
+Probe caveat: neither the drawn matrices (`*(*(agent+0x1A8)+0x4F8)`) nor the animation instance's
+`+0x1420` rotations changed measurably on a walking hexapede: `DrawnPoseChange` does not detect a gait;
+judge by eye.
+
 ## 4. Open [not yet run]
 
 Whether MovementSpeed alone moves the hexapede graph from idle into its gait, or a START event
