@@ -12,7 +12,8 @@ Status of each entry:
 - **easy**: wraps C++ the mod already has; not written yet.
 - **RE**: needs reverse engineering of the game first.
 
-Example: `resources/examples/deathmatch-lite` (not started by default, see its header).
+Examples: `resources/examples/deathmatch-lite` and `resources/examples/ctf` (capture the flag, the flags carried
+with `World.attachProp`); neither is started by default, see their headers.
 
 ## 0. Rules
 
@@ -83,7 +84,7 @@ Example: `resources/examples/deathmatch-lite` (not started by default, see its h
 | `World.spawnProp(name, pos, heading?, {scale}?)` -> prop | exists, *new* | a `WorldPropEntity` not saved to world.json; name = a prop spawn info (`AvatarMP/props.txt`, or `AMP_<ID>` for ours) |
 | `World.removeProp(prop)`, `World.moveProp(prop, pos, heading?)`, `World.getProp(prop)` | exists, *new* | a move is a new revision: each client spawns it again there (not a slide) |
 | `World.setPropRotation(prop, quat)` | easy | `WorldPropEntity::rotation` is replicated already |
-| `World.attachProp(prop, target, bone, offset?)`, `World.detachProp(prop)` | **RE**, stub | answer `false`. Design: server keeps `{target entity, bone name, offset pos/quat}` as replicated fields of the prop; each client places its spawned prop each frame from the target's bone. Missing: a prop-to-bone path on the client. The held weapon is not scene-graph attached: the weapon update computes its render matrix from one transform of the owner's animation instance (`docs/re/weapon_bone_attach.md`); a prop would need the same per-frame placement (render component matrix + sector fix-up), or the game's own attach used for mounts (`docs/re/mounts*.md`, rider attach) |
+| `World.attachProp(prop, player, bone?, offset?)`, `World.detachProp(prop, pos?, heading?)` | exists, *new* | the prop carried by a player: `bone` a skeleton bone name (`"C_spine_04"`, `"R_handWeapon"`; the character's root when empty or unknown), `offset` `[x, y, z]` or `{position, rotation: [x, y, z, w]}` in the bone's axes. Replicated as `WorldPropEntity::attach` (a new revision on attach and detach); the server keeps the entity on the carrier for streaming and puts the prop down where the carrier was when they die or leave (before `playerDeath`), or at `pos` on `detachProp`. `getProp` answers `attachedTo` (player or `null`). Each game places its copy on the carrier's bone (`Game::AgentBoneWorld`, the bone of the animation instance times its world) and, as no move of a spawned prop is known, **spawns it again there** when it moved 0.15 m or turned, at most 10 times a second: steps and a possible blink, not a smooth follow. Smooth path, not made: set the client prop's render entity matrix every frame (`0x142E021C0`, as the held weapon, `docs/re/weapon_bone_attach.md`); the client prop is built by `HandlePropSpawnEvent` `0x14394C860` whose graph object spawn goes through virtualized code, so its render entity is not reached yet (lead: match its first matrix in the `SetEntityMatrix` hook) |
 | `World.spawnMount(config, pos)`, mounts as entities | RE | mounts are the players' own (`PlayerMount`); a server-owned mount is a WorldNpc of a creature config with no rider path yet |
 | Entity events: `npcDied` | exists | `propRemoved`, `npcDamaged(npc, player, amount)`: easy (`NpcDamage` RPC is seen by the server) |
 
@@ -149,10 +150,14 @@ Colours: `"#rrggbb"`, `"#rrggbbaa"`, `[r, g, b, a?]` (0..255) or `0xrrggbb`.
 
 - Server: `code/server/src/features/script_api/script_api.{h,cpp}` (Players, Zones, UI, World props/time/
   weather/population, the events), `core/script_world.cpp` (World NPCs, `getNpc`, Security),
-  `features/world/world_module.cpp` (`SpawnScriptedProp`, `RemoveScriptedProp`, `MoveScriptedProp`),
+  `features/world/world_module.cpp` (`SpawnScriptedProp`, `RemoveScriptedProp`, `MoveScriptedProp`,
+  `AttachScriptedProp`, `DetachScriptedProp`, `FollowScriptedProp`),
   `features/combat/combat_module.cpp` (one call: `ScriptApi::NotifyDamage`).
-- Shared: `code/shared/rpc/script_command.h` (server -> one client: op + JSON array).
+- Shared: `code/shared/rpc/script_command.h` (server -> one client: op + JSON array),
+  `code/shared/features/world/world_prop_entity.h` (`PropAttachment`).
 - Client: `code/client/src/features/script_ui/script_ui.{h,cpp}` (the `UI` global, the `ScriptCommand`
-  handler, the overlay drawing), hooked in `core/application.cpp` (RPC, `ModuleRegister`, the overlay frame).
+  handler, the overlay drawing), hooked in `core/application.cpp` (RPC, `ModuleRegister`, the overlay frame);
+  `features/world/world_service.cpp` (carried props placed on their carrier), `game/retarget.cpp`
+  (`AgentBoneWorld`).
 - Not yet: TypeScript declarations for the new globals (the Framework's `scripting-api` tool builds them
   from its catalog; ours are plain globals outside it).
