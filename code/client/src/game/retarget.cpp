@@ -3349,4 +3349,47 @@ namespace AvatarMP::Game {
             }
         }
     }
+
+    namespace {
+        bool BoneWorldRows(uintptr_t agent, uintptr_t instance, int bone, float *world) {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            __try {
+                alignas(16) float model[16] {}, root[16] {};
+                if (instance) {
+                    reinterpret_cast<void *(__fastcall *)(uintptr_t, float *)>(base + kInstanceWorldRva)(instance, root);
+                }
+                else {
+                    std::memcpy(root, reinterpret_cast<const void *>(agent + 0x40), sizeof(root)); // the entity's matrix
+                }
+                if (bone >= 0 && instance && BoneModelRows(instance, bone, model)) {
+                    MatMul(model, root, world);
+                }
+                else {
+                    std::memcpy(world, root, sizeof(root));
+                }
+                for (int k = 0; k < 16; ++k) {
+                    if (!std::isfinite(world[k])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+        }
+    } // namespace
+
+    bool AgentBoneWorld(uintptr_t agent, const char *bone, float world[16]) {
+        if (!agent) {
+            return false;
+        }
+        // Our Na'vi hidden under a human we play: the human is what is seen.
+        if (agent == gFollowSource.load() && gFollowTarget.load()) {
+            agent = gFollowTarget.load();
+        }
+        const uintptr_t instance = InstanceOf(agent);
+        const int index          = bone && bone[0] && instance ? BoneIndex(agent, bone) : -1;
+        return BoneWorldRows(agent, instance, index, world);
+    }
 } // namespace AvatarMP::Game
