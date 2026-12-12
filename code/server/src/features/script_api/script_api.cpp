@@ -3,6 +3,7 @@
 #include "core/module_support.h"
 #include "core/server.h"
 #include "features/security/security_module.h"
+#include "features/security/server_player.h"
 #include "features/world/world_module.h"
 #include "shared/features/player/player_entity.h"
 #include "shared/features/world/world_prop_entity.h"
@@ -212,6 +213,35 @@ namespace AvatarMP::Features::ScriptApi {
             }
         }
 
+        // The server's own health of a player with a game (features/security/server_player.h), written.
+        template <typename Fn>
+        bool WithServerPlayer(uint64_t id, Fn &&fn) {
+            auto *replication = gServer && id ? Replication(*gServer) : nullptr;
+            if (!replication) {
+                return false;
+            }
+            auto entity  = replication->GetWorld().Write<Shared::Entities::PlayerEntity>(id);
+            auto *player = entity ? dynamic_cast<Security::ServerPlayer *>(&*entity) : nullptr;
+            if (!player) {
+                return false;
+            }
+            fn(*player);
+            return true;
+        }
+
+        bool HealthEnforced() {
+            return gServer && gServer->GetSecurity().HealthMode() == Security::CheckMode::Enforce;
+        }
+
+        // Damage a script decides: taken off the server's health first; what to tell their game.
+        float ServerDamage(const PlayerState &player, float amount) {
+            float told = amount;
+            WithServerPlayer(player.id, [&](Security::ServerPlayer &entity) {
+                told = entity.TakeDamage(amount);
+            });
+            return told;
+        }
+
         void SendAction(const PlayerState &player, uint8_t kind, const float position[3], float heading) {
             auto &security = gServer->GetSecurity();
             if (kind == Shared::RPC::PlayerAction::Teleport || kind == Shared::RPC::PlayerAction::Revive) {
@@ -219,6 +249,11 @@ namespace AvatarMP::Features::ScriptApi {
             }
             if (kind != Shared::RPC::PlayerAction::Teleport) {
                 security.GrantHeal(player.id, 5.0);
+                if (HasGame(player)) {
+                    WithServerPlayer(player.id, [](Security::ServerPlayer &entity) {
+                        entity.HealByServer(-1.0f); // to their maximum, alive
+                    });
+                }
             }
             Shared::RPC::PlayerAction action;
             action.kind = kind;
@@ -383,7 +418,8 @@ namespace AvatarMP::Features::ScriptApi {
             }
         }
 
-        // {health, max}: as the player's game reports it (health negative until known).
+        // {health, max}: the server's health (health_check enforce, docs/design/health.md), else as the
+        // player's game reports it (health negative until known).
         void GetHealth(const v8::FunctionCallbackInfo<v8::Value> &args) {
             args.GetReturnValue().SetNull();
             if (const auto player = Target(args, "Players.getHealth")) {
@@ -484,7 +520,9 @@ namespace AvatarMP::Features::ScriptApi {
                 args.GetReturnValue().Set(false);
                 return;
             }
-            SendDamage(*player, kKillAmount, 0);
+            if (const float told = ServerDamage(*player, kKillAmount); told > 0.0f) {
+                SendDamage(*player, told, 0);
+            }
             args.GetReturnValue().Set(true);
         }
 
@@ -508,12 +546,16 @@ namespace AvatarMP::Features::ScriptApi {
                 std::lock_guard lock(gMutex);
                 gLastHit[player->id] = {attacker, from ? from->weapon : std::string(), Clock::now()};
             }
-            SendDamage(*player, static_cast<float>(amount), attacker);
+            if (const float told = ServerDamage(*player, static_cast<float>(amount)); told > 0.0f) {
+                SendDamage(*player, told, attacker);
+            }
             args.GetReturnValue().Set(true);
         }
 
         // Players.setHealth(player, value): <= 0 kills; above the health now heals fully, then takes the
-        // difference off half a second later (the game has no set; its own maximum caps it).
+        // difference off (the game has no set; its own maximum caps it): health_check enforce, the
+        // server's value is set at once and its correction takes the difference off once the heal
+        // shows; otherwise half a second later.
         void SetHealth(const v8::FunctionCallbackInfo<v8::Value> &args) {
             v8::Isolate *isolate = args.GetIsolate();
             double value         = 0.0;
@@ -529,7 +571,9 @@ namespace AvatarMP::Features::ScriptApi {
             const float wanted = static_cast<float>(value);
             if (wanted <= 0.0f) {
                 if (Alive(*player)) {
-                    SendDamage(*player, kKillAmount, 0);
+                    if (const float told = ServerDamage(*player, kKillAmount); told > 0.0f) {
+                        SendDamage(*player, told, 0);
+                    }
                 }
             }
             else if (!Alive(*player)) {
@@ -537,12 +581,19 @@ namespace AvatarMP::Features::ScriptApi {
                 return;
             }
             else if (wanted < player->health) {
-                SendDamage(*player, player->health - wanted, 0);
+                if (const float told = ServerDamage(*player, player->health - wanted); told > 0.0f) {
+                    SendDamage(*player, told, 0);
+                }
             }
             else if (wanted > player->health) {
                 const float at[3] {player->position.x, player->position.y, player->position.z};
                 SendAction(*player, Shared::RPC::PlayerAction::Heal, at, player->heading);
-                if (wanted < player->maxHealth) {
+                WithServerPlayer(player->id, [wanted](Security::ServerPlayer &entity) {
+                    entity.HealByServer(wanted);
+                });
+                // enforce: the server's value is `wanted` now, and it brings their game down to it
+                // once the heal shows (docs/design/health.md). Otherwise the difference half a second later.
+                if (wanted < player->maxHealth && !HealthEnforced()) {
                     std::lock_guard lock(gMutex);
                     gPending.push_back({player->id, player->maxHealth - wanted, Clock::now() + std::chrono::milliseconds(500)});
                 }
@@ -1129,6 +1180,9 @@ namespace AvatarMP::Features::ScriptApi {
             }
             for (const auto &pending : due) {
                 if (const auto player = ReadPlayer(pending.player); player && Alive(*player)) {
+                    WithServerPlayer(player->id, [](Security::ServerPlayer &entity) {
+                        entity.ExpectDamage();
+                    });
                     SendDamage(*player, pending.amount, 0);
                 }
             }

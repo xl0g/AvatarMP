@@ -53,14 +53,14 @@ Example: `resources/examples/deathmatch-lite` (not started by default, see its h
 | `Players.all()` -> `[Player]` | exists, *new* | every PlayerEntity (the test bot and replays included) |
 | `Players.get(id)`, `Players.byAccount(accountId)`, `Players.byName(prefix)` | exists, *new* | `null` when none |
 | `Players.getName(p)`, `getPosition(p)` -> `{x,y,z}`, `getHeading(p)` | exists, *new* | the replicated state |
-| `Players.getHealth(p)` -> `{health, max}`, `isAlive(p)` | exists, *new* | as the player's game reports it (negative: not known yet) |
+| `Players.getHealth(p)` -> `{health, max}`, `isAlive(p)` | exists, *new* | the server's health under `health_check: enforce`, else as the player's game reports it (negative: not known yet); docs/design/health.md |
 | `Players.teleport(p, pos, heading?)` | exists, *new* | `PlayerAction::Teleport` + teleport grant |
 | `Players.heal(p)` | exists, *new* | `PlayerAction::Heal` + heal grant |
 | `Players.revive(p, pos?, heading?)` | exists, *new* | `PlayerAction::Revive`: back to life there (healed when alive) |
 | `Players.respawn(p, pos, heading?)` | exists, *new* | revive there when dead, teleport + heal when alive |
-| `Players.kill(p)` | exists, *new* | a `Damage` RPC larger than any health: the game's own death |
+| `Players.kill(p)` | exists, *new* | the server's health to 0 first (enforce), then a `Damage` RPC larger than any health: the game's own death |
 | `Players.damage(p, amount, attacker?)` | exists, *new* | `attacker` is credited with the death it causes |
-| `Players.setHealth(p, value)` | exists, *new* | approximate: damage down to it, or heal fully then damage 0.5 s later. A real set needs a `PlayerAction::SetHealth` and `Game::SetAgentHealth` on the game's server thread: easy |
+| `Players.setHealth(p, value)` | exists, *new* | the server's value set at once (enforce; the game is corrected to it); the game's: damage down to it, or heal fully then damage (0.5 s later outside enforce). A real set needs a `PlayerAction::SetHealth` and `Game::SetAgentHealth` on the game's server thread: easy |
 | `Players.giveWeapon(p, item)`, `giveAmmo(p, item, n)`, `giveItems(p, [[item, n], ...])` | exists, *new* | `ScriptCommand "give"`: item instance names (armory, catalog) -> `Game::GiveToMe` |
 | `Players.setTeam(p, team \| null)`, `getTeam(p)`, `inTeam(team)` | exists, *new* | kept by the server per connection; C++ reads it with `ScriptApi::TeamOf` (for a friendly-fire rule) |
 | `Players.removeWeapon(p, item)`, `setAmmo(p, item, n)`, `clearInventory(p)` | easy | `RemoveItemsOfType` on the game's server thread (appearance.h); must not fight the `inventory` resource's sync |
@@ -137,7 +137,7 @@ Colours: `"#rrggbb"`, `"#rrggbbaa"`, `[r, g, b, a?]` (0..255) or `0xrrggbb`.
 | Event | Status | Notes |
 |---|---|---|
 | `playerDamage(victim, attacker, amount, weapon)` | exists, *new* | every PvP hit the server forwards (features/combat); `weapon` = the attacker's held weapon type GUID (hex) or `null` |
-| `playerDeath(victim, killer, weapon)` | exists, *new* | from the victim's replicated health reaching 0; `killer` = the last attacker within 15 s (PvP hit or `Players.damage(..., attacker)`), else `null` (fall, NPC, `kill`) |
+| `playerDeath(victim, killer, weapon)` | exists, *new* | from the victim's replicated health reaching 0 (the server's decision under `health_check: enforce`); `killer` = the last attacker within 15 s (PvP hit or `Players.damage(..., attacker)`), else `null` (fall, NPC, `kill`) |
 | `playerSpawn(player)` | exists, *new* | health known and above 0 for the first time, and after each death |
 | `npcDied(npc)` | exists | scripts' NPCs |
 | `zoneEnter`, `zoneLeave` | exists, *new* | |

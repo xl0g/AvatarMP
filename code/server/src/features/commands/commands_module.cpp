@@ -8,6 +8,7 @@
 #include "features/recording/recording_service.h"
 #include "features/rules/rules_module.h"
 #include "features/security/security_module.h"
+#include "features/security/server_player.h"
 #include "features/world/world_module.h"
 
 #include "shared/features/player/player_entity.h"
@@ -290,6 +291,12 @@ namespace AvatarMP::Features::Commands {
             }
             if (command != "tp") {
                 security.GrantHeal(target->id, 5.0);
+                // The server's health of them is full again (docs/design/health.md).
+                if (auto entity = replication->GetWorld().Write<Shared::Entities::PlayerEntity>(target->id)) {
+                    if (auto *player = dynamic_cast<Security::ServerPlayer *>(&*entity)) {
+                        player->HealByServer(-1.0f);
+                    }
+                }
             }
             net->SendRPC(action, MafiaNet::ToGuid(target->owner));
             return;

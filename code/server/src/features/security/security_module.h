@@ -1,5 +1,7 @@
 #pragma once
 
+#include "health_authority.h"
+
 #include <mafianet/types.h>
 
 #include <array>
@@ -102,6 +104,12 @@ namespace AvatarMP::Features::Security {
         float HealthRegen() const {
             return _healthRegen.load(std::memory_order_relaxed);
         }
+        HealthRules Health() const {
+            return {_healthRegen.load(std::memory_order_relaxed), _healthBurst.load(std::memory_order_relaxed), _healthMax.load(std::memory_order_relaxed)};
+        }
+        // Any thread, any lock held: damage told to a player's game for the server's health
+        // (docs/design/health.md), sent once no entity lock is held.
+        void SendHealthFix(MafiaNet::PeerGuid owner, uint64_t avatarId, float amount);
 
         Framework::Networking::Replication::ReplicationManager *Replication() const;
 
@@ -137,6 +145,8 @@ namespace AvatarMP::Features::Security {
         std::atomic<CheckMode> _movementMode {CheckMode::Log};
         std::atomic<CheckMode> _healthMode {CheckMode::Log};
         std::atomic<float> _healthRegen {15.0f};
+        std::atomic<float> _healthBurst {50.0f};
+        std::atomic<float> _healthMax {5000.0f};
         std::atomic<uint32_t> _abuseKick {600};
         std::vector<std::string> _admins, _editors; // under _mutex
         std::chrono::steady_clock::time_point _readAt {};

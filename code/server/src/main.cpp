@@ -67,8 +67,11 @@ int main(int argc, char **argv) {
             "Players' speed per movement kind and teleports the server did not make: off, log (warn in the log), enforce (put them back). "
             "enforce also puts back the game's own fast travel and /tpm"},
         ConfigField {"health_check", ConfigFieldType::String, std::string("log"), false, false, {"off", "log", "enforce"},
-            "A player's health rising faster than health_regen without a server heal or a respawn: off, log, enforce (others see it held back)"},
+            "Server-owned health (docs/design/health.md): off (each game's own), log (the server keeps its own health beside and warns where it differs), "
+            "enforce (everyone sees the server's health; PvP and script damage and deaths are decided by the server; a game above it is put back)"},
         ConfigField {"health_regen", ConfigFieldType::Number, 15.0, false, false, {}, "Health a second a player may regain on their own (health_check)"},
+        ConfigField {"health_burst", ConfigFieldType::Number, 50.0, false, false, {}, "Most regained health a player may take at once (a healing item), refilled at health_regen (health_check)"},
+        ConfigField {"health_max", ConfigFieldType::Number, 5000.0, false, false, {}, "Highest health or maximum health a player's game may report (health_check)"},
         ConfigField {"abuse_kick", ConfigFieldType::Number, 600.0, false, false, {},
             "Messages over their rate (or malformed) within 10 s that get a connection kicked; 0: never"},
         ConfigField {"world_npcs", ConfigFieldType::Json, nlohmann::json::array(), false, false, {},

@@ -3,9 +3,12 @@
 #include "core/module_support.h"
 #include "core/server.h"
 
+#include "shared/rpc/damage.h"
+
 #include <logging/logger.h>
 #include <networking/connection.h>
 #include <networking/network_server.h>
+#include <networking/replication/world.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -76,6 +79,8 @@ namespace AvatarMP::Features::Security {
         _movementMode.store(ModeOf(config.Get<std::string>("movement_check")), std::memory_order_relaxed);
         _healthMode.store(ModeOf(config.Get<std::string>("health_check")), std::memory_order_relaxed);
         _healthRegen.store(static_cast<float>(std::max(0.0, config.Get<double>("health_regen"))), std::memory_order_relaxed);
+        _healthBurst.store(static_cast<float>(std::max(0.0, config.Get<double>("health_burst"))), std::memory_order_relaxed);
+        _healthMax.store(static_cast<float>(std::clamp(config.Get<double>("health_max"), 1.0, 1.0e6)), std::memory_order_relaxed);
         _abuseKick.store(static_cast<uint32_t>(std::max(0.0, config.Get<double>("abuse_kick"))), std::memory_order_relaxed);
         auto admins  = Strings(config.Get<nlohmann::json>("admins"));
         auto editors = Strings(config.Get<nlohmann::json>("editors"));
@@ -248,6 +253,23 @@ namespace AvatarMP::Features::Security {
         std::lock_guard lock(_mutex);
         const auto it = _healGrants.find(avatarId);
         return it != _healGrants.end() && Clock::now() < it->second;
+    }
+
+    void SecurityModule::SendHealthFix(MafiaNet::PeerGuid owner, uint64_t avatarId, float amount) {
+        if (owner == MafiaNet::UNASSIGNED_PEER_GUID || !(amount > 0.0f)) {
+            return;
+        }
+        Framework::Networking::Replication::World::WhenNoneHeld([this, owner, avatarId, amount]() {
+            auto *net = _server.GetNetworkingEngine()->GetNetworkServer();
+            if (!net) {
+                return;
+            }
+            Shared::RPC::Damage damage;
+            damage.targetId = avatarId;
+            damage.sourceId = 0;
+            damage.amount   = amount;
+            net->SendRPC(damage, MafiaNet::ToGuid(owner));
+        });
     }
 
     Framework::Networking::Replication::ReplicationManager *SecurityModule::Replication() const {

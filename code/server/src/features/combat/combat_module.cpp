@@ -109,13 +109,27 @@ namespace AvatarMP::Features::Combat {
                     });
                     return;
                 }
+                // The server's health of the victim takes it first (health_check enforce: what the
+                // victim's game is told, and a death decided here; docs/design/health.md).
+                float told  = payload.amount;
+                bool killed = false;
+                {
+                    auto target = world.Write<Shared::Entities::PlayerEntity>(payload.targetId);
+                    if (auto *victim = target ? dynamic_cast<Security::ServerPlayer *>(&*target) : nullptr) {
+                        told = victim->TakeDamage(payload.amount, &killed);
+                    }
+                }
+                if (told <= 0.0f) {
+                    Framework::Logging::GetLogger("Security")->debug("{} hit {} for {:.0f}: refused (dead on the server)", senderName, targetName, payload.amount);
+                    return;
+                }
                 Shared::RPC::Damage forwarded;
                 forwarded.targetId = payload.targetId;
                 forwarded.sourceId = senderId;
-                forwarded.amount   = payload.amount;
+                forwarded.amount   = told;
                 net->SendRPC(forwarded, MafiaNet::ToGuid(targetOwner));
                 ScriptApi::NotifyDamage(senderId, payload.targetId, payload.amount); // playerDamage, the killer of a death
-                Framework::Logging::GetLogger("AvatarMP")->info("{} hit {} for {:.0f}", senderName, targetName, payload.amount);
+                Framework::Logging::GetLogger("AvatarMP")->info("{} hit {} for {:.0f}{}", senderName, targetName, payload.amount, killed ? ": killed (server)" : "");
             });
             // Arrows likewise.
             net->RegisterRPC<Shared::RPC::Arrows>([this, net](const Shared::RPC::Arrows &payload, Sender sender, EntityWorld &world) {

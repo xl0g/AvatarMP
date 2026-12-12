@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace AvatarMP::Features::Security {
     namespace {
@@ -32,8 +33,6 @@ namespace AvatarMP::Features::Security {
         constexpr double kWindow     = 1.0;
         constexpr float kSlackMetres = 20.0f;
         constexpr float kMaxVelocity = 400.0f;
-        // Dead at least this long before a health rise counts as a respawn.
-        constexpr double kRespawnAfter = 2.0;
         constexpr double kReportEvery  = 5.0;
 
         bool Finite(const glm::vec3 &v) {
@@ -52,10 +51,31 @@ namespace AvatarMP::Features::Security {
         }
     } // namespace
 
+    // The owner's `health` is its game's report: read into a sentinel so a report is seen even when
+    // it equals what the server holds, and kept apart; `health` keeps what the server publishes.
+    void ServerPlayer::SerializeFields(Framework::Networking::Replication::FieldSerializer &fields) {
+        if (fields.Writing() || fields.ServerAuthored()) {
+            PlayerEntity::SerializeFields(fields);
+            return;
+        }
+        const float published = health;
+        health                = std::numeric_limits<float>::quiet_NaN();
+        PlayerEntity::SerializeFields(fields);
+        if (!std::isnan(health)) { // NaN sent: no report
+            _reportArrived = true;
+            _report        = health;
+        }
+        health = published;
+    }
+
     void ServerPlayer::OnDeserialized(bool transformUpdated) {
         SanitizeState();
         SecurityModule *guard = security.load(std::memory_order_acquire);
         if (!guard) {
+            if (_reportArrived && std::isfinite(_report)) {
+                health = std::clamp(_report, -1.0f, 1.0e6f);
+            }
+            _reportArrived = false;
             return;
         }
         const double now = Seconds();
@@ -90,43 +110,87 @@ namespace AvatarMP::Features::Security {
             maxHealth = 0.0f;
         }
         maxHealth = std::min(maxHealth, 1.0e6f);
-        if (!std::isfinite(health)) {
-            health = _trackedHealth;
-        }
-        health = std::clamp(health, -1.0f, 1.0e6f);
     }
 
     void ServerPlayer::CheckHealth(SecurityModule &guard, double now) {
-        if (health == _trackedHealth) {
-            return;
-        }
-        const CheckMode mode = guard.HealthMode();
-        if (mode != CheckMode::Off && _trackedHealth >= 0.0f && health > _trackedHealth) {
-            const uint64_t id = GetNetworkID();
-            if (guard.HealGranted(id)) {
-                // /heal, /revive
-            }
-            else if (_trackedHealth <= 0.0f && _diedAt >= 0.0 && now - _diedAt >= kRespawnAfter) {
+        const CheckMode mode    = guard.HealthMode();
+        const HealthRules rules = guard.Health();
+        maxHealth               = std::min(maxHealth, rules.maxCap);
+        const uint64_t id       = GetNetworkID();
+        if (_reportArrived) {
+            _reportArrived     = false;
+            const bool wasDead = _health.Dead();
+            const auto verdict = _health.Report(_report, maxHealth, now, rules);
+            if (verdict.respawned) {
                 guard.GrantTeleport(id, 10.0); // the game puts them at a respawn point
             }
-            else {
-                const float allowed = _trackedHealth + guard.HealthRegen() * static_cast<float>(now - _healthAt);
-                if (health > allowed + 0.5f) {
-                    Report("health rise", now, health - _trackedHealth, allowed - _trackedHealth, mode == CheckMode::Enforce);
-                    if (mode == CheckMode::Enforce) {
-                        health = std::max(_trackedHealth, allowed);
-                    }
+            if (mode != CheckMode::Off && verdict.refused > 0.5f) {
+                if (wasDead) {
+                    Report("health reported while dead on the server", now, _report, 0.0f, mode == CheckMode::Enforce);
+                }
+                else {
+                    Report("health rise", now, verdict.refused, 0.0f, mode == CheckMode::Enforce);
                 }
             }
         }
-        if (health <= 0.0f && _trackedHealth != 0.0f && health >= 0.0f) {
-            _diedAt = now;
+        if (mode != CheckMode::Off) {
+            const bool dead  = _health.Dead();
+            const float fix  = _health.Correction(now, Tolerance());
+            if (fix > 0.0f) {
+                if (mode == CheckMode::Enforce) {
+                    guard.SendHealthFix(ownerGUID, id, fix);
+                }
+                Report(dead ? "alive in their game, dead on the server" : "health above the server's", now, dead ? _health.Reported() : fix, _health.Value(), mode == CheckMode::Enforce);
+            }
         }
-        if (health > 0.0f) {
-            _diedAt = -1.0;
+        PublishHealth(mode);
+    }
+
+    void ServerPlayer::PublishHealth(CheckMode mode) {
+        health = mode == CheckMode::Enforce && _health.Known() ? _health.Value() : _health.Reported();
+    }
+
+    float ServerPlayer::Tolerance() const {
+        return std::max(2.0f, 0.03f * _health.Max());
+    }
+
+    float ServerPlayer::TakeDamage(float amount, bool *died) {
+        if (died) {
+            *died = false;
         }
-        _trackedHealth = health;
-        _healthAt      = now;
+        SecurityModule *guard = security.load(std::memory_order_acquire);
+        if (!guard || ownerGUID == MafiaNet::UNASSIGNED_PEER_GUID) {
+            return amount;
+        }
+        const CheckMode mode = guard->HealthMode();
+        if (mode == CheckMode::Off) {
+            return amount;
+        }
+        bool killed      = false;
+        const float sent = _health.Damage(amount, Seconds(), &killed);
+        if (mode != CheckMode::Enforce) {
+            return amount;
+        }
+        if (died) {
+            *died = killed;
+        }
+        PublishHealth(mode);
+        return sent;
+    }
+
+    void ServerPlayer::HealByServer(float value) {
+        SecurityModule *guard = security.load(std::memory_order_acquire);
+        if (!guard || ownerGUID == MafiaNet::UNASSIGNED_PEER_GUID) {
+            return;
+        }
+        guard->GrantHeal(GetNetworkID(), HealthAuthority::kHealGrace);
+        const float max = _health.Max() > 0.0f ? _health.Max() : maxHealth;
+        _health.Set(value < 0.0f ? max : value, Seconds());
+        PublishHealth(guard->HealthMode());
+    }
+
+    void ServerPlayer::ExpectDamage() {
+        _health.Expect(Seconds());
     }
 
     void ServerPlayer::CheckMovement(SecurityModule &guard, double now) {
@@ -166,7 +230,7 @@ namespace AvatarMP::Features::Security {
             }
         };
         // Dead: the game moves them to a respawn point, maybe before their health comes back.
-        const bool dead = maxHealth > 0.0f && _trackedHealth > -0.5f && _trackedHealth <= 0.0f;
+        const bool dead = maxHealth > 0.0f && _health.Reported() > -0.5f && _health.Reported() <= 0.0f;
         if (!_poseKnown || mode == CheckMode::Off || dead || guard.TeleportGranted(GetNetworkID())) {
             accept(true);
             return;

@@ -128,6 +128,7 @@ authenticates the manifest. The launcher replaces itself (`:654-670`) and DLLs i
   Use `std::isfinite` everywhere. As written, `amount <= 0 || amount > 10000` lets NaN through.
 - **Status: partly fixed.** `CombatModule` refuses a `Damage` unless: `pvp` is on (self-damage aside), the amount is finite and in (0, `pvp_max_hit` = 200], both players are alive (health > 0 as the server has it), they are within `pvp_max_distance` (600 m), and the shooter is within 30 hits/s. `ServerPlayer` tracks each player's health: a rise faster than `health_regen` (15/s) without a server `/heal`/`/revive` or a respawn (dead at least 2 s) is logged (`health_check: log`, the default) or held back in the server's copy (`enforce`).
 - **Why not more, and the next step:** health is an owner field, and the victim's own game applies damage. The server can hold back its copy (what the others and the damage checks see), but it cannot make the owner's game take a hit or lose a heal: `SerializeForcedState` carries the pose and the look only, and the owner overwrites its health from its game every frame. Healing items and the game's own regen also raise health with no server action, so `enforce` can show a healed player lower than they are. The real fix is the redesign above: health a `ServerField` pushed with `ForceState`, the client applying the server's value to its game (`SetHealth`), `Damage` a hit claim the server turns into damage from its own table (weapon in hand, RPM), and the server deciding deaths and respawns.
+- **Server-owned health, 2026-12-12 (docs/design/health.md):** the server keeps its own health of each player (`HealthAuthority`): reports going down taken, rises up to a regen credit, validated PvP and script damage taken off first, deaths decided at zero, respawns only after a death the game reported. `health_check: enforce` publishes it to everyone (a god-mode client is dead and held down for the others, its shots and hits refused) and puts the player's game back to it with the existing `Damage` RPC; no client or wire change. Default still `log` until measured live. Left: the damage amount from a server table per weapon.
 
 ### H2. Position, velocity, rotation and movement are unvalidated (teleport, speed hack, fly hack)
 `PlayerEntity` adds no check to the Framework's owner-authoritative transform
@@ -355,7 +356,7 @@ anyone with the repo can decrypt or forge packages signed with it.
 
 ## Before PvP: server-side checklist (in this order)
 
-Done on the server 2026-12-10 (see the Status lines): 4, 5, most of 6, the checks of 3 (log by default), the claim checks of 2. Left: server-owned health and death (2), match-scoped rules (7), ship hygiene (8). The client items of 1
+Done on the server 2026-12-10 (see the Status lines): 4, 5, most of 6, the checks of 3 (log by default), the claim checks of 2. Left: the damage table of 2 (server-owned health and death: docs/design/health.md, `health_check` log by default), match-scoped rules (7), ship hygiene (8). The client items of 1
 (C1-C3, H3) and the client parts of M1, M5, M6 and L5 are done (their Status lines).
 
 1. **Fix C1-C3 and H3 on the client**: these let one malicious player or server compromise everyone.

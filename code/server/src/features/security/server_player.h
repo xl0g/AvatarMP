@@ -1,13 +1,14 @@
 #pragma once
 
+#include "health_authority.h"
+#include "security_module.h"
+
 #include "shared/features/player/player_entity.h"
 
 #include <atomic>
 #include <cstdint>
 
 namespace AvatarMP::Features::Security {
-    class SecurityModule;
-
     // The server's PlayerEntity (registered under the same type name, as the client registers its own
     // leaf): what a player's client reports is checked before the server keeps it and relays it.
     //   - Always: replicated fields sanitized (weapon part count, mount kind, finite floats), a
@@ -16,9 +17,12 @@ namespace AvatarMP::Features::Security {
     //     foot, riding a direhorse, flying an ikran) with slack, a teleport let through only after
     //     the server moved the player (SecurityModule::GrantTeleport) or a respawn. enforce puts the
     //     player back on their last good pose (ForceState).
-    //   - server.json "health_check" (off | log | enforce, default log): health may rise by
-    //     "health_regen" a second, or at once after a server heal or a respawn. enforce keeps the
-    //     server's copy (what the others and the damage checks see) to that.
+    //   - server.json "health_check" (off | log | enforce, default log): the server's own health of
+    //     the player (HealthAuthority, docs/design/health.md). The owner's `health` field is its
+    //     game's report, read apart (SerializeFields); what the server keeps in `health`, and so
+    //     what everyone else, the damage checks and the scripts see, is the server's value under
+    //     enforce and the report otherwise. enforce also puts the player's game back to the
+    //     server's value (Damage RPC) and decides deaths; log warns where enforce would act.
     //
     // Threads: OnDeserialized runs on the packet thread with the entity's lock held (the Framework's);
     // the members below are its own.
@@ -31,7 +35,21 @@ namespace AvatarMP::Features::Security {
         static constexpr float kWorldMinY     = -2000.0f;
         static constexpr float kWorldMaxY     = 10000.0f;
 
+        void SerializeFields(Framework::Networking::Replication::FieldSerializer &fields) override;
         void OnDeserialized(bool transformUpdated) override;
+
+        // The server's changes to the player's health, with the entity written (World::Write), any
+        // thread. Players with a game only (not the bot, not replays).
+        // Damage the server decided (a PvP hit it validated, a script): what to tell the player's
+        // game (0: nothing). enforce: the server's value drops now, kKill once it reaches zero, 0
+        // when they are dead already; log and off: `amount` as is (log keeps the server's value
+        // beside it).
+        float TakeDamage(float amount, bool *died = nullptr);
+        // A server heal, revive or setHealth above the health now; negative: to their maximum.
+        void HealByServer(float value);
+        // Damage told to their game that the server's value has already (setHealth's second half).
+        void ExpectDamage();
+        static constexpr float kKill = HealthAuthority::kKill;
 
         // Alive as the server has it (a health reported and above zero).
         static bool Alive(const PlayerEntity &player) {
@@ -41,6 +59,8 @@ namespace AvatarMP::Features::Security {
       private:
         void SanitizeState();
         void CheckHealth(SecurityModule &guard, double now);
+        void PublishHealth(CheckMode mode);
+        float Tolerance() const;
         void CheckMovement(SecurityModule &guard, double now);
         void Restore(SecurityModule &guard, double now, bool force);
         void Report(const char *what, double now, float measured, float allowed, bool putBack);
@@ -56,9 +76,9 @@ namespace AvatarMP::Features::Security {
         double _kindChangeAt = 0.0;
         double _forcedAt     = -1.0;
 
-        float _trackedHealth = -1.0f;
-        double _healthAt     = 0.0;
-        double _diedAt       = -1.0;
+        HealthAuthority _health;
+        bool _reportArrived = false; // a health report came in the last owner update
+        float _report       = -1.0f;
 
         double _reportedAt   = -100.0;
         uint32_t _suppressed = 0;
