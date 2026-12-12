@@ -67,7 +67,8 @@ after `s npc`: the look must be registered before the client builds the replica.
 
 - Growing the list (a config with fewer slots than the look, e.g. `cus_09`: 4): not done; spawn the
   puppet from a 6-slot config (mechanic) meanwhile.
-- Remote players: every client must know the look before its replica of the entity is built
-  (send it before / with the spawn), or force a re-stream of the entity.
+- Remote players: done for the Human.play human (docs/design/forms.md 13): the look rides
+  `PlayerEntity::humanLook` and each game registers it right when it spawns that player's human, before
+  the replica is built; a look change spawns it again.
 - Female bodies (`_f` configs) and which parts fit which body: not checked.
 - Catalogue: dump every NPC graph's variant table (§1) into a list for the creator.

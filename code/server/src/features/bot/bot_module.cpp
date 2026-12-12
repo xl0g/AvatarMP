@@ -200,6 +200,15 @@ namespace AvatarMP::Features::Bot {
             bot->maxHealth = shown.maxHealth;
             bot->weapon    = shown.weapon;
             bot->mount     = shown.mount;
+            // /bot form: the player's form and Human.play clothes too (one game sees its own human's look on another player).
+            const Shared::Entities::PlayerForm form          = _botForm ? anchor->form : Shared::Entities::PlayerForm {};
+            const Shared::Entities::PlayerHumanLook humanLook = _botForm ? anchor->humanLook : Shared::Entities::PlayerHumanLook {};
+            if (!(bot->form == form)) {
+                bot->form = form;
+            }
+            if (!(bot->humanLook == humanLook)) {
+                bot->humanLook = humanLook;
+            }
         }
         // Its twin (test): the same character 1.5 m to its side, changing with it.
         if (!_botTwin) {
@@ -355,9 +364,14 @@ namespace AvatarMP::Features::Bot {
             _botTwin = !(args.size() > 1 && args[1] == "off");
             _say(_botTwin ? "A second bot stands beside the first and changes with it." : "Second bot removed.");
         }
+        else if (what == "form") {
+            _botForm = !(args.size() > 1 && args[1] == "off");
+            _say(_botForm ? "The bot plays your form and your human's clothes as you do." : "The bot is a Na'vi again.");
+        }
         else if (what == "off") {
             _botMode = BotMode::Off;
             _botTwin = false;
+            _botForm = false;
             _say("Bot removed.");
         }
         else if (what == "look") {
@@ -370,7 +384,7 @@ namespace AvatarMP::Features::Bot {
             _say(_botLook < 0 ? "The bot looks like you." : fmt::format("The bot is {} with a random face.", how));
         }
         else {
-            _say("/bot follow | stand | record | stop | play | off | look [male|female]   -   /rec list | play | stop | split   -   also /tp <name>, /heal [name], /revive <name>, /time <hour>|off");
+            _say("/bot follow | stand | record | stop | play | off | look [male|female] | form [off]   -   /rec list | play | stop | split   -   also /tp <name>, /heal [name], /revive <name>, /time <hour>|off");
         }
     }
 

@@ -59,6 +59,10 @@ namespace AvatarMP::Game {
     // --- Remote players ---
     // Main thread, every frame: the other players' forms as replicated (checked here).
     void SetNativeForms(std::vector<std::pair<uint64_t, Shared::Entities::PlayerForm>> forms);
+    // The same with each player's Human.play clothes (PlayerEntity::humanLook): a humanoid form of a player
+    // with a look is built wearing it (the names this game knows only: KnownLookParts, else its own
+    // look), made again when the look changes. The overload above: no looks.
+    void SetNativeForms(std::vector<std::pair<uint64_t, Shared::Entities::PlayerForm>> forms, std::vector<std::pair<uint64_t, Shared::Entities::PlayerHumanLook>> humanLooks);
     // A replicated form made safe: a terminated name of [a-z0-9_'] that names a known config, or emptied.
     bool SanitizeForm(Shared::Entities::PlayerForm &form);
 

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 // A player's look, weapon and mount as plain data, free of the Framework: the game module
 // (code/client/src/game, AvatarMPGame.dll) links none of it. player_entity.h replicates them.
@@ -103,5 +104,79 @@ namespace AvatarMP::Shared::Entities {
         float scale = 0.0f; // the owner's capsule scale (0: the form's default); informative for others
 
         bool operator==(const PlayerForm &) const = default;
+    };
+
+    // The clothes of a player's modular human (Human.play, docs/re/human_looks.md): the short gear
+    // names its graph list is built from (game/human_look.h ExpandLookParts), in the game's order.
+    // Written by the owner's game while it plays the human (empty otherwise); every other game builds
+    // the human it shows for that player (the form human_resistance_male) with these parts.
+    // Checked by the server (security/server_player.cpp) and again by each receiver (Sanitize, then
+    // only names its own catalog knows: game/human_look.cpp KnownLookParts).
+    struct PlayerHumanLook {
+        static constexpr size_t kMaxParts = 8;
+        static constexpr size_t kMaxName  = 47;
+        uint8_t count = 0;
+        uint8_t reserved[3] {};
+        char parts[kMaxParts][kMaxName + 1] {};
+
+        bool operator==(const PlayerHumanLook &) const = default;
+
+        // A part a look may name: [a-z0-9_], of a kind the creator offers (skin and tops, trousers,
+        // masks, hair). No paths: a look only ever names gear graph objects.
+        static bool ValidPart(const char *name, size_t size) {
+            if (size == 0 || size > kMaxName) {
+                return false;
+            }
+            for (size_t i = 0; i < size; ++i) {
+                const char c = name[i];
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+                    return false;
+                }
+            }
+            static constexpr const char *kKinds[] = {"g_rst_upperbody_", "g_rst_lowerbody_", "g_hmn_mask_", "hmn_hair_"};
+            for (const char *kind : kKinds) {
+                const size_t n = std::strlen(kind);
+                if (size > n && std::strncmp(name, kind, n) == 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Invalid parts dropped (the rest kept in order), every unused byte zeroed. False when one was dropped.
+        bool Sanitize() {
+            PlayerHumanLook clean;
+            bool ok = count <= kMaxParts;
+            for (size_t i = 0; i < count && i < kMaxParts; ++i) {
+                parts[i][kMaxName] = '\0';
+                const size_t size  = std::strlen(parts[i]);
+                if (!ValidPart(parts[i], size)) {
+                    ok = false;
+                    continue;
+                }
+                std::memcpy(clean.parts[clean.count++], parts[i], size);
+            }
+            *this = clean;
+            return ok;
+        }
+
+        // From short names: the valid ones, up to kMaxParts.
+        static PlayerHumanLook FromParts(const std::vector<std::string> &names) {
+            PlayerHumanLook look;
+            for (const auto &name : names) {
+                if (look.count < kMaxParts && ValidPart(name.data(), name.size())) {
+                    std::memcpy(look.parts[look.count++], name.data(), name.size());
+                }
+            }
+            return look;
+        }
+
+        std::vector<std::string> Parts() const {
+            std::vector<std::string> out;
+            for (size_t i = 0; i < count && i < kMaxParts; ++i) {
+                out.emplace_back(parts[i], strnlen(parts[i], kMaxName + 1));
+            }
+            return out;
+        }
     };
 } // namespace AvatarMP::Shared::Entities

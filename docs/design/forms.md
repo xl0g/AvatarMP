@@ -112,9 +112,10 @@ air/ground switches. The variable list is in the RE scratch notes (`NpcVariable`
 `PlayerEntity` gains one owner-written field, `PlayerForm form` (72 bytes: a 64-byte config name, a
 flags byte with `kFlying`, a capsule scale), delta-serialized like `weapon` and `mount`: it costs
 nothing until it changes. The owner's game writes it every frame from `GetLocalForm()` (a form being
-spawned already counts; the Human.play human is sent as its config `human_resistance_male`, its parts
-not yet). A build without the field cannot talk to one with it: client and server move together, as
-for any `PlayerEntity` change. Recordings (`recording_service`) do not record it yet.
+spawned already counts; the Human.play human is sent as its config `human_resistance_male`, its
+clothes in `humanLook`, section 13). A build without the field cannot talk to one with it: client and
+server move together, as for any `PlayerEntity` change. Recordings (`recording_service`) do not record
+it yet.
 
 Each receiving game (`SetNativeForms` from `Application::SyncPlayers`, `_nativePlayers` path):
 
@@ -162,7 +163,8 @@ Since section 7: run the AMP away from bases first (RDA NPCs will fight it, as t
    `form banshee`: B sees the banshee where A flies.
 7. Server: a resource calling `Players.setForm(p, "amp")`, `Players.getForm(p)` (-> `human_ampsuit`
    a moment later), `Players.setForm(p, null)`.
-8. Reloads: a form up during a game module reload - the local form's NPC is despawned as the human's
+8. Human.play clothes (section 13): see the test steps there.
+9. Reloads: a form up during a game module reload - the local form's NPC is despawned as the human's
    is (Keep slots); remote forms' NPCs are not (TODO).
 
 ## 7. Forms under our control: brain, order, faction (static RE 2026-12-11; old build addresses
@@ -241,7 +243,7 @@ derives, from the game's own values every frame (so aiming, sprint and the other
   replicas' visibility hook): to check live that nothing of it shows (rider attachments, saddle).
   Remote riders' ikrans are still drawn under their flying form.
 - Remote form NPCs survive a game module reload (no Keep slots for them).
-- The Human.play human's parts are not replicated: others see `human_resistance_male`'s own look.
+- The Human.play human's clothes are replicated (section 13): not yet run with two games.
 - Forms take damage and hits as NPCs on other games? Only the player's hidden character is the
   PvP target (pvp.cpp); hits land on its (hidden) capsule, not on the form's body.
 
@@ -380,3 +382,44 @@ of the modes gives a native result:
   the Na'vi trails 3 m behind (camera off the creature); not judged by the user.
 Next step if resumed: read the raw move input instead of the Na'vi's displacement, and find the NPC
 avoidance that cancels the orders, so the Na'vi can sit on the creature (`@pilot`).
+
+## 13. The Human.play human's clothes on other games (2026-12-12; built, not yet run)
+
+Before, other players saw a Human.play human as `human_resistance_male` wearing that config's own
+outfit. Now its clothes ride the player entity and every game builds that human with them.
+
+**Wire.** `PlayerEntity::humanLook` (`PlayerHumanLook`, shared/features/player/player_data.h, 388
+bytes, owner-written, delta-serialized like `form`): up to 8 short gear names of 47 characters, in
+the game's order (mask, trousers, skin layer, top, hair). The owner's core writes it every frame from
+`Game::GetLocalHumanLook()` (set by `PlayHumanWithLook`, emptied by `StopHumanPlayer` and when a form
+takes over); late joiners get it with the entity's state like any field. Client and server must be
+rebuilt together (a `PlayerEntity` change).
+
+**Checks.**
+- Server (`ServerPlayer::SanitizeState`, every update): `PlayerHumanLook::Sanitize`: a part must be
+  terminated, `[a-z0-9_]`, start with `g_rst_upperbody_`, `g_rst_lowerbody_`, `g_hmn_mask_` or
+  `hmn_hair_` (the creator's kinds; no paths, no body), at most 8; bad parts dropped, unused bytes
+  zeroed. The form's name is terminated there too.
+- Receiver (`SetNativeForms(forms, humanLooks)`, main thread): the same `Sanitize`, then
+  `KnownLookParts`: every name must be in this game's gear catalog (`ScanLookCatalog`, the loaded
+  variant tables; scanned once on the first replicated look, about a second, then again every 10 s
+  while empty and at most 3 more times 30 s apart for unknown names). One unknown name and the whole
+  look is refused (the config's own outfit; trace `human look: a replicated look refused`): a look
+  missing its skin layer draws a human without torso. A look is used only with a humanoid form.
+
+**Applying it.** `FormsServerTick` (game server thread) spawns the player's form NPC as before; with
+a look, in the same tick, `SetEntityLook(guid of the spawned agent, ExpandLookParts(look))`, the hook
+on the visual build (docs/re/human_looks.md) then builds the replica with those parts, as for our own
+human. New clothes (a different list) or a new config: the NPC is despawned and spawned again with
+them (the look is only read when the replica is built). On despawn the entity's look is forgotten.
+Trace: `forms: player N shown as human_resistance_male (with its player's clothes)`, then
+`look: agent ... N of M parts written over K`.
+Also fixed: a form that failed to spawn was retried every tick instead of every 10 s (its state was
+dropped as "changed").
+
+**Test.** Two games: A `/character` as a human (or the F8 human creator), B sees A's human with A's
+skin, trousers, top, mask and hair; A changes clothes: B's copy is made again (~1-2 s) with the new
+ones; B joins after A is a human: B sees the clothes at once. One game: `/bot follow` then
+`/bot form`: the bot copies our form and clothes (server `BotModule`, `/bot form off`), so our own
+game shows a second human, built by the remote path, wearing our clothes 3 s behind us.
+

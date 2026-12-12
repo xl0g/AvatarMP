@@ -866,6 +866,7 @@ namespace AvatarMP::Game {
         struct RemoteWanted {
             PlayerForm form;
             FormSpec spec;
+            std::vector<std::string> look; // Human.play clothes (short names, known here), empty: the config's own
         };
         std::mutex gRemoteMutex;
         std::map<uint64_t, RemoteWanted> gRemoteWanted;   // main thread writes (SetNativeForms)
@@ -874,6 +875,8 @@ namespace AvatarMP::Game {
         // Server thread only.
         struct RemoteServer {
             std::string config;
+            std::vector<std::string> look; // what it was built wearing
+            EntityGuid lookGuid;           // its entity, while a look is registered for it
             uintptr_t record = 0;
             uint64_t group[2] {};
             double failedAt  = 0.0;
@@ -930,6 +933,11 @@ namespace AvatarMP::Game {
 
         void DespawnRemote(uint64_t playerId, RemoteServer &state) {
             ForgetNpcDriver(kDriverKeyTag | playerId);
+            if (state.lookGuid.lo || state.lookGuid.hi) {
+                SetEntityLook(state.lookGuid, {});
+                state.lookGuid = {};
+            }
+            state.look.clear();
             if (state.record) {
                 DespawnNpcGroup(state.group);
                 Core::Trace("forms: player %llu's %s despawned", static_cast<unsigned long long>(playerId), state.config.c_str());
@@ -1122,7 +1130,7 @@ namespace AvatarMP::Game {
             std::lock_guard lock(gLocalFormMutex);
             form = gLocalForm;
         }
-        // The human of Human.play is shown to the others as its config (its parts are not sent yet).
+        // The human of Human.play is shown to the others as its config (its clothes: GetLocalHumanLook).
         if (!form.config[0]) {
             const std::string human = PlayedHumanConfig();
             std::snprintf(form.config, sizeof(form.config), "%s", human.c_str());
@@ -1323,6 +1331,16 @@ namespace AvatarMP::Game {
     }
 
     void SetNativeForms(std::vector<std::pair<uint64_t, PlayerForm>> forms) {
+        SetNativeForms(std::move(forms), {});
+    }
+
+    void SetNativeForms(std::vector<std::pair<uint64_t, PlayerForm>> forms, std::vector<std::pair<uint64_t, Shared::Entities::PlayerHumanLook>> humanLooks) {
+        std::map<uint64_t, Shared::Entities::PlayerHumanLook> looks;
+        for (auto &[playerId, look] : humanLooks) {
+            if (look.count) {
+                looks[playerId] = look;
+            }
+        }
         std::map<uint64_t, RemoteWanted> wanted;
         for (auto &[playerId, form] : forms) {
             if (!SanitizeForm(form)) {
@@ -1332,7 +1350,19 @@ namespace AvatarMP::Game {
                 }
             }
             if (form.config[0]) {
-                wanted[playerId] = {form, FormSpecFor(form.config, (form.flags & PlayerForm::kFlying) ? 1 : 0, 0.0f)};
+                RemoteWanted &w = wanted[playerId];
+                w.form          = form;
+                w.spec          = FormSpecFor(form.config, (form.flags & PlayerForm::kFlying) ? 1 : 0, 0.0f);
+                // Clothes on humans only (a look sent with a creature is ignored).
+                if (const auto look = looks.find(playerId); look != looks.end() && w.spec.humanoid) {
+                    if (!look->second.Sanitize()) {
+                        static int traces = 0;
+                        if (traces++ < 8) {
+                            Core::Trace("forms: player %llu's human look had invalid part names (dropped)", static_cast<unsigned long long>(playerId));
+                        }
+                    }
+                    w.look = KnownLookParts(look->second);
+                }
             }
         }
         std::lock_guard lock(gRemoteMutex);
@@ -1348,7 +1378,9 @@ namespace AvatarMP::Game {
         const double now = Seconds();
         for (auto it = gRemoteServer.begin(); it != gRemoteServer.end();) {
             const auto w = wanted.find(it->first);
-            if (w == wanted.end() || it->second.config != w->second.form.config) {
+            // A new config or new clothes: made again (a look is read when the replica is built). A spawn
+            // that failed keeps what it tried, so that the same is retried after 10 s, not every tick.
+            if (w == wanted.end() || it->second.config != w->second.form.config || it->second.look != w->second.look) {
                 DespawnRemote(it->first, it->second);
                 it = gRemoteServer.erase(it);
                 continue;
@@ -1371,17 +1403,33 @@ namespace AvatarMP::Game {
                 if (state.failedAt > 0.0 && now - state.failedAt < 10.0) {
                     continue;
                 }
-                uintptr_t record = 0;
-                SpawnNpcAt(w.form.config, pose.position, pose.heading, &record);
+                uintptr_t record      = 0;
+                const uintptr_t spawned = SpawnNpcAt(w.form.config, pose.position, pose.heading, &record);
                 if (!record || !ReadNpcGroup(record, state.group)) {
                     state.failedAt = now;
+                    state.config   = w.form.config;
+                    state.look     = w.look;
                     Core::Trace("forms: player %llu's %s could not be spawned", static_cast<unsigned long long>(playerId), w.form.config);
                     continue;
                 }
                 state.record   = record;
                 state.config   = w.form.config;
+                state.look     = w.look;
                 state.failedAt = 0.0;
-                Core::Trace("forms: player %llu shown as %s", static_cast<unsigned long long>(playerId), state.config.c_str());
+                // Its clothes in the same server tick, before the client builds the replica (as our own
+                // human's: server_world.cpp, human player spawn).
+                const char *dressed = "";
+                if (!w.look.empty()) {
+                    EntityGuid guid;
+                    if (spawned && ReadEntityGuid(spawned, &guid) && SetEntityLook(guid, ExpandLookParts(w.look))) {
+                        state.lookGuid = guid;
+                        dressed        = " (with its player's clothes)";
+                    }
+                    else {
+                        dressed = " (its player's clothes NOT set)";
+                    }
+                }
+                Core::Trace("forms: player %llu shown as %s%s", static_cast<unsigned long long>(playerId), state.config.c_str(), dressed);
                 continue; // its agent on the next tick
             }
             DisableFollowerPhantoms(agent);

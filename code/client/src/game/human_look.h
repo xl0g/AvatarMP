@@ -1,5 +1,7 @@
 #pragma once
 
+#include "shared/features/player/player_data.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -46,9 +48,15 @@ namespace AvatarMP::Game {
     // A form (game/forms.h) takes over: the human is no longer ours to stop (its follow and NPC are the
     // form's now). True when a human was played.
     bool ReleaseHumanForForm();
-    // The human's NPC config while one is played (Human.play), else "": what other players are shown
-    // (its parts are not replicated yet: they see that config's own look).
+    // The human's NPC config while one is played (Human.play), else "": what other players are shown,
+    // dressed with GetLocalHumanLook (game/forms.cpp, docs/design/forms.md 11).
     std::string PlayedHumanConfig();
+    // The parts of the human played (Human.play), as sent to the others (PlayerEntity::humanLook); empty
+    // when none is played. Any thread.
+    Shared::Entities::PlayerHumanLook GetLocalHumanLook();
+    // The parts of a replicated look this game knows (its loaded variant tables, ScanLookCatalog, scanned
+    // once on first use and again, rarely, while names stay unknown), in order. Main thread.
+    std::vector<std::string> KnownLookParts(const Shared::Entities::PlayerHumanLook &look);
 
     // The graph list an agent's visual is (or will be) built from.
     std::vector<std::string> ReadAgentLookParts(uintptr_t clientAgent);

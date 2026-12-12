@@ -106,6 +106,9 @@ namespace AvatarMP::Features::Security {
         }
         crouched = crouched ? 1 : 0;
         charged  = charged ? 1 : 0;
+        form.config[Shared::Entities::PlayerForm::kMaxConfig] = '\0';
+        // Known kinds of gear names only, terminated, at most 8 (receivers check their catalog too).
+        humanLook.Sanitize();
         if (!std::isfinite(maxHealth) || maxHealth < 0.0f) {
             maxHealth = 0.0f;
         }
