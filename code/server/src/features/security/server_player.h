@@ -10,7 +10,8 @@ namespace AvatarMP::Features::Security {
 
     // The server's PlayerEntity (registered under the same type name, as the client registers its own
     // leaf): what a player's client reports is checked before the server keeps it and relays it.
-    //   - Always: replicated fields sanitized (weapon part count, mount kind, finite floats), a
+    //   - Always: replicated fields sanitized (weapon part count, mount kind, finite floats, the form's
+    //     name terminated, the human look's part names: PlayerHumanLook::Sanitize), a
     //     non-finite pose replaced by the last good one, positions clamped to the world bounds.
     //   - server.json "movement_check" (off | log | enforce, default log): speed per movement kind (on
     //     foot, riding a direhorse, flying an ikran) with slack, a teleport let through only after

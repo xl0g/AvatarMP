@@ -318,6 +318,31 @@ namespace AvatarMP::Game {
         bool gHumanUp       = false; // the human player exists
         bool gHumanAttached = false; // and follows the Na'vi
         std::string gHumanParts;     // what it wears
+        // What it wears, as sent to the others (read by the core's replication).
+        std::mutex gPublishedMutex;
+        Shared::Entities::PlayerHumanLook gPublished;
+
+        void Publish(const std::vector<std::string> &parts) {
+            const auto look = Shared::Entities::PlayerHumanLook::FromParts(parts);
+            std::lock_guard lock(gPublishedMutex);
+            gPublished = look;
+        }
+
+        // Every gear name this game's loaded variant tables hold (main thread): a replicated look is
+        // built only from names found here.
+        std::set<std::string> gCatalog;
+        double gCatalogAt = 0.0;
+        int gCatalogScans = 0;
+
+        void ScanCatalog() {
+            const LookCatalog catalog = ScanLookCatalog();
+            for (const auto *kind : {&catalog.skin, &catalog.top, &catalog.bottom, &catalog.mask, &catalog.hair}) {
+                gCatalog.insert(kind->begin(), kind->end());
+            }
+            gCatalogAt = static_cast<double>(GetTickCount64()) / 1000.0;
+            ++gCatalogScans;
+            Core::Trace("human look: catalog scanned (%zu names, scan %d)", gCatalog.size(), gCatalogScans);
+        }
 
         // Once the human's replica is built: the retarget on it (before the follow: the other order
         // records no client agent), the follow, the weapon in its hand, the human-sized capsule.
@@ -356,6 +381,7 @@ namespace AvatarMP::Game {
         }
         SetHumanPlayerLook(parts, false);
         SetHumanPlayer(true, kHumanConfig);
+        Publish(parts);
         gHumanUp       = true;
         gHumanAttached = true;
         gHumanParts    = list;
@@ -370,12 +396,46 @@ namespace AvatarMP::Game {
         gHumanUp       = false;
         gHumanAttached = false;
         gHumanParts.clear();
+        Publish({});
         Core::Trace("human look: a form takes over from the human");
         return true;
     }
 
     std::string PlayedHumanConfig() {
         return gHumanUp ? kHumanConfig : std::string();
+    }
+
+    Shared::Entities::PlayerHumanLook GetLocalHumanLook() {
+        std::lock_guard lock(gPublishedMutex);
+        return gPublished;
+    }
+
+    std::vector<std::string> KnownLookParts(const Shared::Entities::PlayerHumanLook &look) {
+        std::vector<std::string> parts = look.Parts();
+        const auto unknown = [&] {
+            return std::any_of(parts.begin(), parts.end(), [](const std::string &part) { return gCatalog.count(part) == 0; });
+        };
+        if (parts.empty() || !unknown()) {
+            return parts;
+        }
+        // Scanned once; again every 10 s while the tables are not loaded, and at most 3 times more,
+        // 30 s apart, for names still unknown (a scan holds this thread about a second).
+        const double now = static_cast<double>(GetTickCount64()) / 1000.0;
+        if (gCatalogScans == 0 || (gCatalog.empty() && now - gCatalogAt > 10.0) || (gCatalogScans < 4 && now - gCatalogAt > 30.0)) {
+            ScanCatalog();
+        }
+        if (unknown()) {
+            static int traces = 0;
+            if (traces++ < 8) {
+                std::string list;
+                for (const auto &part : parts) {
+                    list += " " + part + (gCatalog.count(part) ? "" : "(?)");
+                }
+                Core::Trace("human look: a replicated look refused, names not in this game's catalog:%s", list.c_str());
+            }
+            return {};
+        }
+        return parts;
     }
 
     // Back to the Na'vi: the human goes (made again on the next Human.play, ~2.5 s).
@@ -386,6 +446,7 @@ namespace AvatarMP::Game {
         gHumanUp       = false;
         gHumanAttached = false;
         gHumanParts.clear();
+        Publish({});
         Core::LiveConsole::Submit("s rfollow off\n"
                                   "retarget off\n"
                                   "capsule human off\n"

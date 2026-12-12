@@ -757,6 +757,7 @@ namespace AvatarMP::Core {
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerForm>> forms;
+        std::vector<std::pair<uint64_t, Shared::Entities::PlayerHumanLook>> humanLooks;
         std::vector<std::pair<uint64_t, float>> healths;
         static ULONGLONG lastReport = 0;
         const bool report           = GetTickCount64() - lastReport >= 5000;
@@ -808,6 +809,10 @@ namespace AvatarMP::Core {
                     // The form we play instead of the Na'vi (game/forms.h): the others show it over our character.
                     if (const auto form = Game::GetLocalForm(); !(player->form == form)) {
                         player->form = form;
+                    }
+                    // And the clothes of our Human.play human (game/human_look.h): the others dress theirs with them.
+                    if (const auto humanLook = Game::GetLocalHumanLook(); !(player->humanLook == humanLook)) {
+                        player->humanLook = humanLook;
                     }
                     if (const float health = Game::GetLocalHealth(); std::abs(health - player->health) > 0.5f) {
                         player->health = health;
@@ -883,6 +888,9 @@ namespace AvatarMP::Core {
             weapons.emplace_back(pose.playerId, player->weapon);
             mounts.emplace_back(pose.playerId, player->mount);
             forms.emplace_back(pose.playerId, player->form);
+            if (player->humanLook.count) {
+                humanLooks.emplace_back(pose.playerId, player->humanLook);
+            }
             healths.emplace_back(pose.playerId, player->health);
             _nametags.push_back({player->nickname, shown.position, player->health >= 0.0f && player->maxHealth > 0.0f ? 100.0f * player->health / player->maxHealth : -1.0f, static_cast<uint64_t>(player->ownerGUID)});
             std::string sync = "no character";
@@ -941,7 +949,7 @@ namespace AvatarMP::Core {
             Game::SetNativePoses(poses.data(), poses.size());
             Game::SetNativeWeapons(std::move(weapons));
             Game::SetNativeMounts(std::move(mounts));
-            Game::SetNativeForms(std::move(forms));
+            Game::SetNativeForms(std::move(forms), std::move(humanLooks));
             Game::SetNativeHealths(std::move(healths));
         }
         else {

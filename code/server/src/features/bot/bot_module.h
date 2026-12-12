@@ -114,6 +114,8 @@ namespace AvatarMP::Features::Bot {
         // /bot twin: a second bot beside the first, mirroring it (two characters changing at once).
         bool _botTwin    = false;
         uint64_t _twinId = 0;
+        // /bot form: the bot shows the player's form and Human.play clothes (PlayerForm, PlayerHumanLook).
+        bool _botForm = false;
         std::vector<std::array<uint8_t, 16>> _botItems;
         bool _botItemsOn = false;
         // The followed player's shots, replayed by the bot 3 s later.

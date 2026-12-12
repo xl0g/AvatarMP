@@ -28,6 +28,8 @@ namespace AvatarMP::Features::Player {
         Shared::Entities::PlayerMount mount;
         float health    = -1.0f;
         float maxHealth = 0.0f;
+        Shared::Entities::PlayerForm form;
+        Shared::Entities::PlayerHumanLook humanLook;
     };
 
     inline PlayerSnapshot Snapshot(const Shared::Entities::PlayerEntity &player) {
@@ -48,6 +50,8 @@ namespace AvatarMP::Features::Player {
         snapshot.mount     = player.mount;
         snapshot.health    = player.health;
         snapshot.maxHealth = player.maxHealth;
+        snapshot.form      = player.form;
+        snapshot.humanLook = player.humanLook;
         return snapshot;
     }
 } // namespace AvatarMP::Features::Player
