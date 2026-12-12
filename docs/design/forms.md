@@ -366,3 +366,17 @@ AnimationDuration 2.77, stop AnimationDuration 1 + EntrySpeed + DisplacementHori
 **19:14 build: `form @plan:on`** (docs/re/creature_animation.md 6): native plan kept on the player (agent
 placed on it, goal ahead, MoveComp::Stop on stop) + our speed/turn over the plan's values. `@drive:off`
 keeps the plan without our values; `@plan:off` back to DriveForm.
+
+## 12. Status (2026-12-12): parked
+
+Forms are set aside. Humanoid forms (AMP suit) are untested since the tame fix. For creatures, none
+of the modes gives a native result:
+- move orders (DriveForm, `@plan`): the gait plays but lags the player, drifts and slides; the head
+  scans the player;
+- direct animation variables and named state requests (`@drive`, `@state`): the graph stays idle
+  without a native plan;
+- `@pilot` (the creature is driven by native orders from the player's movement, the Na'vi follows):
+  works under a scripted intent, but the creature's orders end when the Na'vi stands in its way, so
+  the Na'vi trails 3 m behind (camera off the creature); not judged by the user.
+Next step if resumed: read the raw move input instead of the Na'vi's displacement, and find the NPC
+avoidance that cancels the orders, so the Na'vi can sit on the creature (`@pilot`).
