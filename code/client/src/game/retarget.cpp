@@ -968,6 +968,7 @@ namespace AvatarMP::Game {
         // (no aim or speed held: it plays its own locomotion from its server agent's move orders).
         std::atomic<bool> gFormFollow {false};
         std::atomic<bool> gFormOwnHeading {false}; // a form's replica keeps its own heading (its plan's), placed on the Na'vi
+        std::atomic<bool> gFormPilot {false};      // a form's replica drawn natively (the Na'vi is put on it instead)
         std::atomic<float> gFormLift {0.0f}; // m: a flying form above the Na'vi on foot (SetFormFollowLift)
         // The weapon hand's rest axes from the Na'vi's to the human's (rows of conj(Qn) * Qh, rotation only): the
         // two skeletons' R_handWeapon bones are not oriented alike, and the grip measured in the Na'vi's hand
@@ -2033,7 +2034,7 @@ namespace AvatarMP::Game {
 
         void __fastcall GroundSnapHook(uintptr_t controller, float refY, float dt, bool flag) {
             const uintptr_t human = gFollowTarget.load(std::memory_order_relaxed);
-            if (human && gNoGroundSnap.load(std::memory_order_relaxed) && ControllerAgent(controller) == human) {
+            if (human && gNoGroundSnap.load(std::memory_order_relaxed) && !(gFormFollow.load(std::memory_order_relaxed) && gFormPilot.load(std::memory_order_relaxed)) && ControllerAgent(controller) == human) {
                 return;
             }
             GroundSnap_original(controller, refY, dt, flag);
@@ -2751,6 +2752,9 @@ namespace AvatarMP::Game {
         if (std::strcmp(name, "server") == 0) {
             gServerFollow = on;
         }
+        else if (std::strcmp(name, "formpilot") == 0) {
+            gFormPilot = on;
+        }
         else if (std::strcmp(name, "formheading") == 0) {
             gFormOwnHeading = on;
         }
@@ -3240,7 +3244,7 @@ namespace AvatarMP::Game {
         // The human on the Na'vi's place before its update too: the update works out the world-space
         // matrices its cloth and attachments use from where it stands then; placed only after, they
         // stayed at its lagging network position while the body was drawn on ours (play_as_human.md 11.7).
-        if (agent == gFollowTarget.load() && !gSideBySide.load()) {
+        if (agent == gFollowTarget.load() && !gSideBySide.load() && !(gFormFollow.load(std::memory_order_relaxed) && gFormPilot.load(std::memory_order_relaxed))) {
             float at[3] {}, heading = 0.0f;
             if (ReadPlace(gFollowSource.load(), at, &heading)) {
                 if (gFormFollow.load(std::memory_order_relaxed)) {
@@ -3323,7 +3327,7 @@ namespace AvatarMP::Game {
         // The human's replica on the Na'vi's place, every frame (after its own update, before drawing).
         if (agent == gFollowTarget.load()) {
             float at[3] {}, heading = 0.0f;
-            if (ReadPlace(gFollowSource.load(), at, &heading)) {
+            if (!(gFormFollow.load(std::memory_order_relaxed) && gFormPilot.load(std::memory_order_relaxed)) && ReadPlace(gFollowSource.load(), at, &heading)) {
                 if (gSideBySide.load()) {
                     // 1.5 m to the source's right, to see both poses together.
                     at[0] += 1.5f * std::cos(heading);

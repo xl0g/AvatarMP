@@ -168,6 +168,13 @@ namespace AvatarMP::Game {
     // the player exactly, the order's goal ahead of it, MoveComp::Stop when it stops.
     void SetFormPlanAnimation(bool on);
     bool FormPlanAnimation();
+    // Pilot (docs/re/creature_animation.md 7): our form's server agent walked natively where the player's input
+    // points (x, z way, m/s; main thread), never placed; the client puts the Na'vi on its replica.
+    void SetFormPilot(bool on);
+    bool FormPilot();
+    void SetFormPilotIntent(float x, float z, float speed);
+    // How the pilot's creature stops: 0 the native graceful stop (MoveComp::Stop), 1 its order let go of at once.
+    void SetFormPilotStopMode(int mode);
     // Game's server thread: a form's NPC under our control and friendly (docs/design/forms.md 7): its
     // brain off (perception, behaviour tree), the DoNothing order on its record, the player's faction.
     // Cheap when already done: call it every tick (it redoes what the game undid).

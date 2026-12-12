@@ -176,6 +176,11 @@ namespace AvatarMP::Game {
         std::atomic<int> gSegment {3};                // 0 start, 1 loop, 2 stop, 3 idle
         std::atomic<float> gSegmentSpeed {0.0f};
         std::atomic<bool> gSegmentVars {true};
+        // Pilot (docs/re/creature_animation.md 7): the creature is the body; the Na'vi is put on its replica every
+        // frame (the client agent's teleport apply, agent vfunc +0x190, 0x1437C3810), what it moves by itself
+        // in a frame is the player's intent, sent to the server's order.
+        std::atomic<bool> gPilot {false};
+        constexpr size_t kAgentPlaceSlot = 0x190;
         // The probe (main thread): bones' motion in the body, a second's mean, m/s.
         float gProbePose = -1.0f;
 
@@ -229,6 +234,21 @@ namespace AvatarMP::Game {
 
         // Before the target's animation update (its update thread).
         void ApplyFormAnimation(uintptr_t agent) {
+            if (gPilot.load(std::memory_order_relaxed)) {
+                // Its head and aim straight ahead (left to itself it kept turning its head to the player).
+                static uintptr_t cached = 0, aim = 0, look = 0;
+                if (cached != agent) {
+                    cached = agent;
+                    aim    = NpcVariableAddress(agent, "AimVector");
+                    look   = NpcVariableAddress(agent, "LookAtVector");
+                }
+                float place[3] {}, h = 0.0f;
+                if (ReadPlace(agent, place, &h)) {
+                    const float ahead[3] {std::sin(h), 0.0f, std::cos(h)};
+                    WriteVar(aim, 2, ahead);
+                    WriteVar(look, 2, ahead);
+                }
+            }
             {
                 std::string pending;
                 {
@@ -299,6 +319,186 @@ namespace AvatarMP::Game {
             }
         }
 
+        // The local player's physics character: pc = *(*(*(agent+0x1A8)+0x40)+0xA8) (docs/re/human_capsule.md 1.2).
+        // PhysChar::SetPosition(pc, feet, keepVertical, syncBody) is what the game's own local snap calls
+        // (old 0x14381A3D7: (pc, pos, 1, 1)); the agent slot 0x190 does not move the local player.
+        constexpr uintptr_t kPhysCharVtableRva  = 0x60DBB48;
+        constexpr uintptr_t kPhysCharSetPosRva  = 0x3436280;
+        uintptr_t LocalPhysChar(uintptr_t agent) {
+            __try {
+                const uintptr_t base  = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
+                const uintptr_t comp  = state ? *reinterpret_cast<const uintptr_t *>(state + 0x40) : 0;
+                const uintptr_t pc    = comp ? *reinterpret_cast<const uintptr_t *>(comp + 0xA8) : 0;
+                return pc && *reinterpret_cast<const uintptr_t *>(pc) == base + kPhysCharVtableRva ? pc : 0;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return 0;
+            }
+        }
+
+        bool PutAgent(uintptr_t agent, const float *at, float heading) {
+            const uintptr_t pc = LocalPhysChar(agent);
+            if (!pc) {
+                return false;
+            }
+            __try {
+                const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+                reinterpret_cast<void(__fastcall *)(uintptr_t, const float *, bool, bool)>(base + kPhysCharSetPosRva)(pc, at, true, true);
+            }
+            __except (AVATARMP_EXCEPT) {
+                return false;
+            }
+            return PlaceEntity(agent, at, heading);
+        }
+
+        // Main thread, every frame while piloting: the Na'vi's own move since we put it is the intent; then it is
+        // put on the creature's replica again.
+        std::atomic<float> gPilotNudge {0.0f};
+        // `form @fakeintent:<m/s>:<deg>[:<s>]`: a scripted intent (deg from the Na'vi's heading) for a few seconds.
+        std::atomic<float> gPilotBack {3.0f}, gPilotUp {0.0f};
+        std::atomic<float> gFakeSpeed {0.0f}, gFakeDeg {0.0f}, gFakeSeconds {0.0f}; // `form @nudge:<m>`: one put that far ahead of the creature, to test the put
+
+        void PilotFrame(uintptr_t navi, uintptr_t replica, float dt) {
+            static float glued[3] {}, speed = 0.0f, dirX = 0.0f, dirZ = 1.0f;
+            static bool known = false;
+            static double tracedAt = 0.0;
+            static float errSum = 0.0f;
+            static int frames = 0;
+            float at[3] {}, heading = 0.0f, rat[3] {}, rheading = 0.0f;
+            if (!navi || !ReadPlace(navi, at, &heading) || !ReadPlace(replica, rat, &rheading)) {
+                known = false;
+                return;
+            }
+            static int failed = 0, nudgeCheck = 0;
+            static double fakeUntil = 0.0, fakeTracedAt = 0.0;
+            static float fakeX = 0.0f, fakeZ = 1.0f, fakeSpeed = 0.0f, fakeFrom[3] {}, fakeNaviFrom[3] {};
+            const double clock = static_cast<double>(GetTickCount64()) / 1000.0;
+            if (const float secs = gFakeSeconds.exchange(0.0f); secs > 0.0f) {
+                const float h = heading + gFakeDeg.load() / 57.29578f;
+                fakeX = std::sin(h);
+                fakeZ = std::cos(h);
+                fakeSpeed = gFakeSpeed.load();
+                fakeUntil = clock + secs;
+                fakeTracedAt = clock;
+                std::memcpy(fakeFrom, rat, sizeof(rat));
+                std::memcpy(fakeNaviFrom, at, sizeof(at));
+                Core::Trace("form pilot fake: %.1f m/s way (%.2f, %.2f) for %.1f s, creature at (%.1f, %.1f)", fakeSpeed, fakeX, fakeZ, secs, rat[0], rat[2]);
+            }
+            const bool faking = clock < fakeUntil;
+            if (fakeTracedAt > 0.0 && (clock - fakeTracedAt >= 0.5 || (!faking && fakeUntil > 0.0))) {
+                Core::Trace("form pilot fake: creature replica moved %.2f m (%.1f, %.1f), the Na'vi %.2f m, %.2f m apart%s", std::sqrt((rat[0] - fakeFrom[0]) * (rat[0] - fakeFrom[0]) + (rat[2] - fakeFrom[2]) * (rat[2] - fakeFrom[2])),
+                    rat[0], rat[2], std::sqrt((at[0] - fakeNaviFrom[0]) * (at[0] - fakeNaviFrom[0]) + (at[2] - fakeNaviFrom[2]) * (at[2] - fakeNaviFrom[2])),
+                    std::sqrt((at[0] - rat[0]) * (at[0] - rat[0]) + (at[2] - rat[2]) * (at[2] - rat[2])), faking ? "" : " (fake over)");
+                fakeTracedAt = faking ? clock : 0.0;
+                if (!faking) {
+                    fakeUntil = 0.0;
+                    SetFormPilotIntent(dirX, dirZ, 0.0f);
+                }
+            }
+            if (nudgeCheck > 0 && known) {
+                Core::Trace("form pilot nudge: frame +%d, the Na'vi %.3f m from where it was put (%.2f, %.2f) at (%.2f, %.2f)", 3 - nudgeCheck,
+                    std::sqrt((at[0] - glued[0]) * (at[0] - glued[0]) + (at[2] - glued[2]) * (at[2] - glued[2])), glued[0], glued[2], at[0], at[2]);
+                --nudgeCheck;
+            }
+            const float nudge = gPilotNudge.exchange(0.0f);
+            if (nudge != 0.0f) {
+                const float target[3] {rat[0] + std::sin(rheading) * nudge, rat[1], rat[2] + std::cos(rheading) * nudge};
+                const bool ok = PutAgent(navi, target, heading);
+                float after[3] {}, h2 = 0.0f;
+                ReadPlace(navi, after, &h2);
+                Core::Trace("form pilot nudge: put %s %.2f m ahead of the creature: Na'vi was at (%.2f, %.2f), now (%.2f, %.2f), wanted (%.2f, %.2f)", ok ? "called" : "FAILED", nudge,
+                    at[0], at[2], after[0], after[2], target[0], target[2]);
+                std::memcpy(glued, target, sizeof(target));
+                known      = true;
+                nudgeCheck = 2;
+                return;
+            }
+            const float moved = known ? std::sqrt((at[0] - glued[0]) * (at[0] - glued[0]) + (at[2] - glued[2]) * (at[2] - glued[2])) : 0.0f;
+            if (known && moved > 0.5f) {
+                // The last put did not hold: the gap is not the player's input, never use it as intent.
+                speed = 0.0f;
+                if (!faking) {
+                    SetFormPilotIntent(dirX, dirZ, 0.0f);
+                }
+                ++failed;
+            }
+            else if (known) {
+                const float vx = (at[0] - glued[0]) / dt, vz = (at[2] - glued[2]) / dt;
+                const float v  = std::sqrt(vx * vx + vz * vz);
+                const float k  = 1.0f - std::exp(-dt / 0.08f);
+                speed += ((v < 40.0f ? v : speed) - speed) * k;
+                if (v > 0.3f && v < 40.0f) {
+                    dirX += (vx / v - dirX) * k;
+                    dirZ += (vz / v - dirZ) * k;
+                }
+                if (!faking) {
+                    SetFormPilotIntent(dirX, dirZ, speed < 0.1f ? 0.0f : speed);
+                }
+                errSum += std::sqrt((at[0] - glued[0]) * (at[0] - glued[0]) + (at[2] - glued[2]) * (at[2] - glued[2]));
+                ++frames;
+            }
+            // `form @pilotback:<m>`: the Na'vi put that far behind the creature (test: its server body on the
+            // creature's start may end each new order at once).
+            // The Na'vi kept `back` m behind the creature on the way it is asked to go (not on the creature): on it
+            // or ahead of it, the Na'vi's server body stalled the creature's orders (a new order toward it ended at
+            // once, a running one stopped once the Na'vi caught up; 3 m behind, every order ran, 12-12 19:45).
+            // The side swings round at most 540 deg/s when the way turns.
+            const float back = gPilotBack.load(std::memory_order_relaxed);
+            static float chase = 0.0f; // world yaw from the creature to the Na'vi
+            static bool chaseKnown = false;
+            {
+                const float wantX = faking ? fakeX : dirX, wantZ = faking ? fakeZ : dirZ;
+                const bool going  = faking || speed > 0.5f;
+                if (!chaseKnown) {
+                    chase      = rheading + 3.14159265f;
+                    chaseKnown = true;
+                }
+                if (going && (wantX * wantX + wantZ * wantZ) > 0.01f) {
+                    float d = std::atan2(-wantX, -wantZ) - chase;
+                    while (d > 3.14159265f) {
+                        d -= 6.2831853f;
+                    }
+                    while (d < -3.14159265f) {
+                        d += 6.2831853f;
+                    }
+                    const float step = 9.42f * dt;
+                    chase += std::clamp(d, -step, step);
+                }
+            }
+            const float spot[3] {rat[0] + std::sin(chase) * back, rat[1] + gPilotUp.load(std::memory_order_relaxed), rat[2] + std::cos(chase) * back};
+            const float dx = spot[0] - at[0], dz = spot[2] - at[2];
+            const float apart = std::sqrt(dx * dx + dz * dz);
+            if (faking) {
+                SetFormPilotIntent(fakeX, fakeZ, fakeSpeed);
+            }
+            bool put = false;
+            if (apart < 40.0f || !known) {
+                put = PutAgent(navi, spot, heading);
+            }
+            std::memcpy(glued, spot, sizeof(spot));
+            known = true;
+            const double now = static_cast<double>(GetTickCount64()) / 1000.0;
+            if (now - tracedAt >= 1.0) {
+                float dh = (rheading - heading) * 57.29578f;
+                while (dh > 180.0f) {
+                    dh -= 360.0f;
+                }
+                while (dh < -180.0f) {
+                    dh += 360.0f;
+                }
+                float after[3] {}, h2 = 0.0f;
+                ReadPlace(navi, after, &h2);
+                const float stuck = std::sqrt((after[0] - rat[0]) * (after[0] - rat[0]) + (after[2] - rat[2]) * (after[2] - rat[2]));
+                Core::Trace("form pilot: intent %.2f m/s way (%.2f, %.2f) | Na'vi %.2f m from the creature before, %.2f after the put | creature heading %+.0f deg from the Na'vi's | Na'vi own move %.3f m a frame | put %s, %d frames the put did not hold",
+                    speed, dirX, dirZ, apart, stuck, dh, frames ? errSum / static_cast<float>(frames) : 0.0f, put ? "called" : "NOT called (no physics character)", failed);
+                tracedAt = now;
+                failed   = 0;
+                errSum   = 0.0f;
+                frames   = 0;
+            }
+        }
+
         // Main thread, every frame: the player's motion for the drive (its Na'vi's client agent, which is what
         // the player moves), and the probe on the target.
         void UpdateFormAnimation(uintptr_t player) {
@@ -359,6 +559,9 @@ namespace AvatarMP::Game {
             const uintptr_t target = AnimTarget();
             if (!target || dt <= 0.0f) {
                 return;
+            }
+            if (gPilot.load(std::memory_order_relaxed)) {
+                PilotFrame(player, target, dt);
             }
             if (gAnimDrive.load(std::memory_order_relaxed)) {
                 static bool moving = false, followed = true;
@@ -501,6 +704,40 @@ namespace AvatarMP::Game {
                     }
                 }
                 return on ? "anim: plan on (native plan on the player, our speed/turn over it)" : "anim: plan off (DriveForm, drive off)";
+            }
+            if (what == "pilot" && parts.size() >= 2) {
+                const bool on = parts[1] == "on";
+                SetFormPlanAnimation(false);
+                SetFormDirectAnimation(false);
+                gAnimDrive   = false;
+                gSegmentVars = false;
+                SetFormPilot(on);
+                SetRetargetSwitch("formpilot", on);
+                gPilot = on;
+                SetFormPilotIntent(0.0f, 1.0f, 0.0f);
+                return on ? "anim: pilot on (the creature walks natively where the input points; the Na'vi is put on it)" : "anim: pilot off";
+            }
+            if (what == "fakeintent" && parts.size() >= 3) {
+                gFakeSpeed = std::strtof(parts[1].c_str(), nullptr);
+                gFakeDeg   = std::strtof(parts[2].c_str(), nullptr);
+                gFakeSeconds = parts.size() >= 4 ? std::strtof(parts[3].c_str(), nullptr) : 3.0f;
+                return "anim: a scripted pilot intent (trace: form pilot fake, form pilot server)";
+            }
+            if (what == "pilotstop" && parts.size() >= 2) {
+                SetFormPilotStopMode(parts[1] == "release" ? 1 : 0);
+                return "anim: pilot stop " + std::string(parts[1] == "release" ? "lets the order go" : "is the native stop");
+            }
+            if (what == "pilotup" && parts.size() >= 2) {
+                gPilotUp = std::strtof(parts[1].c_str(), nullptr);
+                return "anim: the Na'vi put " + parts[1] + " m above the creature";
+            }
+            if (what == "pilotback" && parts.size() >= 2) {
+                gPilotBack = std::strtof(parts[1].c_str(), nullptr);
+                return "anim: the Na'vi put " + parts[1] + " m behind the creature";
+            }
+            if (what == "nudge" && parts.size() >= 2) {
+                gPilotNudge = std::strtof(parts[1].c_str(), nullptr);
+                return "anim: the next pilot frame puts the Na'vi that far ahead of the creature (trace: form pilot nudge)";
             }
             if (what == "heading" && parts.size() >= 2) {
                 // The replica drawn on the player with its own heading (the plan's) or the player's.

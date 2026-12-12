@@ -2491,6 +2491,14 @@ namespace AvatarMP::Game {
         // on the player exactly every tick, its move order's goal ahead along the player's way, a graceful
         // stop request (MoveComp::Stop) the moment the player stops.
         std::atomic<bool> gFormPlan {false};
+        // Pilot (docs/re/creature_animation.md 7): our form is the body. Its server agent is never placed; its
+        // move order goes where the player's input points (the main thread's intent), and the Na'vi is put
+        // on its replica every frame by the client.
+        std::atomic<bool> gFormPilot {false};
+        std::atomic<int> gPilotStopMode {0};
+        int gPilotPushes = 0, gPilotAims = 0, gPilotNoGoal = 0;
+        char gPilotNavNote[200] = ""; // server thread: the pilot's new orders and re-aims since its last trace
+        std::atomic<float> gPilotX {0.0f}, gPilotZ {1.0f}, gPilotSpeed {0.0f};
         constexpr uintptr_t kMoveCompStopRva = 0x133AF70; // (movement component, const int *request id)
         std::map<uint64_t, FormDrive> gFormDrives; // the other players' forms (server thread)
 
@@ -2542,6 +2550,7 @@ namespace AvatarMP::Game {
             const double now  = PreciseSeconds();
             const float dt    = d.lastAt > 0.0 ? static_cast<float>(std::clamp(now - d.lastAt, 0.001, 0.25)) : 0.033f;
             d.lastAt          = now;
+            static const float noFacingPilot[3] {0.0f, 0.0f, 0.0f};
             const float speed = std::sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
             d.moving          = d.moving ? speed >= kFormStopAt : speed > kFormStartAt;
             if (speed > kFormStopAt) {
@@ -2596,6 +2605,107 @@ namespace AvatarMP::Game {
                 d.tracedAt = now;
                 d.lagMax = d.correction = 0.0f;
                 d.orders = d.pushes = d.plans = d.teleports = 0;
+            }
+            if (gFormPilot.load(std::memory_order_relaxed) && key == 0) {
+                const float want = gPilotSpeed.load(std::memory_order_relaxed);
+                float wx = gPilotX.load(std::memory_order_relaxed), wz = gPilotZ.load(std::memory_order_relaxed);
+                {
+                    // Does the server agent itself walk under the order (twice a second)?
+                    static double pilotTracedAt = 0.0;
+                    static float pilotFrom[3] {};
+                    if (now - pilotTracedAt >= 0.5) {
+                        uint32_t state = 0;
+                        if (d.action) {
+                            ReadU32(d.action + kActionState, &state);
+                        }
+                        if (pilotTracedAt > 0.0) {
+                            Core::Trace("form pilot server: agent moved %.2f m/s (%.1f, %.1f), intent %.2f m/s (%.2f, %.2f), order %.1f m/s action %p state %u, %d new orders, %d re-aims, %d without a goal | last: %s",
+                                Horizontal(at, pilotFrom) / static_cast<float>(now - pilotTracedAt), at[0], at[2], want, wx, wz, d.orderedSpeed, reinterpret_cast<void *>(d.action), state,
+                                gPilotPushes, gPilotAims, gPilotNoGoal, gPilotNavNote);
+                        }
+                        pilotTracedAt = now;
+                        std::memcpy(pilotFrom, at, sizeof(at));
+                        gPilotPushes = gPilotAims = gPilotNoGoal = 0;
+                    }
+                }
+                const float n = std::sqrt(wx * wx + wz * wz);
+                if (n > 0.01f) {
+                    wx /= n;
+                    wz /= n;
+                }
+                d.moving = d.moving ? want >= kFormStopAt : want > kFormStartAt;
+                if (d.moving && n > 0.01f) {
+                    d.stopGiven         = false;
+                    const float lead    = std::max(4.0f, want * 1.0f);
+                    const float wanted  = std::clamp(want, 0.8f, maxSpeed);
+                    const bool running  = d.action && ActionRunning(d.action);
+                    bool need           = !running;
+                    if (now - d.orderedAt < (running ? 0.25 : 0.5)) {
+                        need = false;
+                    }
+                    else if (running) {
+                        const float ox = d.orderedGoal[0] - at[0], oz = d.orderedGoal[2] - at[2];
+                        const float left  = std::sqrt(ox * ox + oz * oz);
+                        const float along = left > 0.01f ? (ox * wx + oz * wz) / left : -1.0f;
+                        need = left < lead * 0.6f || along < 0.985f || std::fabs(wanted - d.orderedSpeed) > std::max(0.5f, 0.1f * wanted);
+                    }
+                    if (!need) {
+                        return;
+                    }
+                    NavPos navPos {};
+                    float goal[3] {at[0] + wx * lead, at[1], at[2] + wz * lead};
+                    NavPos self {};
+                    const bool selfOnNav = ProjectNav(agent, at, &self);
+                    if (!ProjectNav(agent, goal, &navPos)) {
+                        goal[0] = at[0] + wx * 2.0f;
+                        goal[2] = at[2] + wz * 2.0f;
+                        if (!ProjectNav(agent, goal, &navPos)) {
+                            std::snprintf(gPilotNavNote, sizeof(gPilotNavNote), "no nav-mesh goal (agent %s)", selfOnNav ? "on it" : "OFF it");
+                            ++gPilotNoGoal;
+                            return;
+                        }
+                    }
+                    {
+                        const float gx = navPos.x - at[0], gz = navPos.z - at[2];
+                        std::snprintf(gPilotNavNote, sizeof(gPilotNavNote), "goal on the mesh %.1f m ahead (%+.1f m up, %u/%u), agent %s (%.2f m off, %u/%u)", std::sqrt(gx * gx + gz * gz),
+                            navPos.y - at[1], navPos.navA, navPos.navB, selfOnNav ? "on it" : "OFF it", selfOnNav ? std::sqrt((self.x - at[0]) * (self.x - at[0]) + (self.z - at[2]) * (self.z - at[2])) : -1.0f,
+                            self.navA, self.navB);
+                    }
+                    ++d.orders;
+                    if (!(running && CallRetarget(d.action, d.target, &navPos, wanted, noFacingPilot))) {
+                        ReleaseFormOrder(d, true);
+                        if (!CallPushMoveTo(agent, &navPos, wanted, &d.action, &d.target, noFacingPilot)) {
+                            return;
+                        }
+                        ++d.pushes;
+                        ++gPilotPushes;
+                    }
+                    else {
+                        ++gPilotAims;
+                    }
+                    std::memcpy(d.orderedGoal, goal, sizeof(goal));
+                    d.orderedSpeed = wanted;
+                    d.orderedAt    = now;
+                    return;
+                }
+                if (!d.stopGiven) {
+                    d.stopGiven = true;
+                    d.orderedAt = now;
+                    uint32_t id = 0;
+                    if (gPilotStopMode.load() == 1) {
+                        if (d.action) {
+                            ReleaseFormOrder(d, true);
+                        }
+                    }
+                    else if (d.action && ReadU32(d.action + 0x68, &id) && id && CallMoveStop(agent, id)) {
+                        ++d.orders;
+                    }
+                    d.orderedSpeed = 0.0f;
+                }
+                else if (d.action && (!ActionRunning(d.action) || now - d.orderedAt > 1.5)) {
+                    ReleaseFormOrder(d, true);
+                }
+                return;
             }
             if (gFormDirect.load(std::memory_order_relaxed)) {
                 // Animated directly on the client: on its player, facing as it faces, never an order.
@@ -2989,6 +3099,24 @@ namespace AvatarMP::Game {
         gHuman.maxSpeed = form ? std::clamp(maxSpeed, 1.0f, 30.0f) : kHumanMaxSpeed;
         gHuman.behind   = form ? std::clamp(behind, 0.5f, 6.0f) : 1.0f;
         gHuman.hover    = form && flying ? std::clamp(hover, 0.0f, 20.0f) : 0.0f;
+    }
+
+    void SetFormPilot(bool on) {
+        gFormPilot = on;
+    }
+
+    bool FormPilot() {
+        return gFormPilot.load();
+    }
+
+    void SetFormPilotStopMode(int mode) {
+        gPilotStopMode = mode;
+    }
+
+    void SetFormPilotIntent(float x, float z, float speed) {
+        gPilotX     = x;
+        gPilotZ     = z;
+        gPilotSpeed = speed;
     }
 
     void SetFormPlanAnimation(bool on) {
