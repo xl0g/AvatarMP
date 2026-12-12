@@ -341,9 +341,13 @@ namespace AvatarMP::Game {
             return field(handle - *reinterpret_cast<const uint16_t *>(handle), *reinterpret_cast<const uint16_t *>(handle + 2));
         }
 
-        int AdoptCharacter(uintptr_t pc, uintptr_t result) {
+        int AdoptCharacter(uintptr_t pc, uintptr_t resultSlot) {
             __try {
-                if (*reinterpret_cast<const uint8_t *>(result + 0x0C) != 1) {
+                // The task body's second argument is the slot it stores its result object in (it
+                // allocates the object and writes the pointer there): the ok byte is at object+0x0C.
+                // Reading slot+0x0C read stale stack: the save "could not be read" at random (12-12).
+                const uintptr_t result = resultSlot ? *reinterpret_cast<const uintptr_t *>(resultSlot) : 0;
+                if (!result || *reinterpret_cast<const uint8_t *>(result + 0x0C) != 1) {
                     return -1;
                 }
                 const uint8_t *gpid = reinterpret_cast<const uint8_t *>(pc + 0x14);
