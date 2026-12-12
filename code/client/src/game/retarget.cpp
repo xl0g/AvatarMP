@@ -2685,6 +2685,67 @@ namespace AvatarMP::Game {
         return high - low; // the sector offset is common to all bones
     }
 
+    namespace {
+        // The agent's bones relative to its first one, turned into its heading frame (x, y, z per bone).
+        int RelativeBones(uintptr_t agent, float *out, int max) {
+            const uintptr_t base    = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            const float sectorScale = *reinterpret_cast<const float *>(base + kSectorScaleRva);
+            Bones bones {};
+            if (!ReadBones(agent, bones, sectorScale)) {
+                return 0;
+            }
+            __try {
+                const float heading = *reinterpret_cast<const float *>(agent + 0xA0);
+                const float c = std::cos(heading), s = std::sin(heading);
+                const float *m0 = bones.matrices;
+                const int count = std::min(bones.count, max);
+                for (int b = 0; b < count; ++b) {
+                    const float *m = bones.matrices + b * 16;
+                    const float x = m[12] - m0[12], y = m[13] - m0[13], z = m[14] - m0[14];
+                    out[b * 3 + 0] = c * x - s * z;
+                    out[b * 3 + 1] = y;
+                    out[b * 3 + 2] = s * x + c * z;
+                }
+                return count;
+            }
+            __except (AVATARMP_EXCEPT) {
+                return 0;
+            }
+        }
+    } // namespace
+
+    float DrawnPoseChange(uintptr_t agent) {
+        // Against the last call's: the mean distance each bone moved in its own body (metres). A walk cycle
+        // moves the legs by centimetres a frame; an idle breathes by millimetres.
+        constexpr int kMax = 1024;
+        static float last[kMax * 3], now[kMax * 3];
+        static uintptr_t lastAgent = 0;
+        static int lastCount       = 0;
+        const int count = agent ? RelativeBones(agent, now, kMax) : 0;
+        if (!count) {
+            lastAgent = 0;
+            return -1.0f;
+        }
+        float moved = -1.0f;
+        if (agent == lastAgent && count == lastCount) {
+            int n = 0;
+            moved = 0.0f;
+            for (int i = 0; i < count * 3; i += 3) {
+                const float dx = now[i] - last[i], dy = now[i + 1] - last[i + 1], dz = now[i + 2] - last[i + 2];
+                const float d  = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (std::isfinite(d) && d < 5.0f) {
+                    moved += d;
+                    ++n;
+                }
+            }
+            moved = n ? moved / static_cast<float>(n) : 0.0f;
+        }
+        std::memcpy(last, now, sizeof(float) * 3 * count);
+        lastAgent = agent;
+        lastCount = count;
+        return moved;
+    }
+
     void SetRetargetSpread(float metres) {
         gArmSpread = metres;
     }

@@ -24,6 +24,8 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string>
+#include <vector>
 
 namespace AvatarMP::Game {
     namespace {
@@ -139,6 +141,252 @@ namespace AvatarMP::Game {
             Core::Trace("form anim: %s replica %p: MovementSpeed %.2f, IdealSpeed %.2f, NPC Speed %d, RateOfTurn %.0f, MotionEventType %d", config, reinterpret_cast<void *>(replica), m, i, s, r, e);
         }
 
+        // --- Direct animation of a ground form (docs/re/creature_animation.md) ---
+        // Variables written into the target replica's NPC variable object before each of its animation updates,
+        // after the client NPC controller's own writer (its Update, slot 15, runs before the animation step that
+        // calls the update we hook). Test overrides by name ("form @f:<name>:<v>"), and the drive: the player's
+        // speed, turn rate and way.
+        struct AnimOverride {
+            char name[48] {};
+            int type = 0; // 0 float, 1 int, 2 vec3
+            float v[3] {};
+            uintptr_t agent = 0, address = 0; // resolved for this agent
+        };
+        std::mutex gAnimMutex;
+        std::vector<AnimOverride> gAnimOverrides; // under gAnimMutex
+        std::atomic<bool> gAnimAnyOverride {false};
+        std::atomic<uintptr_t> gAnimTarget {0};         // a test target (0: our ground form's replica)
+        std::atomic<uintptr_t> gLocalGroundReplica {0}; // our ground form's replica, once attached
+        std::atomic<bool> gAnimDrive {false};
+        std::atomic<float> gTurnSign {1.0f};
+        // The player's motion (main thread, FormsFrame), what the drive writes.
+        std::atomic<float> gDriveSpeed {0.0f}, gDriveTurn {0.0f}, gDriveAccel {0.0f}, gDriveDirX {0.0f}, gDriveDirZ {0.0f};
+        // The probe (main thread): bones' motion in the body, a second's mean, m/s.
+        float gProbePose = -1.0f;
+
+        uintptr_t AnimTarget() {
+            const uintptr_t t = gAnimTarget.load(std::memory_order_relaxed);
+            return t ? t : gLocalGroundReplica.load(std::memory_order_relaxed);
+        }
+
+        void WriteVar(uintptr_t address, int type, const float *v) {
+            if (!address) {
+                return;
+            }
+            __try {
+                if (type == 1) {
+                    *reinterpret_cast<int *>(address) = static_cast<int>(v[0]);
+                }
+                else if (type == 2) {
+                    std::memcpy(reinterpret_cast<void *>(address), v, 12);
+                }
+                else {
+                    *reinterpret_cast<float *>(address) = v[0];
+                }
+            }
+            __except (AVATARMP_EXCEPT) {
+            }
+        }
+
+        float ReadVarF(uintptr_t agent, const char *name) {
+            const uintptr_t a = NpcVariableAddress(agent, name);
+            __try {
+                return a ? *reinterpret_cast<const float *>(a) : 0.0f;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0.0f;
+            }
+        }
+
+        int ReadVarI(uintptr_t agent, const char *name) {
+            const uintptr_t a = NpcVariableAddress(agent, name);
+            __try {
+                return a ? *reinterpret_cast<const int *>(a) : 0;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
+        struct DriveAddresses {
+            uintptr_t agent = 0, speed = 0, turn = 0, accel = 0, dir = 0, ahead = 0;
+        };
+
+        // Before the target's animation update (its update thread).
+        void ApplyFormAnimation(uintptr_t agent) {
+            if (gAnimDrive.load(std::memory_order_relaxed)) {
+                static DriveAddresses a;
+                if (a.agent != agent) {
+                    a       = {};
+                    a.agent = agent;
+                    a.speed = NpcVariableAddress(agent, "MovementSpeed");
+                    a.turn  = NpcVariableAddress(agent, "RateOfTurn");
+                    a.accel = NpcVariableAddress(agent, "Acceleration");
+                    a.dir   = NpcVariableAddress(agent, "MovementDirection");
+                    a.ahead = NpcVariableAddress(agent, "MovementDirectionLookAhead");
+                }
+                const float speed = gDriveSpeed.load(std::memory_order_relaxed);
+                const float turn  = gDriveTurn.load(std::memory_order_relaxed) * gTurnSign.load(std::memory_order_relaxed);
+                const float accel = gDriveAccel.load(std::memory_order_relaxed);
+                const float dir[3] {gDriveDirX.load(std::memory_order_relaxed), 0.0f, gDriveDirZ.load(std::memory_order_relaxed)};
+                WriteVar(a.speed, 0, &speed);
+                WriteVar(a.turn, 0, &turn);
+                WriteVar(a.accel, 0, &accel);
+                WriteVar(a.dir, 2, dir);
+                WriteVar(a.ahead, 2, dir);
+            }
+            if (gAnimAnyOverride.load(std::memory_order_relaxed)) {
+                std::lock_guard lock(gAnimMutex);
+                for (auto &o : gAnimOverrides) {
+                    if (o.agent != agent) {
+                        o.agent   = agent;
+                        o.address = NpcVariableAddress(agent, o.name);
+                    }
+                    WriteVar(o.address, o.type, o.v);
+                }
+            }
+        }
+
+        // Main thread, every frame: the player's motion for the drive (its Na'vi's client agent, which is what
+        // the player moves), and the probe on the target.
+        void UpdateFormAnimation(uintptr_t player) {
+            static LARGE_INTEGER frequency {}, last {};
+            static float lastAt[3] {}, lastHeading = 0.0f, speed = 0.0f, turn = 0.0f, dirX = 0.0f, dirZ = 0.0f;
+            static bool known = false;
+            static double probeSum = 0.0, probeTime = 0.0, tracedAt = 0.0;
+            if (!frequency.QuadPart) {
+                QueryPerformanceFrequency(&frequency);
+            }
+            LARGE_INTEGER nowCounter;
+            QueryPerformanceCounter(&nowCounter);
+            const float dt = last.QuadPart ? static_cast<float>(static_cast<double>(nowCounter.QuadPart - last.QuadPart) / static_cast<double>(frequency.QuadPart)) : 0.0f;
+            last = nowCounter;
+            float at[3] {}, heading = 0.0f;
+            if (player && ReadPlace(player, at, &heading) && dt > 0.0005f && dt < 0.25f) {
+                if (known) {
+                    const float vx = (at[0] - lastAt[0]) / dt, vz = (at[2] - lastAt[2]) / dt;
+                    float dh = heading - lastHeading;
+                    while (dh > 3.14159265f) {
+                        dh -= 6.2831853f;
+                    }
+                    while (dh < -3.14159265f) {
+                        dh += 6.2831853f;
+                    }
+                    const float k      = 1.0f - std::exp(-dt / 0.12f);
+                    const float before = speed;
+                    const float v      = std::sqrt(vx * vx + vz * vz);
+                    speed += ((v < 40.0f ? v : speed) - speed) * k;
+                    turn += (dh / dt * 57.29578f - turn) * k;
+                    if (v > 0.2f) {
+                        dirX += (vx / v - dirX) * k;
+                        dirZ += (vz / v - dirZ) * k;
+                        const float n = std::sqrt(dirX * dirX + dirZ * dirZ);
+                        if (n > 0.01f) {
+                            dirX /= n;
+                            dirZ /= n;
+                        }
+                    }
+                    else if (speed < 0.2f) {
+                        // Standing: the way it faces.
+                        dirX = std::sin(heading);
+                        dirZ = std::cos(heading);
+                    }
+                    gDriveSpeed = speed < 0.05f ? 0.0f : speed;
+                    gDriveTurn  = std::fabs(turn) < 1.0f ? 0.0f : turn;
+                    gDriveAccel = (speed - before) / dt;
+                    gDriveDirX  = dirX;
+                    gDriveDirZ  = dirZ;
+                }
+                std::memcpy(lastAt, at, sizeof(at));
+                lastHeading = heading;
+                known       = true;
+            }
+            else if (!player) {
+                known = false;
+            }
+            const uintptr_t target = AnimTarget();
+            if (!target || dt <= 0.0f) {
+                return;
+            }
+            const float moved = DrawnPoseChange(target);
+            if (moved >= 0.0f) {
+                probeSum += moved;
+                probeTime += dt;
+            }
+            const double now = static_cast<double>(GetTickCount64()) / 1000.0;
+            if (now - tracedAt >= 1.0 && probeTime > 0.2) {
+                gProbePose = static_cast<float>(probeSum / probeTime);
+                const float m = ReadVarF(target, "MovementSpeed"), r = ReadVarF(target, "RateOfTurn"), ac = ReadVarF(target, "Acceleration");
+                const float cd = ReadVarF(target, "MotionEventCountDown"), en = ReadVarF(target, "EntrySpeed"), ex = ReadVarF(target, "ExitSpeed");
+                const float du = ReadVarF(target, "AnimationDuration");
+                const int ev = ReadVarI(target, "MotionEventType"), st = ReadVarI(target, "NPCState");
+                Core::Trace("form anim probe: replica %p pose %.3f m/s | MovementSpeed %.2f RateOfTurn %.1f Acceleration %.2f | event %d countdown %.2f entry %.2f exit %.2f duration %.2f NPCState %d | drive %s: player %.2f m/s, turn %.1f deg/s",
+                    reinterpret_cast<void *>(target), gProbePose, m, r, ac, ev, cd, en, ex, du, st, gAnimDrive.load() ? "on" : "off", gDriveSpeed.load(), gDriveTurn.load());
+                probeSum = probeTime = 0.0;
+                tracedAt             = now;
+            }
+        }
+
+        // "form @..." (the console's form command, one word): test switches of the direct animation.
+        std::string FormAnimationCommand(const std::string &word) {
+            std::vector<std::string> parts;
+            size_t from = 1;
+            while (from <= word.size()) {
+                const size_t to = word.find(':', from);
+                parts.push_back(word.substr(from, to == std::string::npos ? std::string::npos : to - from));
+                if (to == std::string::npos) {
+                    break;
+                }
+                from = to + 1;
+            }
+            const std::string what = parts.empty() ? std::string() : parts[0];
+            char line[256];
+            if ((what == "f" || what == "i" || what == "v") && parts.size() >= 3) {
+                AnimOverride o;
+                std::snprintf(o.name, sizeof(o.name), "%s", parts[1].c_str());
+                o.type = what == "f" ? 0 : what == "i" ? 1 : 2;
+                for (size_t k = 0; k < 3 && k + 2 < parts.size(); ++k) {
+                    o.v[k] = std::strtof(parts[k + 2].c_str(), nullptr);
+                }
+                std::lock_guard lock(gAnimMutex);
+                gAnimOverrides.erase(std::remove_if(gAnimOverrides.begin(), gAnimOverrides.end(), [&](const AnimOverride &x) { return std::strcmp(x.name, o.name) == 0; }), gAnimOverrides.end());
+                gAnimOverrides.push_back(o);
+                gAnimAnyOverride = true;
+                std::snprintf(line, sizeof(line), "anim: %s held at %g %g %g (%zu held)", o.name, o.v[0], o.v[1], o.v[2], gAnimOverrides.size());
+                return line;
+            }
+            if (what == "clear") {
+                std::lock_guard lock(gAnimMutex);
+                gAnimOverrides.clear();
+                gAnimAnyOverride = false;
+                return "anim: nothing held";
+            }
+            if (what == "drive" && parts.size() >= 2) {
+                gAnimDrive = parts[1] == "on";
+                return std::string("anim: drive ") + (gAnimDrive.load() ? "on" : "off");
+            }
+            if (what == "direct" && parts.size() >= 2) {
+                SetFormDirectAnimation(parts[1] == "on");
+                return std::string("anim: server orders ") + (FormDirectAnimation() ? "off (placed on the player)" : "on (DriveForm)");
+            }
+            if (what == "turnsign" && parts.size() >= 2) {
+                gTurnSign = std::strtof(parts[1].c_str(), nullptr) < 0.0f ? -1.0f : 1.0f;
+                std::snprintf(line, sizeof(line), "anim: turn sign %g", gTurnSign.load());
+                return line;
+            }
+            if (what == "target" && parts.size() >= 2) {
+                gAnimTarget = static_cast<uintptr_t>(std::strtoull(parts[1].c_str(), nullptr, 0));
+                std::snprintf(line, sizeof(line), "anim: target %p (0: our form's replica %p)", reinterpret_cast<void *>(gAnimTarget.load()), reinterpret_cast<void *>(gLocalGroundReplica.load()));
+                return line;
+            }
+            if (what == "probe") {
+                std::snprintf(line, sizeof(line), "anim: target %p, pose %.3f m/s (last second), drive %s, %zu held, server orders %s", reinterpret_cast<void *>(AnimTarget()), gProbePose,
+                    gAnimDrive.load() ? "on" : "off", gAnimOverrides.size(), FormDirectAnimation() ? "off" : "on");
+                return line;
+            }
+            return "form @f|i|v:<variable>:<value...> | @clear | @drive:on|off | @direct:on|off | @turnsign:1|-1 | @target:<agent>|0 | @probe";
+        }
+
         // Flight (docs/design/forms.md 3, static RE 2026-12-10; new-build RVAs).
         constexpr uintptr_t kAgentFlightState = 0x1A0; // *(agent+0x1A0)+2: u8 flying (replicated to the client)
         constexpr uintptr_t kFlightFlag       = 2;
@@ -224,6 +472,7 @@ namespace AvatarMP::Game {
             gLocal.serverAgent = gLocal.replica = 0;
             gLocal.humanoidScriptRun = false;
             gLocalFlyingReplica      = 0;
+            gLocalGroundReplica      = 0;
         }
 
         // --- Remote players' forms ---
@@ -425,6 +674,9 @@ namespace AvatarMP::Game {
     }
 
     std::string PlayForm(const std::string &name, int flying, float scale) {
+        if (!name.empty() && name[0] == '@') {
+            return FormAnimationCommand(name);
+        }
         const std::string config = ResolveFormConfig(name);
         if (config.empty()) {
             return "no NPC config '" + name + "' (form list: docs/design/forms.md)";
@@ -507,6 +759,7 @@ namespace AvatarMP::Game {
     void FormsFrame() {
         LocalPlayerState local;
         const bool inWorld = ReadLocalPlayer(local);
+        UpdateFormAnimation(inWorld ? local.entity : 0);
         // --- Ours ---
         if (gLocal.phase != Phase::Off && inWorld) {
             const uintptr_t agent = HumanPlayerAgent();
@@ -545,6 +798,7 @@ namespace AvatarMP::Game {
                         gLocal.formHeight   = 0.0f;
                         gLocal.measureUntil = Seconds() + 3.0;
                         SetFormFollow(replica, local.entity, agent);
+                        gLocalGroundReplica = gLocal.spec.flying ? 0 : replica;
                         std::string why;
                         if (!SetHumanCapsule(true, gLocal.spec.capsuleHeight, gLocal.spec.capsuleRadius, why)) {
                             Core::Trace("forms: capsule not set: %s", why.c_str());
@@ -799,6 +1053,9 @@ namespace AvatarMP::Game {
     void FormsBeforeUpdate(uintptr_t agent) {
         if (!agent) {
             return;
+        }
+        if (agent == AnimTarget()) {
+            ApplyFormAnimation(agent);
         }
         if (agent == gLocalFlyingReplica.load(std::memory_order_relaxed)) {
             HoldReplicaFlying(agent);

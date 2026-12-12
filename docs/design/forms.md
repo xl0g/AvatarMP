@@ -304,3 +304,47 @@ IdealSpeed, NPC Speed (1 idle, 2 walk, 3 run, 4 sprint), RateOfTurn, MotionEvent
 5. Two clients: the other's form (`player N's form` lines) the same.
 Known limits: turning in place is drawn as the Na'vi's heading (the replica is laid with it), not a
 turn clip; jumps and climbs are the Na'vi's own (the form is placed on it, no clip).
+
+## 11. Ground forms animated directly (2026-12-11; built and deployed, not yet run)
+
+**Live result of section 10 (2026-12-11, hexapede).** `form anim`: MovementSpeed followed the plan
+(0 → 9.8), IdealSpeed 12, NPC Speed 0, RateOfTurn ~0 in turns; the gait ran on for seconds after a stop;
+no turn clip; `form drive` showed the server agent 5-37 m behind the player.
+
+**What the hexapede's graph reads** (docs/re/creature_animation.md): 49 bound variables, among them
+MovementSpeed, RateOfTurn, TurnAngle, Acceleration, MovementDirection(+LookAhead), MotionEventType /
+CountDown, Entry/ExitSpeed, AnimationDuration, Displacement*. IdealSpeed and NPC Speed are **not** in
+its graph (the 12-11 trace read dead values). They are written every frame by the client NPC controller
+(slot 15) from its client path follower when a plan runs, else from the replica's measured motion; our
+animation-update hook runs after that writer, so a write there is what the graph uses that frame.
+
+**Code (forms.cpp, server_world.cpp, retarget.cpp `DrawnPoseChange`).** Test switches through the
+console's `form` (one word after `@`, parts split by `:`):
+- `form @direct:on` - the form's server agent only placed on its player every tick (`CallPlace`, its
+  heading), no move order, so no plan reaches the replica: MovementSpeed is then the replica's measured
+  speed = the player's (it is laid on the player). `@direct:off`: DriveForm's orders (section 10).
+- `form @drive:on` - every frame before the replica's update: MovementSpeed = the player's smoothed
+  horizontal speed, RateOfTurn = its heading rate (deg/s; `@turnsign:-1` flips it), Acceleration,
+  MovementDirection and LookAhead = its way. Measured on the Na'vi's client agent (FormsFrame).
+- `form @f:<var>:<v>`, `@i:<var>:<n>`, `@v:<var>:<x>:<y>:<z>` - hold any named variable of the target
+  every frame; `@clear`; `@target:<agent>` (any client NPC, e.g. `ca` from `pick`; `0` = our form).
+- Probe, traced once a second: `form anim probe: replica … pose P m/s | MovementSpeed … RateOfTurn …
+  event … countdown … entry … exit … duration … NPCState … | drive on|off: player S m/s, turn T deg/s`.
+  P = how fast the bones move in the body (mean over bones, heading-free): idle ~0.0x, a gait several
+  times more. `form @probe` prints the last value.
+
+**Tests (live; the first three need nobody to move).** `form hexapede`, wait for "attached", then:
+1. `form @direct:on`, `form @probe` twice 2 s apart: idle baseline P0.
+2. `form @f:MovementSpeed:2`, wait 2 s, `form @probe`; then 5, then 10. P rising with the speed =
+   speed alone drives the gait (then go to 4). Flat = a start event is needed: try
+   `form @i:MotionEventType:<n>` with `@f:MotionEventCountDown:0.3` for n = 1..20 (event enum in
+   human_animation.md 1.1: 3 START_ENTRY, 5 STOP_ENTRY in that list's order) and watch P.
+3. `form @clear`, `form @f:RateOfTurn:90` at MovementSpeed 0: a turn-in-place clip shows as P > P0.
+4. `form @clear`, `form @drive:on` (with `@direct:on`). The user walks, runs, sprints, stops, turns in
+   place and while running: the hexapede's gait follows the speed with no lag, stops when the player stops,
+   leans/turns with the turn rate (else `form @turnsign:-1`). Trace lines `form anim probe` and
+   `form drive` (lag 0, 0 orders).
+5. `form @drive:off`, `form @direct:off`: back to section 10.
+Remote observers are not driven yet: their copy of a form gets DriveForm's direct placement only when
+their game has `@direct:on` too (the switch is per game); the per-follower drive is the next step once
+test 4 works.

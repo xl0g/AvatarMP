@@ -47,6 +47,9 @@ namespace AvatarMP::Game {
     void SetFormFollowLift(float metres);
     // A client agent's drawn height (metres, highest bone minus lowest; 0 when its pose is not read).
     float DrawnHeight(uintptr_t agent);
+    // Test probe: how far the agent's bones moved in its own body since the last call (mean, metres; -1
+    // on the first call for an agent or when its pose is not read). Main thread, one agent at a time.
+    float DrawnPoseChange(uintptr_t agent);
     // A named animation variable of a client NPC agent (its NPC variable object): the value's address, 0
     // when it has none. Read it guarded.
     uintptr_t NpcVariableAddress(uintptr_t agent, const char *name);

@@ -2484,6 +2484,9 @@ namespace AvatarMP::Game {
             uint32_t requestId = 0;
         };
         FormDrive gFormDrive;                      // our own form (server thread)
+        // Forms animated directly by the client (docs/re/creature_animation.md): their server agents only placed
+        // on their players, no move orders (no plan reaches the replica's graph).
+        std::atomic<bool> gFormDirect {false};
         std::map<uint64_t, FormDrive> gFormDrives; // the other players' forms (server thread)
 
         void ReleaseFormOrder(FormDrive &d, bool unlock) {
@@ -2564,6 +2567,21 @@ namespace AvatarMP::Game {
                 d.tracedAt = now;
                 d.lagMax = d.correction = 0.0f;
                 d.orders = d.pushes = d.plans = d.teleports = 0;
+            }
+            if (gFormDirect.load(std::memory_order_relaxed)) {
+                // Animated directly on the client: on its player, facing as it faces, never an order.
+                if (d.action) {
+                    ReleaseFormOrder(d, true);
+                }
+                d.stopGiven = false;
+                if (lag > kFormTeleportAt || std::fabs(at[1] - player[1]) > 12.0f) {
+                    CallTeleport(agent, player, heading);
+                    ++d.teleports;
+                    return;
+                }
+                d.correction += lag;
+                CallPlace(agent, player, &heading);
+                return;
             }
             // Fast travel, a respawn, a fall: the only teleport left (it cancels the plan).
             if (lag > kFormTeleportAt || std::fabs(at[1] - player[1]) > 12.0f) {
@@ -2900,6 +2918,14 @@ namespace AvatarMP::Game {
         gHuman.maxSpeed = form ? std::clamp(maxSpeed, 1.0f, 30.0f) : kHumanMaxSpeed;
         gHuman.behind   = form ? std::clamp(behind, 0.5f, 6.0f) : 1.0f;
         gHuman.hover    = form && flying ? std::clamp(hover, 0.0f, 20.0f) : 0.0f;
+    }
+
+    void SetFormDirectAnimation(bool on) {
+        gFormDirect = on;
+    }
+
+    bool FormDirectAnimation() {
+        return gFormDirect.load();
     }
 
     void SetHumanPlayerTame(bool tame) {

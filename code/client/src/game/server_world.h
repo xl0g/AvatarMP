@@ -160,6 +160,10 @@ namespace AvatarMP::Game {
     void SetHumanPlayerMotion(bool form, bool flying, float maxSpeed, float behind, float hover);
     // The player's NPC is a form (not the Human.play human): tamed every tick (TameFormNpc).
     void SetHumanPlayerTame(bool tame);
+    // Ground forms animated directly by the client (docs/re/creature_animation.md): their server agents placed
+    // on their players every tick with no move order. Off: DriveForm's move orders.
+    void SetFormDirectAnimation(bool on);
+    bool FormDirectAnimation();
     // Game's server thread: a form's NPC under our control and friendly (docs/design/forms.md 7): its
     // brain off (perception, behaviour tree), the DoNothing order on its record, the player's faction.
     // Cheap when already done: call it every tick (it redoes what the game undid).
