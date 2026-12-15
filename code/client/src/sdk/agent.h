@@ -4,6 +4,7 @@
 #include "character.h"
 #include "components.h"
 #include "entity.h"
+#include "mount.h"
 #include "movement.h"
 #include "npc.h"
 #include "replication.h"

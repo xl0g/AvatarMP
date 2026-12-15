@@ -2,6 +2,8 @@
 
 #include "types.h"
 
+#include <cstring>
+
 namespace AvatarMP::SDK {
     // character state +0x40: the physics component; +0xA8 the physics character of the local
     // player (vtable SDK::Addresses().PhysicsCharacter_Vtable), null on remote replicas.
@@ -47,6 +49,34 @@ namespace AvatarMP::SDK {
         }
     };
 
+    // character state +0x48 (flying) / +0x50 (on the ground): the riding state (docs/re/mounts.md).
+    class C_RidingState {
+      public:
+        void SetRiding(uint8_t value) {
+            m_bRiding = value;
+        }
+        // The mount part, bytes +0x80..+0xCF (replicated in the riding block).
+        std::byte *GetMountPart() {
+            return m_mountPart;
+        }
+        // Within the mount part: the mount's entity matrix (+0x90).
+        void SetMountMatrix(const Matrix44 &matrix) {
+            std::memcpy(m_mountPart + 0x10, &matrix, sizeof(matrix));
+        }
+
+      private:
+        std::byte m_opaque0000[0x4];     // 0x00 - 0x04
+        uint8_t m_bRiding;               // 0x04 - 0x05
+        std::byte m_opaque0005[0x7B];    // 0x05 - 0x80
+        std::byte m_mountPart[0x50];     // 0x80 - 0xD0 (+0x90: the mount's matrix)
+
+        static void AssertLayout() {
+            static_assert(offsetof(C_RidingState, m_bRiding) == 0x4);
+            static_assert(offsetof(C_RidingState, m_mountPart) == 0x80);
+        }
+    };
+    static_assert(sizeof(C_RidingState) == 0xD0); // the known prefix
+
     // agent+0x1A8: the character/locomotion state (getter 0x14377A3A0 = mov rax,[rcx+1A8h]).
     // docs/re/play_as_human.md 11, docs/re/locomotion.md.
     class C_CharacterState {
@@ -56,6 +86,10 @@ namespace AvatarMP::SDK {
         }
         C_PhysicsComponent *GetPhysics() const {
             return m_pPhysics;
+        }
+        // The riding state of a mount type: 0 flying (ikran), else on the ground (direhorse).
+        C_RidingState *GetRidingState(int type) const {
+            return type == 0 ? m_pFlyingRide : m_pGroundRide;
         }
         uintptr_t GetVariableHolder() const {
             return m_pVariableHolder;
@@ -79,7 +113,9 @@ namespace AvatarMP::SDK {
         uintptr_t m_pAnimation;               // 0x28 - 0x30 the animation side (matrix sync target) TODO: type
         std::byte m_opaque0030[0x10];         // 0x30 - 0x40
         C_PhysicsComponent *m_pPhysics;       // 0x40 - 0x48
-        std::byte m_opaque0048[0x90];         // 0x48 - 0xD8
+        C_RidingState *m_pFlyingRide;         // 0x48 - 0x50
+        C_RidingState *m_pGroundRide;         // 0x50 - 0x58
+        std::byte m_opaque0058[0x80];         // 0x58 - 0xD8
         uintptr_t m_pVariableHolder;          // 0xD8 - 0xE0 animation variables at *(+0x10) TODO: type
         std::byte m_opaque00E0[0x18];         // 0xE0 - 0xF8
         int32_t m_nStance;                    // 0xF8 - 0xFC 2 crouched
@@ -91,6 +127,8 @@ namespace AvatarMP::SDK {
         static void AssertLayout() {
             static_assert(offsetof(C_CharacterState, m_pAnimation) == 0x28);
             static_assert(offsetof(C_CharacterState, m_pPhysics) == 0x40);
+            static_assert(offsetof(C_CharacterState, m_pFlyingRide) == 0x48);
+            static_assert(offsetof(C_CharacterState, m_pGroundRide) == 0x50);
             static_assert(offsetof(C_CharacterState, m_pVariableHolder) == 0xD8);
             static_assert(offsetof(C_CharacterState, m_nStance) == 0xF8);
             static_assert(offsetof(C_CharacterState, m_pPose) == 0x4F8);

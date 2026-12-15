@@ -81,3 +81,22 @@ AVATARMP_CODE(Agent_SetFaction, 0xD70710, "48 89 5C 24 08 57 48 83 EC 20 48 8B F
 AVATARMP_CODE(Agent_HiddenCheck, 0x4264050, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8D 79 28")
 AVATARMP_CODE(Hud_AnyHasFlags, 0x2C1B060, "8B 41 18 83 E8 01")
 AVATARMP_CODE(Hud_TopHasFlags, 0x2C746E0, "83 79 18 00")
+
+// --- Mounts (game/mounts.cpp, docs/re/mounts.md, mounts_v2.md) ---
+AVATARMP_VTABLE(NpcVariables_Vtable, 0x633CB88)              // NPC animation variables (0x2B90 bytes)
+AVATARMP_PATTERN(Mount_SpawnForAgent, "48 83 EC 48 41 8B 01 4C 8D 4C", 0xC0B400)  // thunk: (mc, position, heading, &type, 0)
+AVATARMP_PATTERN(Mount_Up, "40 53 55 56 57 41 56 41 57 48 83 EC 58 41", 0xB7C290) // (rider, mount, &kind)
+AVATARMP_PATTERN(Mount_Dismount, "48 89 5C 24 18 48 89 74 24 20 41 56 48 83 EC 30 48 8B", 0xAD50D0) // (mc)
+AVATARMP_PATTERN(Record_CancelOrder, "85 D2 74 28 4C 8B 41 20 4D 85", 0x11CE3E0)  // (record, order id)
+AVATARMP_PATTERN(Entity_SetRotation, "E9 ? ? ? ? 3A 44 A8 57 CA", 0x2E023F0)
+AVATARMP_PATTERN(Mount_TriggerBansheeCall, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 50 48 8B EA 49", 0xC11850) // (mc, position, CallTarget *)
+AVATARMP_PATTERN(Mount_SetState, "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8B 02 48 8B", 0xC06DE0) // (mc, partner GUID, &type, &kind)
+AVATARMP_PATTERN(Mount_SetType, "40 55 48 83 EC 30 8B 02 48 8B", 0x295DCA0)       // (mc, &type)
+AVATARMP_PATTERN(RemotePose_Update, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 48 8B 49 08 E8 ? ? ? ? 45 33", 0x3CB5170)
+AVATARMP_CODE(Ikran_HasPermission, 0x2A74E10, "48 83 EC 38 48 8B 41 08 0F 57 C0")
+AVATARMP_CODE(Ikran_HasAbility, 0x2A74E80, "40 55 48 8B EC 48 83 EC 30 48 8B 41 08")
+AVATARMP_CODE(Mount_CallRequest, 0xB3D360, "48 89 54 24 10 48 89 4C 24 08 55 56 57 41 55 48") // (mc, request)
+AVATARMP_CODE(Mount_CanCallBanshee, 0xC0E770, "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48") // (mc, int *error)
+AVATARMP_CODE(Mount_CallBlockedHere, 0x244BB70, "48 8B C4 48 89 68 18 57 48 83 EC 70")
+AVATARMP_CODE(Mount_PlacementCall, 0xA9D3AF, "E8 ? ? ? ?")    // the placement's call to Mount_CallBlockedHere
+AVATARMP_CODE(Mount_CallFailure, 0xBF97D0, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 30")

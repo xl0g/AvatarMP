@@ -994,7 +994,7 @@ namespace AvatarMP::Game {
                 else {
                     uint32_t headingBits = 0;
                     float heading        = 0.0f;
-                    if (ReadU32(agent + 0xA0, &headingBits)) {
+                    if (SDK::Try([&] { std::memcpy(&headingBits, &SDK::C_Agent::From(agent)->GetAngles().x, 4); })) {
                         std::memcpy(&heading, &headingBits, sizeof(heading));
                         if (due && std::fabs(std::remainder(pose.heading - heading, 6.2831853f)) > 0.01f) {
                             CallTeleport(agent, pose.position, pose.heading);
@@ -1095,7 +1095,7 @@ namespace AvatarMP::Game {
             }
             // Standing where the player stands: turning on the spot is a snap to its heading.
             uint32_t headingBits = 0;
-            if (puppet.speed == 0.0f && Horizontal(where, pose.position) < 0.5f && ReadU32(agent + 0xA0, &headingBits)) {
+            if (puppet.speed == 0.0f && Horizontal(where, pose.position) < 0.5f && SDK::Try([&] { std::memcpy(&headingBits, &SDK::C_Agent::From(agent)->GetAngles().x, 4); })) {
                 float heading = 0.0f;
                 std::memcpy(&heading, &headingBits, sizeof(heading));
                 const float turn = std::remainder(pose.heading - heading, 6.2831853f);
@@ -2554,7 +2554,7 @@ namespace AvatarMP::Game {
                         std::snprintf(who, sizeof(who), "our");
                     }
                     float agentHeading = heading;
-                    ReadFloat(agent + 0xA0, &agentHeading);
+                    SDK::Try([&] { agentHeading = SDK::C_Agent::From(agent)->GetHeading(); });
                     float dh = (agentHeading - heading) * 57.29578f;
                     while (dh > 180.0f) {
                         dh -= 360.0f;
@@ -2857,7 +2857,7 @@ namespace AvatarMP::Game {
         // there so that it streams, and so that the flight state below is driven from where it is.
         void FlyFormAgent(uintptr_t agent, uintptr_t me, const float navi[3], float hover) {
             float heading = 0.0f;
-            ReadFloat(me + 0xA0, &heading);
+            SDK::Try([&] { heading = SDK::C_Agent::From(me)->GetHeading(); });
             const bool riding = GetLocalMount().mounted != 0;
             const float at[3] {navi[0], navi[1] + (riding ? 0.0f : hover), navi[2]};
             PlaceAgent(agent, at, heading);
@@ -2905,7 +2905,7 @@ namespace AvatarMP::Game {
                     config = gHuman.config;
                 }
                 float heading = 0.0f;
-                ReadFloat(me + 0xA0, &heading);
+                SDK::Try([&] { heading = SDK::C_Agent::From(me)->GetHeading(); });
                 const float at[3] {navi[0] + 1.5f * std::cos(heading), navi[1], navi[2] - 1.5f * std::sin(heading)};
                 uintptr_t record      = 0;
                 const uintptr_t agent = SpawnNpcAt(config.c_str(), at, heading, &record);
@@ -2968,7 +2968,7 @@ namespace AvatarMP::Game {
             if (gHuman.form.load()) {
                 // A ground form: placed with the Na'vi every tick, its gait from move orders (DriveForm).
                 float naviHeading = 0.0f;
-                ReadFloat(me + 0xA0, &naviHeading);
+                SDK::Try([&] { naviHeading = SDK::C_Agent::From(me)->GetHeading(); });
                 DriveForm(gFormDrive, agent, navi, naviHeading, gHuman.velocity, gHuman.behind.load(), gHuman.maxSpeed.load(), 0);
                 return;
             }
@@ -2984,7 +2984,7 @@ namespace AvatarMP::Game {
             if (distance > kHumanTeleportAt) {
                 DropHumanOrder();
                 float heading = 0.0f;
-                ReadFloat(me + 0xA0, &heading);
+                SDK::Try([&] { heading = SDK::C_Agent::From(me)->GetHeading(); });
                 Core::Trace("human: %.1f m behind: teleported (%s)", distance, CallTeleport(agent, navi, heading) ? "done" : "FAILED");
                 return;
             }
@@ -3004,7 +3004,7 @@ namespace AvatarMP::Game {
             // Where the Na'vi will be, kept a metre behind it: on it, the two bodies overlapped and the
             // order never ended (a T-pose).
             float naviHeadingNow = 0.0f;
-            ReadFloat(me + 0xA0, &naviHeadingNow);
+            SDK::Try([&] { naviHeadingNow = SDK::C_Agent::From(me)->GetHeading(); });
             const float behind = gHuman.behind.load();
             const float goal[3] {navi[0] + gHuman.velocity[0] * kHumanLead - behind * std::sin(naviHeadingNow), navi[1], navi[2] + gHuman.velocity[1] * kHumanLead - behind * std::cos(naviHeadingNow)};
             // Its speed, and a little more when it is behind.
@@ -3021,7 +3021,7 @@ namespace AvatarMP::Game {
             // Moving: no facing given, it faces its way as the game's NPCs do (a facing made it run
             // sideways). Stopping: it ends facing where the Na'vi faces.
             float naviHeading = 0.0f;
-            ReadFloat(me + 0xA0, &naviHeading);
+            SDK::Try([&] { naviHeading = SDK::C_Agent::From(me)->GetHeading(); });
             const float facing[3] {standing ? std::sin(naviHeading) : 0.0f, 0.0f, standing ? std::cos(naviHeading) : 0.0f};
             gHuman.stoppedFacing = standing;
             // A finished order no longer moves it: given anew when it stood still 0.5 s while wanted moving.
@@ -3192,7 +3192,7 @@ namespace AvatarMP::Game {
     // keep it across ticks, and the game may have freed it since (despawned, a new world).
     bool ReadNpcPose(uintptr_t record, NpcPose &pose) {
         const uintptr_t agent = RecordAlive(record) ? AgentOf(record) : 0;
-        return agent && ReadPosition(agent, pose.position) && ReadFloat(agent + 0xA0, &pose.heading);
+        return agent && ReadPosition(agent, pose.position) && SDK::Try([&] { pose.heading = SDK::C_Agent::From(agent)->GetHeading(); });
     }
 
     bool ReadEntityPosition(uintptr_t entity, float position[3]) {

@@ -13,6 +13,10 @@
 
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/call.h"
+#include "sdk/guard.h"
+#include "sdk/patterns.h"
 
 #include <MinHook.h>
 
@@ -31,7 +35,6 @@ namespace AvatarMP::Game {
         uintptr_t gBase = 0;
 
         // Build-specific (docs/re/mounts.md section 8).
-        constexpr uintptr_t kNpcVarsVtableRva = 0x633CB88;
         constexpr size_t kNpcVarsSize         = 0x2B90;
         constexpr size_t kMaxRecords          = 1024;
         constexpr float kParking[3]           = {0.0f, -2000.0f, 0.0f};
@@ -193,7 +196,7 @@ namespace AvatarMP::Game {
             __try {
                 const uintptr_t set  = *reinterpret_cast<const uintptr_t *>(self + 0x590);
                 const uintptr_t vars = set ? *reinterpret_cast<const uintptr_t *>(set + 0x08) : 0;
-                return vars && *reinterpret_cast<const uintptr_t *>(vars) == gBase + kNpcVarsVtableRva ? vars : 0;
+                return vars && SDK::Addresses().NpcVariables_Vtable && SDK::VtableOf(vars) == SDK::Addresses().NpcVariables_Vtable ? vars : 0;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return 0;
@@ -224,17 +227,15 @@ namespace AvatarMP::Game {
         // The rider's mounting component: whether it rides, the kind, and the mount (client agent).
         bool ReadRiding(uintptr_t agent, Mount *mount, uintptr_t *mountAgent) {
             __try {
-                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(agent + 0x278);
+                const SDK::C_MountComponent *mc = SDK::C_Agent::From(agent)->GetMount();
                 if (!mc) {
                     return false;
                 }
-                const uint64_t g0  = *reinterpret_cast<const uint64_t *>(mc + 0x18);
-                const uint64_t g1  = *reinterpret_cast<const uint64_t *>(mc + 0x20);
-                const int ownType  = *reinterpret_cast<const int *>(mc + 0x34);
-                const uintptr_t h  = *reinterpret_cast<const uintptr_t *>(mc + 0x28);
-                mount->mounted     = (g0 || g1) && ownType == -1 ? 1 : 0;
-                mount->type        = static_cast<uint8_t>(*reinterpret_cast<const int *>(mc + 0x30) & 0xFF);
-                *mountAgent        = mount->mounted && h ? *reinterpret_cast<const uintptr_t *>(h + 0x28) : 0;
+                const SDK::Guid &partner = mc->GetPartnerGuid();
+                const SDK::C_Entity *h   = mc->GetPartner();
+                mount->mounted           = (partner.low || partner.high) && mc->GetOwnType() == -1 ? 1 : 0;
+                mount->type              = static_cast<uint8_t>(mc->GetType() & 0xFF);
+                *mountAgent              = mount->mounted && h ? SDK::AddressOf(h->GetAgent()) : 0;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -246,12 +247,12 @@ namespace AvatarMP::Game {
         // air), bytes +0x80..+0xCF.
         bool ReadRidingState(uintptr_t agent, int type, float *out) {
             __try {
-                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
-                const uintptr_t rs = cs ? *reinterpret_cast<const uintptr_t *>(cs + (type == 0 ? 0x48 : 0x50)) : 0;
+                const SDK::C_CharacterState *cs = SDK::C_Agent::From(agent)->GetCharacterState();
+                SDK::C_RidingState *rs          = cs ? cs->GetRidingState(type) : nullptr;
                 if (!rs) {
                     return false;
                 }
-                std::memcpy(out, reinterpret_cast<const void *>(rs + 0x80), 0x50);
+                std::memcpy(out, rs->GetMountPart(), 0x50);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -261,12 +262,12 @@ namespace AvatarMP::Game {
 
         bool WriteRidingState(uintptr_t agent, int type, const float *in) {
             __try {
-                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
-                const uintptr_t rs = cs ? *reinterpret_cast<const uintptr_t *>(cs + (type == 0 ? 0x48 : 0x50)) : 0;
+                const SDK::C_CharacterState *cs = SDK::C_Agent::From(agent)->GetCharacterState();
+                SDK::C_RidingState *rs          = cs ? cs->GetRidingState(type) : nullptr;
                 if (!rs) {
                     return false;
                 }
-                std::memcpy(reinterpret_cast<void *>(rs + 0x80), in, 0x50);
+                std::memcpy(rs->GetMountPart(), in, 0x50);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -276,8 +277,8 @@ namespace AvatarMP::Game {
 
         bool ReadPose(uintptr_t agent, float *position, float *euler) {
             __try {
-                std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), sizeof(float) * 3);
-                std::memcpy(euler, reinterpret_cast<const void *>(agent + 0xA0), sizeof(float) * 3);
+                std::memcpy(position, &SDK::C_Agent::From(agent)->GetPosition(), sizeof(float) * 3);
+                std::memcpy(euler, &SDK::C_Agent::From(agent)->GetAngles(), sizeof(float) * 3);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -287,12 +288,12 @@ namespace AvatarMP::Game {
 
         bool ReadGuid(uintptr_t agent, uint64_t *guid) {
             __try {
-                const uintptr_t id = *reinterpret_cast<const uintptr_t *>(agent + 0x28);
+                const SDK::C_Entity *id = SDK::C_Agent::From(agent)->GetEntity();
                 if (!id) {
                     return false;
                 }
-                guid[0] = *reinterpret_cast<const uint64_t *>(id + 0x18);
-                guid[1] = *reinterpret_cast<const uint64_t *>(id + 0x20);
+                guid[0] = id->GetGuid().low;
+                guid[1] = id->GetGuid().high;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -350,21 +351,22 @@ namespace AvatarMP::Game {
         uintptr_t SpawnFor(uintptr_t rider, const Mount &state, bool cancelOrder = true) {
             Core::Crumb("mount spawn", rider, static_cast<uintptr_t>(state.type));
             __try {
-                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(rider + 0x278);
-                if (!mc || !*reinterpret_cast<const uintptr_t *>(mc + 0x210)) {
+                SDK::C_MountComponent *mc = SDK::C_Agent::From(rider)->GetMount();
+                if (!mc || !mc->GetSpawnManager()) {
                     return 0;
                 }
                 const int type = state.type;
-                gSpawnMount(mc, state.position, state.euler[0], &type, 0);
-                const uintptr_t slot   = mc + 0x238 + static_cast<uintptr_t>(type) * 0x50;
-                const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(slot + 0x10);
-                const uintptr_t record = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
-                const uintptr_t entity = record ? *reinterpret_cast<const uintptr_t *>(record + 0x08) : 0;
-                const uintptr_t mount  = entity ? *reinterpret_cast<const uintptr_t *>(entity + 0x28) : 0;
-                const uint32_t order   = *reinterpret_cast<const uint32_t *>(slot + 0x30);
+                gSpawnMount(SDK::AddressOf(mc), state.position, state.euler[0], &type, 0);
+                SDK::S_OwnedMount *slot            = mc->GetOwned(type);
+                const SDK::C_MountHandle *handle   = slot->handle;
+                SDK::C_SpawnRecord *spawnRecord    = handle ? handle->GetRecord() : nullptr;
+                const SDK::C_Entity *entity        = spawnRecord ? spawnRecord->GetHandle() : nullptr;
+                const uintptr_t mount              = entity ? SDK::AddressOf(entity->GetAgent()) : 0;
+                const uintptr_t record             = SDK::AddressOf(spawnRecord);
+                const uint32_t order               = slot->order;
                 if (cancelOrder && record && order) {
                     gCancelOrder(record, order);
-                    *reinterpret_cast<uint32_t *>(slot + 0x30) = 0;
+                    slot->order = 0;
                 }
                 return mount;
             }
@@ -392,17 +394,17 @@ namespace AvatarMP::Game {
         bool BareLink(uintptr_t rider, uintptr_t mount, int type, bool link) {
             Core::Crumb(link ? "mount bare link" : "mount bare unlink", rider, mount);
             __try {
-                const uintptr_t riderMc = *reinterpret_cast<const uintptr_t *>(rider + 0x278);
-                const uintptr_t mountMc = *reinterpret_cast<const uintptr_t *>(mount + 0x278);
+                const uintptr_t riderMc = SDK::AddressOf(SDK::C_Agent::From(rider)->GetMount());
+                const uintptr_t mountMc = SDK::AddressOf(SDK::C_Agent::From(mount)->GetMount());
                 if (!riderMc || !mountMc) {
                     return false;
                 }
                 uint64_t riderGuid[2] {}, mountGuid[2] {};
-                const uintptr_t riderId = *reinterpret_cast<const uintptr_t *>(rider + 0x28);
-                const uintptr_t mountId = *reinterpret_cast<const uintptr_t *>(mount + 0x28);
+                const SDK::C_Entity *riderId = SDK::C_Agent::From(rider)->GetEntity();
+                const SDK::C_Entity *mountId = SDK::C_Agent::From(mount)->GetEntity();
                 if (link && riderId && mountId) {
-                    std::memcpy(riderGuid, reinterpret_cast<const void *>(riderId + 0x18), 16);
-                    std::memcpy(mountGuid, reinterpret_cast<const void *>(mountId + 0x18), 16);
+                    std::memcpy(riderGuid, &riderId->GetGuid(), 16);
+                    std::memcpy(mountGuid, &mountId->GetGuid(), 16);
                 }
                 const int none = -1, up = 0;
                 const int ridden = link ? type : -1;
@@ -420,7 +422,7 @@ namespace AvatarMP::Game {
                 // TriggerBansheeCall(mc, spawn position, CallTarget*): {float target[3]; u8 hasTarget},
                 // all zero: the banshee flies to its rider (docs/re/mounts_v2.md 5.3).
                 alignas(16) uint8_t target[16] {};
-                gBansheeCall(*reinterpret_cast<const uintptr_t *>(rider + 0x278), position, reinterpret_cast<const float *>(target));
+                gBansheeCall(SDK::AddressOf(SDK::C_Agent::From(rider)->GetMount()), position, reinterpret_cast<const float *>(target));
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -431,7 +433,7 @@ namespace AvatarMP::Game {
         bool Unlink(uintptr_t rider) {
             Core::Crumb("dismount", rider);
             __try {
-                gDismount(*reinterpret_cast<const uintptr_t *>(rider + 0x278));
+                gDismount(SDK::AddressOf(SDK::C_Agent::From(rider)->GetMount()));
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -441,13 +443,11 @@ namespace AvatarMP::Game {
 
         bool Teleport(uintptr_t agent, const float *position, float heading) {
             __try {
-                const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
+                SDK::C_AgentController *movement = SDK::C_Agent::From(agent)->GetController();
                 if (!movement) {
                     return false;
                 }
-                using Teleport_t    = void(__fastcall *)(uintptr_t, const float *, float);
-                const auto teleport = reinterpret_cast<Teleport_t>((*reinterpret_cast<void ***>(movement))[0xC8 / sizeof(void *)]);
-                teleport(movement, position, heading);
+                movement->Teleport(position, heading);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -539,7 +539,7 @@ namespace AvatarMP::Game {
 
         bool RequestBanshee(uintptr_t agent, int *error, bool *allowed) {
             __try {
-                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(agent + 0x278);
+                const uintptr_t mc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetMount());
                 if (!mc) {
                     return false;
                 }
@@ -553,10 +553,6 @@ namespace AvatarMP::Game {
             __except (AVATARMP_EXCEPT) {
                 return false;
             }
-        }
-
-        bool PrologueIs(uintptr_t address, const char *bytes, size_t size) {
-            return std::memcmp(reinterpret_cast<const void *>(address), bytes, size) == 0;
         }
     } // namespace
 
@@ -657,7 +653,7 @@ namespace AvatarMP::Game {
 
         bool LinkClient(uintptr_t rider, uintptr_t mount, int type) {
             __try {
-                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(rider + 0x278);
+                const uintptr_t mc = SDK::AddressOf(SDK::C_Agent::From(rider)->GetMount());
                 if (!mc) {
                     return false;
                 }
@@ -665,8 +661,7 @@ namespace AvatarMP::Game {
                 if (mount && !ReadGuid(mount, guid)) {
                     return false;
                 }
-                *reinterpret_cast<uint64_t *>(mc + 0x18) = guid[0];
-                *reinterpret_cast<uint64_t *>(mc + 0x20) = guid[1];
+                SDK::At<SDK::C_MountComponent>(mc)->SetPartnerGuid(SDK::Guid {guid[0], guid[1]});
                 const int value = mount ? type : -1;
                 gSetMountType(mc, &value);
                 return true;
@@ -678,13 +673,13 @@ namespace AvatarMP::Game {
 
         bool FlagRiding(uintptr_t rider, uintptr_t mount, int type) {
             __try {
-                const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(rider + 0x1A8);
-                const uintptr_t rs = cs ? *reinterpret_cast<const uintptr_t *>(cs + (type == 1 ? 0x50 : 0x48)) : 0;
+                const SDK::C_CharacterState *cs = SDK::C_Agent::From(rider)->GetCharacterState();
+                SDK::C_RidingState *rs          = cs ? cs->GetRidingState(type == 1 ? 1 : 0) : nullptr;
                 if (!rs) {
                     return false;
                 }
-                *reinterpret_cast<uint8_t *>(rs + 4) = 1;
-                std::memcpy(reinterpret_cast<void *>(rs + 0x90), reinterpret_cast<const void *>(mount + 0x40), 0x40);
+                rs->SetRiding(1);
+                rs->SetMountMatrix(SDK::C_Agent::From(mount)->GetMatrix());
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -1071,24 +1066,17 @@ namespace AvatarMP::Game {
     }
 
     bool InitMounts() {
-        gBase            = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        const auto check = [](const char *name, const char *pattern, uintptr_t rva) -> uintptr_t {
-            const uintptr_t found = FindPattern(pattern);
-            if (found != gBase + rva) {
-                Core::Trace("mount: %s found at %p, expected %p", name, reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + rva));
-                return 0;
-            }
-            return found;
-        };
-        gSpawnMount  = reinterpret_cast<SpawnMount_t>(check("SpawnMountForAgent thunk", "48 83 EC 48 41 8B 01 4C 8D 4C", 0xC0B400));
-        gMountUp     = reinterpret_cast<MountUp_t>(check("MountUp", "40 53 55 56 57 41 56 41 57 48 83 EC 58 41", 0xB7C290));
-        gDismount    = reinterpret_cast<Dismount_t>(check("Dismount", "48 89 5C 24 18 48 89 74 24 20 41 56 48 83 EC 30 48 8B", 0xAD50D0));
-        gCancelOrder = reinterpret_cast<CancelOrder_t>(check("CancelOrder", "85 D2 74 28 4C 8B 41 20 4D 85", 0x11CE3E0));
-        gSetRotation = reinterpret_cast<SetRotation_t>(check("Entity::SetRotation", "E9 ? ? ? ? 3A 44 A8 57 CA", 0x2E023F0));
-        gBansheeCall = reinterpret_cast<BansheeCall_t>(check("TriggerBansheeCall", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 50 48 8B EA 49", 0xC11850));
-        gSetMountState = reinterpret_cast<SetMountState_t>(check("SetMountState", "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8B 02 48 8B", 0xC06DE0));
-        gSetMountType = reinterpret_cast<SetMountType_t>(check("SetMountType", "40 55 48 83 EC 30 8B 02 48 8B", 0x295DCA0));
-        const auto poseUpdate = check("RemotePose::Update", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 48 8B 49 08 E8 ? ? ? ? 45 33", 0x3CB5170);
+        gBase                       = SDK::GameBase();
+        const SDK::Patterns &addresses = SDK::Addresses();
+        gSpawnMount    = reinterpret_cast<SpawnMount_t>(addresses.Mount_SpawnForAgent);
+        gMountUp       = reinterpret_cast<MountUp_t>(addresses.Mount_Up);
+        gDismount      = reinterpret_cast<Dismount_t>(addresses.Mount_Dismount);
+        gCancelOrder   = reinterpret_cast<CancelOrder_t>(addresses.Record_CancelOrder);
+        gSetRotation   = reinterpret_cast<SetRotation_t>(addresses.Entity_SetRotation);
+        gBansheeCall   = reinterpret_cast<BansheeCall_t>(addresses.Mount_TriggerBansheeCall);
+        gSetMountState = reinterpret_cast<SetMountState_t>(addresses.Mount_SetState);
+        gSetMountType  = reinterpret_cast<SetMountType_t>(addresses.Mount_SetType);
+        const auto poseUpdate = addresses.RemotePose_Update;
         // (The client-side riding hack: replaced by the server riding context, docs/re/mounts_v2.md.)
         constexpr bool kClientRidingHack = true; // installed; acts only for the fallback (gFallbackPuppetMounts)
         if (kClientRidingHack && poseUpdate && gSetMountType && MH_CreateHook(reinterpret_cast<void *>(poseUpdate), reinterpret_cast<LPVOID>(&RemotePoseUpdate), reinterpret_cast<void **>(&RemotePoseUpdate_original)) == MH_OK) {
@@ -1096,22 +1084,22 @@ namespace AvatarMP::Game {
         }
         Core::Trace("mount: remote riding %s", RemotePoseUpdate_original ? "hooked" : "NOT hooked");
         {
-            const uintptr_t perm = gBase + 0x2A74E10, ability = gBase + 0x2A74E80, request = gBase + 0xB3D360, canCall = gBase + 0xC0E770;
-            const bool unlockOk = PrologueIs(perm, "\x48\x83\xEC\x38\x48\x8B\x41\x08\x0F\x57\xC0", 11) && PrologueIs(ability, "\x40\x55\x48\x8B\xEC\x48\x83\xEC\x30\x48\x8B\x41\x08", 13)
+            const uintptr_t perm = addresses.Ikran_HasPermission, ability = addresses.Ikran_HasAbility, request = addresses.Mount_CallRequest, canCall = addresses.Mount_CanCallBanshee;
+            const bool unlockOk = perm && ability
                                   && MH_CreateHook(reinterpret_cast<void *>(perm), reinterpret_cast<LPVOID>(&HasPerm), reinterpret_cast<void **>(&HasPerm_original)) == MH_OK
                                   && MH_CreateHook(reinterpret_cast<void *>(ability), reinterpret_cast<LPVOID>(&HasAbility), reinterpret_cast<void **>(&HasAbility_original)) == MH_OK;
             // (CanCallMount left alone: it never refused, and dismounting stopped working with it hooked.)
-            const uintptr_t blocked = gBase + 0x244BB70;
-            gPlacementCallSite      = gBase + 0xA9D3B4;
-            const bool areaOk       = PrologueIs(blocked, "\x48\x8B\xC4\x48\x89\x68\x18\x57\x48\x83\xEC\x70", 12) && PrologueIs(gPlacementCallSite - 5, "\xE8", 1)
+            const uintptr_t blocked = addresses.Mount_CallBlockedHere;
+            gPlacementCallSite      = addresses.Mount_PlacementCall ? addresses.Mount_PlacementCall + 5 : 0; // the call's return
+            const bool areaOk       = blocked && gPlacementCallSite
                                 && MH_CreateHook(reinterpret_cast<void *>(blocked), reinterpret_cast<LPVOID>(&CallBlockedHere), reinterpret_cast<void **>(&CallBlockedHere_original)) == MH_OK;
             Core::Trace("mount: mount calls everywhere: %s", areaOk ? "yes" : "NOT hooked");
-            const uintptr_t failure = gBase + 0xBF97D0;
-            const bool failureOk    = PrologueIs(failure, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x48\x89\x7C\x24\x20\x41\x56\x48\x83\xEC\x30", 26)
+            const uintptr_t failure = addresses.Mount_CallFailure;
+            const bool failureOk    = failure
                                    && MH_CreateHook(reinterpret_cast<void *>(failure), reinterpret_cast<LPVOID>(&CallFailure), reinterpret_cast<void **>(&CallFailure_original)) == MH_OK;
             Core::Trace("mount: call failures %s", failureOk ? "logged" : "NOT hooked");
-            gCallRequest = PrologueIs(request, "\x48\x89\x54\x24\x10\x48\x89\x4C\x24\x08\x55\x56\x57\x41\x55\x48", 16) ? reinterpret_cast<CallRequest_t>(request) : nullptr;
-            gCanCall     = PrologueIs(canCall, "\x48\x89\x5C\x24\x10\x48\x89\x74\x24\x18\x57\x48\x83\xEC\x20\x48", 16) ? reinterpret_cast<CanCallBanshee_t>(canCall) : nullptr;
+            gCallRequest = reinterpret_cast<CallRequest_t>(request);
+            gCanCall     = reinterpret_cast<CanCallBanshee_t>(canCall);
             Core::Trace("mount: ikran unlock %s, call request %p, can-call %p", unlockOk ? "granted for the session" : "NOT hooked", reinterpret_cast<void *>(gCallRequest), reinterpret_cast<void *>(gCanCall));
         }
         gUsable      = gSpawnMount && gMountUp && gDismount && gCancelOrder;

@@ -45,10 +45,6 @@ namespace AvatarMP::SDK {
     class C_WeaponsComponent {
         void *m_pVftable; // 0x00 - 0x08
     };
-    // The riding link: rider/mount, owned mounts at +0x248 + slot * 0x50.
-    class C_MountComponent {
-        void *m_pVftable; // 0x00 - 0x08
-    };
     // Its vf+0x20 places the hitbox bodies on the agent's matrix.
     class C_HitboxController {
         void *m_pVftable; // 0x00 - 0x08
