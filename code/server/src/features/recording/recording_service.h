@@ -1,5 +1,7 @@
 #pragma once
 
+#include "features/player/presentation_relay.h"
+
 #include "shared/features/player/player_entity.h"
 
 #include <glm/glm.hpp>
@@ -182,6 +184,8 @@ namespace AvatarMP::Features::Recording {
         std::vector<std::string> OpenPaths() const;
 
         Framework::Integrations::Server::Instance &_server;
+        // Replayed animation messages go to the connections that stream the replay's avatar.
+        Player::PresentationRelay _relay {_server};
         Say _say;
         std::shared_ptr<bool> _alive = std::make_shared<bool>(true);
     };

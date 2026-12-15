@@ -27,6 +27,7 @@ namespace AvatarMP::Features {
     }
     namespace Player {
         class PlayerModule;
+        class PresentationRelay;
     }
     namespace Recording {
         class RecordingService;
@@ -76,6 +77,12 @@ namespace AvatarMP {
             return *_security;
         }
 
+        // A player's animation messages to the connections that stream that player (features/player);
+        // any thread outside a world handle's scope.
+        Features::Player::PresentationRelay &GetPresentationRelay() {
+            return *_relay;
+        }
+
         // The bot, the test commands and the chat commands keep their state on the tick thread. What
         // the packet thread (RPC handlers, the On* overrides above) has for them is queued here and
         // run at the start of the next PostUpdate.
@@ -100,6 +107,7 @@ namespace AvatarMP {
         std::vector<std::function<void()>> _tickTasks;
 
         std::unique_ptr<Features::Security::SecurityModule> _security;
+        std::unique_ptr<Features::Player::PresentationRelay> _relay;
         std::unique_ptr<Features::Bot::BotModule> _bot;
         std::unique_ptr<Features::Rules::RulesModule> _rules;
         std::unique_ptr<Features::World::WorldModule> _world;

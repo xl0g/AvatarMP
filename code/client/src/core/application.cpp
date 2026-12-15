@@ -22,6 +22,7 @@
 #include "game/player_clone.h"
 #include "game/session_guard.h"
 #include "game/session_start.h"
+#include "shared/net/channels.h"
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/world_edit.h"
@@ -727,7 +728,10 @@ namespace AvatarMP::Core {
                          : part == 2 ? Game::TakeLocalMovement()
                                      : Game::TakeLocalExtraBlocks();
             if (!message.data.empty()) {
-                net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
+                // Each part on its own channel, never Presentation, where the shots and arrows go reliable:
+                // a lost reliable message held back every animation message queued behind it
+                // (shared/net/channels.h).
+                net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Shared::Net::AnimationPartChannel(part));
             }
         }
     }

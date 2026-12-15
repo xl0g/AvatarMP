@@ -741,8 +741,7 @@ namespace AvatarMP::Features::Recording {
                     message.playerId = replay.entityId;
                     message.part     = static_cast<uint8_t>(record->payload[0]);
                     message.data     = record->payload.substr(1);
-                    net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID,
-                        Framework::Networking::Channel::Presentation);
+                    _relay.Relay(message);
                 }
                 else if (record->type == Shots) {
                     Shared::RPC::Shots message;

@@ -2,6 +2,7 @@
 
 #include "core/server.h"
 #include "features/player/player_snapshot.h"
+#include "features/player/presentation_relay.h"
 
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/arrows.h"
@@ -273,13 +274,11 @@ namespace AvatarMP::Features::Bot {
             const auto &animation = *animations[part];
             if (animation && animation.get() != _botAnimationSent[part]) {
                 _botAnimationSent[part] = animation.get();
-                if (auto *net = _server.GetNetworkingEngine()->GetNetworkServer()) {
-                    Shared::RPC::AnimationState message;
-                    message.playerId = _botId;
-                    message.part     = part;
-                    message.data     = *animation;
-                    net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
-                }
+                Shared::RPC::AnimationState message;
+                message.playerId = _botId;
+                message.part     = part;
+                message.data     = *animation;
+                _server.GetPresentationRelay().Relay(message);
             }
         }
     }

@@ -2,6 +2,7 @@
 
 #include "core/server.h"
 #include "features/bot/bot_module.h"
+#include "features/player/presentation_relay.h"
 #include "features/recording/recording_service.h"
 #include "features/security/security_module.h"
 #include "features/security/server_player.h"
@@ -112,8 +113,9 @@ namespace AvatarMP::Features::Player {
     }
 
     void PlayerModule::RegisterRpcs() {
-        // Each player's animation variables go to everyone else, as they are (lossy and in order:
-        // a newer one replaces a lost one, and all of them come twice a second).
+        // Each player's animation variables go to the others who have that player streamed in, as they
+        // are (lossy and in order per part, each part on its own channel: a newer one replaces a lost
+        // one, and all of them come twice a second; PresentationRelay).
         // The handlers run on the packet thread: they relay at once, and hand what the bot needs to
         // the tick thread (PostToTick).
         using Framework::Networking::Sender;
@@ -136,7 +138,7 @@ namespace AvatarMP::Features::Player {
                 relayed.playerId = senderId;
                 relayed.part     = payload.part; // 2: movement block, 3: extra state blocks
                 relayed.data     = payload.data;
-                net->BroadcastRPC(relayed, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, sender.Connection(), Framework::Networking::Channel::Presentation);
+                _server.GetPresentationRelay().Relay(relayed, sender.Guid());
                 _recording.NotifyAnimationState(senderId, relayed.part, relayed.data);
                 if (_bot.WantsAnimation(senderId, relayed.part)) {
                     _server.PostToTick([this, senderId, part = relayed.part, data = payload.data]() {
