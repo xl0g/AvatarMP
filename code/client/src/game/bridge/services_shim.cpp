@@ -16,6 +16,7 @@
 #include "game/toggles.h"
 #include "game/server_world.h"
 #include "game/forms.h"
+#include "sdk/patterns.h"
 
 #include <MinHook.h>
 
@@ -130,6 +131,16 @@ namespace AvatarMP::Game {
         const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(self);
         const auto *nt  = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(reinterpret_cast<const uint8_t *>(self) + dos->e_lfanew);
         Core::Trace("game module attached (linked at %08lx)", static_cast<unsigned long>(nt->FileHeader.TimeDateStamp));
+        // Every game address it uses, checked once per load: a game update is a list of names here.
+        SDK::ReportAddresses("game module");
+    }
+
+    int AddressFailures(char *out, size_t size) {
+        const std::string report = SDK::AddressReport();
+        if (out && size) {
+            std::snprintf(out, size, "%s", report.c_str());
+        }
+        return SDK::AddressFailureCount();
     }
 
     std::atomic_bool &Toggle(ToggleId id) {

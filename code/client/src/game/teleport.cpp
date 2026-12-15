@@ -4,6 +4,9 @@
 
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/patterns.h"
+#include "sdk/world.h"
 
 #include <atomic>
 #include <cstdio>
@@ -11,62 +14,45 @@
 
 namespace AvatarMP::Game {
     namespace {
-        // docs/re/teleport_controller.md (static analysis of the 2026-03-19 build).
-        constexpr uintptr_t kAgentTeleport   = 0x6A8;     // tp
-        constexpr uintptr_t kAgentLink       = 0xB48;     // replication link, marked dirty each state step
-        constexpr uintptr_t kTpVtableRva     = 0x597B820; // the player agent's controller (derived)
-        constexpr uintptr_t kMarkLinkRva     = 0x9D7FD0;  // (link, 1): link+0x40 |= 1
-        constexpr uintptr_t kServerTimerRva  = 0x99A1590; // **: the server thread's timer (ms), as RespawnAt reads it
-        constexpr uintptr_t kTpRequest       = 0x28;      // vf: Request(tp, const TeleportRequest*) -> bool
-        constexpr uintptr_t kTpApply         = 0x38;      // vf: places the agent at the target
-        constexpr uintptr_t kTpFinish        = 0x40;      // vf: finish (events, listeners)
-
-        uintptr_t Base() {
-            static const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            return base;
-        }
-
         std::atomic<uint32_t> gWrongVtable {0};
 
-        // The agent's controller when it is the player agent's (vtable checked), else 0.
-        uintptr_t ControllerOf(uintptr_t agent) {
-            if (!agent) {
-                return 0;
+        // The agent's controller when it is the player agent's (vtable checked), else null.
+        SDK::C_TeleportController *ControllerOf(uintptr_t agent) {
+            const uintptr_t playerVtable = SDK::Addresses().TeleportController_PlayerVtable;
+            if (!agent || !playerVtable) {
+                return nullptr;
             }
             __try {
-                const uintptr_t tp = *reinterpret_cast<const uintptr_t *>(agent + kAgentTeleport);
+                SDK::C_TeleportController *tp = SDK::C_Agent::From(agent)->GetTeleport();
                 if (!tp) {
-                    return 0;
+                    return nullptr;
                 }
-                if (*reinterpret_cast<const uintptr_t *>(tp) != Base() + kTpVtableRva) {
+                if (SDK::VtableOf(SDK::AddressOf(tp)) != playerVtable) {
                     if (gWrongVtable.fetch_add(1) < 3) {
-                        Core::Trace("teleport: agent %p's controller %p has vtable %p, not the player agent's: left alone", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(tp),
-                            *reinterpret_cast<void *const *>(tp));
+                        Core::Trace("teleport: agent %p's controller %p has vtable %p, not the player agent's: left alone", reinterpret_cast<void *>(agent), static_cast<void *>(tp),
+                            reinterpret_cast<void *>(SDK::VtableOf(SDK::AddressOf(tp))));
                     }
-                    return 0;
+                    return nullptr;
                 }
                 return tp;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
-                return 0;
+                return nullptr;
             }
         }
 
-        bool ReadInto(uintptr_t agent, uintptr_t tp, TeleportInfo *info) {
+        bool ReadInto(uintptr_t agent, SDK::C_TeleportController *tp, TeleportInfo *info) {
             __try {
-                info->state   = *reinterpret_cast<const int *>(tp + 0xC8);
-                info->wait    = *reinterpret_cast<const int *>(tp + 0xD0);
-                info->done    = *reinterpret_cast<const uint8_t *>(tp + 0xD4) != 0;
-                info->instant = *reinterpret_cast<const uint8_t *>(tp + 0xD5) != 0;
-                std::memcpy(info->target, reinterpret_cast<const void *>(tp + 0x78), sizeof(info->target));
-                // State 2's wait: the world (agent vf+0x108), its area manager +0x1F8, two lists.
-                using World_t         = uintptr_t(__fastcall *)(uintptr_t);
-                const auto getWorld   = reinterpret_cast<World_t>((*reinterpret_cast<void ***>(agent))[0x108 / sizeof(void *)]);
-                const uintptr_t world = getWorld ? getWorld(agent) : 0;
-                const uintptr_t area  = world ? *reinterpret_cast<const uintptr_t *>(world + 0x1F8) : 0;
-                if (area) {
-                    info->areaListA = *reinterpret_cast<const int *>(area + 0xD8);
-                    info->areaListB = *reinterpret_cast<const int *>(area + 0xE8);
+                info->state   = tp->GetState();
+                info->wait    = tp->GetWait();
+                info->done    = tp->IsDone();
+                info->instant = tp->IsInstant();
+                std::memcpy(info->target, &tp->GetTarget(), sizeof(info->target));
+                // State 2's wait: the world, its area manager +0x1F8, two lists.
+                const auto *world = SDK::At<SDK::C_World>(SDK::C_Agent::From(agent)->GetWorld());
+                if (const SDK::C_AreaManager *area = world ? world->GetAreaManager() : nullptr) {
+                    info->areaListA = area->GetListACount();
+                    info->areaListB = area->GetListBCount();
                 }
                 return true;
             }
@@ -76,9 +62,13 @@ namespace AvatarMP::Game {
         }
 
         void MarkLink(uintptr_t agent) {
+            const uintptr_t mark = SDK::Addresses().ReplicationLink_Mark;
+            if (!mark) {
+                return;
+            }
             __try {
-                if (const uintptr_t link = *reinterpret_cast<const uintptr_t *>(agent + kAgentLink)) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t, int)>(Base() + kMarkLinkRva)(link, 1);
+                if (SDK::C_ReplicationLink *link = SDK::C_Agent::From(agent)->GetReplicationLink()) {
+                    SDK::Call<void(uintptr_t, int)>(mark, SDK::AddressOf(link), 1);
                 }
             }
             __except (AVATARMP_EXCEPT) {
@@ -86,8 +76,12 @@ namespace AvatarMP::Game {
         }
 
         int64_t ServerTimer() {
+            const uintptr_t timerSlot = SDK::Addresses().ServerTimer;
+            if (!timerSlot) {
+                return 0;
+            }
             __try {
-                const auto *timer = *reinterpret_cast<const int64_t *const *>(Base() + kServerTimerRva);
+                const auto *timer = *reinterpret_cast<const int64_t *const *>(timerSlot);
                 return timer ? *timer : 0;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -95,23 +89,20 @@ namespace AvatarMP::Game {
             }
         }
 
-        bool CallRequest(uintptr_t tp, const uint8_t *request) {
+        bool CallRequest(SDK::C_TeleportController *tp, const SDK::S_TeleportRequest *request) {
             __try {
-                using Request_t = bool(__fastcall *)(uintptr_t, const uint8_t *);
-                return reinterpret_cast<Request_t>((*reinterpret_cast<void ***>(tp))[kTpRequest / sizeof(void *)])(tp, request);
+                return tp->Request(request);
             }
             __except (AVATARMP_EXCEPT) {
                 return false;
             }
         }
 
-        bool CallApplyFinish(uintptr_t tp) {
+        bool CallApplyFinish(SDK::C_TeleportController *tp) {
             __try {
-                using Step_t     = void(__fastcall *)(uintptr_t);
-                void **vtable    = *reinterpret_cast<void ***>(tp);
-                reinterpret_cast<Step_t>(vtable[kTpApply / sizeof(void *)])(tp);
-                reinterpret_cast<Step_t>(vtable[kTpFinish / sizeof(void *)])(tp);
-                *reinterpret_cast<int *>(tp + 0xC8) = 6;
+                tp->Apply();
+                tp->Finish();
+                tp->SetState(6);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -122,7 +113,7 @@ namespace AvatarMP::Game {
 
     TeleportInfo ReadTeleport(uintptr_t agent) {
         TeleportInfo info;
-        const uintptr_t tp = ControllerOf(agent);
+        SDK::C_TeleportController *tp = ControllerOf(agent);
         info.present       = tp && ReadInto(agent, tp, &info);
         return info;
     }
@@ -139,14 +130,14 @@ namespace AvatarMP::Game {
     }
 
     bool RequestTeleport(uintptr_t agent, const float position[3], float heading, bool instant) {
-        const uintptr_t tp = ControllerOf(agent);
+        SDK::C_TeleportController *tp = ControllerOf(agent);
         if (!tp) {
             return false;
         }
         // Instant first (read by state 2 only; the game never clears it): no client round trip.
         if (instant) {
             __try {
-                *reinterpret_cast<uint8_t *>(tp + 0xD5) = 1;
+                tp->SetInstant(1);
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return false;
@@ -154,15 +145,13 @@ namespace AvatarMP::Game {
         }
         // TeleportRequest (0x50 B, world.md 2b): destination, delay 0 (straight to state 2), kind 1
         // (what Script:AgentTeleport passes), heading, override a running one, start time.
-        alignas(16) uint8_t request[0x50] {};
-        std::memcpy(request + 0x00, position, 12);
-        const int kind = 1;
-        std::memcpy(request + 0x28, &kind, 4);
-        std::memcpy(request + 0x30, &heading, 4);
-        request[0x3C]       = 1;
-        const int64_t start = ServerTimer();
-        std::memcpy(request + 0x48, &start, 8);
-        const bool ok = CallRequest(tp, request);
+        alignas(16) SDK::S_TeleportRequest request {};
+        std::memcpy(&request.position, position, sizeof(request.position));
+        request.kind            = 1;
+        request.heading         = heading;
+        request.overrideRunning = 1;
+        request.startTime       = ServerTimer();
+        const bool ok = CallRequest(tp, &request);
         if (ok) {
             MarkLink(agent);
         }
@@ -170,7 +159,7 @@ namespace AvatarMP::Game {
     }
 
     bool ForceFinishTeleport(uintptr_t agent) {
-        const uintptr_t tp = ControllerOf(agent);
+        SDK::C_TeleportController *tp = ControllerOf(agent);
         TeleportInfo info;
         if (!tp || !ReadInto(agent, tp, &info) || info.state != 2) {
             return false;

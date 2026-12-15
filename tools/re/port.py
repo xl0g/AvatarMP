@@ -1,4 +1,5 @@
 """Ports addresses from one game build to the next: python3 -I tools/re/port.py <old dump> <new dump> <va|rva>...
+    or: ... <old dump> <new dump> --registry [--write]  (every entry of code/client/src/sdk/addresses.inl)
 
 Code addresses: the bytes at the old address, with branch targets and rip-relative displacements masked,
 looked up in the new dump's executable sections (grown until unique; else anchored on an earlier
@@ -101,18 +102,50 @@ class Port:
         return None, 'not found'
 
 
+def port_one(port, rva):
+    if is_code(port.asecs, rva):
+        new_rva, how = port.code(rva)
+        if new_rva is None:
+            new_rva, how = call_port(port, rva)
+    else:
+        new_rva, how = data_port(port, rva)
+    return new_rva, how
+
+
+def port_registry(port, write):
+    """Every RVA of code/client/src/sdk/addresses.inl; --write rewrites them, and empties the CODE
+    signatures of moved entries (refill them with registry_signatures.py <new dump> --write)."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'code', 'client', 'src', 'sdk', 'addresses.inl')
+    entry = re.compile(r'^(\s*AVATARMP_(CODE|DATA|VTABLE|PATTERN)\((\w+),\s*(?:"[^"]*",\s*)?)(0x[0-9A-Fa-f]+)(.*)$')
+    lines = open(path).read().split('\n')
+    for i, line in enumerate(lines):
+        m = entry.match(line)
+        if not m:
+            continue
+        rva = int(m.group(4), 16)
+        new_rva, how = port_one(port, rva)
+        shown = f'{new_rva:#x}' if new_rva is not None else '?'
+        print(f'{m.group(3)} {rva:#x} {shown} {how}', flush=True)
+        if write and new_rva is not None and new_rva != rva:
+            rest = m.group(5)
+            if m.group(2) == 'CODE':
+                rest = re.sub(r'^,\s*"[^"]*"', ', ""', rest)
+            lines[i] = f'{m.group(1)}{new_rva:#X}'.replace('0X', '0x') + rest
+    if write:
+        open(path, 'w').write('\n'.join(lines))
+
+
 def main():
     old, new = sys.argv[1], sys.argv[2]
     port = Port(old, new)
+    if '--registry' in sys.argv[3:]:
+        port_registry(port, '--write' in sys.argv[3:])
+        return
     for arg in sys.argv[3:]:
         v = int(arg, 16)
         rva = v - BASE if v >= BASE else v
-        if is_code(port.asecs, rva):
-            new_rva, how = port.code(rva)
-            if new_rva is None:
-                new_rva, how = call_port(port, rva)
-        else:
-            new_rva, how = data_port(port, rva)
+        new_rva, how = port_one(port, rva)
         shown = f'{new_rva:#x}' if new_rva is not None else '?'
         print(f'{rva:#x} {shown} {how}', flush=True)
 

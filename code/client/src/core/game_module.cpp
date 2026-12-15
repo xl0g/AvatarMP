@@ -23,6 +23,10 @@
 #include "game/server_world.h"
 #include "game/session_guard.h"
 #include "game/weapons.h"
+#include "features/script_ui/script_ui.h"
+#include "sdk/patterns.h"
+
+#include <nlohmann/json.hpp>
 
 #include <MinHook.h>
 #include <delayimp.h>
@@ -36,6 +40,45 @@
 namespace AvatarMP::Core::GameModule {
     namespace {
         void (*gReloadedListener)() = nullptr;
+
+        // The game addresses that failed their check at load (sdk/patterns.h), core and game module:
+        // said on screen once the player is in the world (the loading screen covers toasts).
+        std::string gAddressNotice;
+        bool gAddressNoticeShown = false;
+
+        void CheckAddresses() {
+            SDK::ReportAddresses("core");
+            char moduleReport[2048] {};
+            const int moduleFailures = Game::AddressFailures(moduleReport, sizeof(moduleReport));
+            const int coreFailures   = SDK::AddressFailureCount();
+            gAddressNotice.clear();
+            gAddressNoticeShown = false;
+            if (coreFailures + moduleFailures == 0) {
+                return;
+            }
+            std::string names;
+            for (const std::string &report : {SDK::AddressReport(), std::string(moduleReport)}) {
+                for (size_t from = 0; from < report.size();) {
+                    const size_t end = report.find('\n', from);
+                    names += (names.empty() ? "" : ", ") + report.substr(from, report.find(' ', from) - from);
+                    from = end == std::string::npos ? report.size() : end + 1;
+                }
+            }
+            gAddressNotice = "AvatarMP: " + std::to_string(coreFailures + moduleFailures) + " game functions not found (game update?), their features are off: " + names;
+            Trace("%s", gAddressNotice.c_str());
+        }
+
+        void ShowAddressNotice() {
+            if (gAddressNotice.empty() || gAddressNoticeShown) {
+                return;
+            }
+            Game::LocalPlayerState state {};
+            if (!Game::ReadLocalPlayer(state)) {
+                return;
+            }
+            gAddressNoticeShown = true;
+            Features::ScriptUi::Apply("ui.notify", nlohmann::json::array({gAddressNotice, {{"duration", 30}, {"color", "#ff6e64"}}}).dump());
+        }
     } // namespace
 
     namespace {
@@ -205,6 +248,7 @@ namespace AvatarMP::Core::GameModule {
     }
 
     void Init() {
+        CheckAddresses();
         Game::InitLocalPlayer();
         Game::InitServerWorld();
         Game::InitCamera();
@@ -224,6 +268,7 @@ namespace AvatarMP::Core::GameModule {
 
     void Poll() {
         Game::PollFrame();
+        ShowAddressNotice();
         const ULONGLONG now = GetTickCount64();
         if (now - gFlagPolledAt < kFlagPollMs) {
             return;

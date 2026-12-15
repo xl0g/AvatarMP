@@ -13,6 +13,7 @@ set(AVATARMP_GAME_FILES
     src/game/texture_gpu.cpp
     src/game/local_player.cpp
     src/game/patterns.cpp
+    src/sdk/patterns.cpp
     src/game/appearance.cpp
     src/game/player_clone.cpp
     src/game/puppet_animation.cpp
@@ -73,6 +74,7 @@ set(AVATARMP_CLIENT_FILES
     src/core/hooks/direct_input.cpp
     src/core/hooks/swap_chain.cpp
     src/game/patterns.cpp
+    src/sdk/patterns.cpp
     src/game/session_guard.cpp
     src/game/session_start.cpp
     ${AVATARMP_CLIENT_FEATURES}

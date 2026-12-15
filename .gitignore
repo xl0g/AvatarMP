@@ -49,3 +49,4 @@ code/launcher/update_url.txt
 
 # Server runtime: resource packages and keys
 .packages/
+__pycache__/

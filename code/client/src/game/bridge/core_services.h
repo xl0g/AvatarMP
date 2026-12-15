@@ -39,4 +39,7 @@ namespace AvatarMP::Game {
     void Attach(const CoreServices *services);
     // Main thread, every frame: the test switches and the live console.
     void PollFrame();
+    // The game module's address registry (sdk/patterns.h): its failure count, and their lines in
+    // `out` (cut to `size`).
+    int AddressFailures(char *out, size_t size);
 } // namespace AvatarMP::Game
