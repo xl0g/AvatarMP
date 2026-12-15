@@ -14,6 +14,9 @@
 #include "core/crash.h"
 #include "core/live_console.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/patterns.h"
+#include "sdk/spawn.h"
 
 #include <algorithm>
 #include <array>
@@ -92,8 +95,9 @@ namespace AvatarMP::Game {
 
         bool ReadPlace(uintptr_t agent, float position[3], float *heading) {
             __try {
-                std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
-                *heading = *reinterpret_cast<const float *>(agent + 0xA0);
+                const SDK::C_Agent *a = SDK::C_Agent::From(agent);
+                std::memcpy(position, &a->GetPosition(), 12);
+                *heading = a->GetHeading();
                 return std::isfinite(position[0]) && std::isfinite(position[1]) && std::isfinite(position[2]);
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -180,7 +184,6 @@ namespace AvatarMP::Game {
         // frame (the client agent's teleport apply, agent vfunc +0x190, 0x1437C3810), what it moves by itself
         // in a frame is the player's intent, sent to the server's order.
         std::atomic<bool> gPilot {false};
-        constexpr size_t kAgentPlaceSlot = 0x190;
         // The probe (main thread): bones' motion in the body, a second's mean, m/s.
         float gProbePose = -1.0f;
 
@@ -322,15 +325,16 @@ namespace AvatarMP::Game {
         // The local player's physics character: pc = *(*(*(agent+0x1A8)+0x40)+0xA8) (docs/re/human_capsule.md 1.2).
         // PhysChar::SetPosition(pc, feet, keepVertical, syncBody) is what the game's own local snap calls
         // (old 0x14381A3D7: (pc, pos, 1, 1)); the agent slot 0x190 does not move the local player.
-        constexpr uintptr_t kPhysCharVtableRva  = 0x60DBB48;
-        constexpr uintptr_t kPhysCharSetPosRva  = 0x3436280;
         uintptr_t LocalPhysChar(uintptr_t agent) {
+            const uintptr_t vtable = SDK::Addresses().PhysicsCharacter_Vtable;
+            if (!vtable) {
+                return 0;
+            }
             __try {
-                const uintptr_t base  = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
-                const uintptr_t comp  = state ? *reinterpret_cast<const uintptr_t *>(state + 0x40) : 0;
-                const uintptr_t pc    = comp ? *reinterpret_cast<const uintptr_t *>(comp + 0xA8) : 0;
-                return pc && *reinterpret_cast<const uintptr_t *>(pc) == base + kPhysCharVtableRva ? pc : 0;
+                const SDK::C_CharacterState *state = SDK::C_Agent::From(agent)->GetCharacterState();
+                const SDK::C_PhysicsComponent *comp = state ? state->GetPhysics() : nullptr;
+                const uintptr_t pc                  = comp ? comp->GetCharacter() : 0;
+                return pc && SDK::VtableOf(pc) == vtable ? pc : 0;
             }
             __except (AVATARMP_EXCEPT) {
                 return 0;
@@ -338,13 +342,13 @@ namespace AvatarMP::Game {
         }
 
         bool PutAgent(uintptr_t agent, const float *at, float heading) {
-            const uintptr_t pc = LocalPhysChar(agent);
-            if (!pc) {
+            const uintptr_t pc     = LocalPhysChar(agent);
+            const uintptr_t setPos = SDK::Addresses().PhysicsCharacter_SetPosition;
+            if (!pc || !setPos) {
                 return false;
             }
             __try {
-                const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-                reinterpret_cast<void(__fastcall *)(uintptr_t, const float *, bool, bool)>(base + kPhysCharSetPosRva)(pc, at, true, true);
+                SDK::Call<void(uintptr_t, const float *, bool, bool)>(setPos, pc, at, true, true);
             }
             __except (AVATARMP_EXCEPT) {
                 return false;
@@ -775,21 +779,13 @@ namespace AvatarMP::Game {
         }
 
         // Flight (docs/design/forms.md 3, static RE 2026-12-10; new-build RVAs).
-        constexpr uintptr_t kAgentFlightState = 0x1A0; // *(agent+0x1A0)+2: u8 flying (replicated to the client)
-        constexpr uintptr_t kFlightFlag       = 2;
-        constexpr uintptr_t kAgentNpc         = 0x690; // server NPC object
-        constexpr uintptr_t kNpcNavQuery      = 0x370; // its nav query: layer at +0x2438 (0 ground, 1 flying)
-        constexpr uintptr_t kRecordNavLayer   = 0xF8;  // the spawn record's layer, read by the move order
-        constexpr uintptr_t kSetNavLayerRva   = 0x1F658E0; // (navq, const int *layer)
-        constexpr uintptr_t kAgentToRecordRva = 0xD7A420;  // (agent) -> record
 
         // The client replica's flight flag held on every frame: replication may write it back to 0 for a
         // frame, and the client controller then leaves its "NPCFlyingUnMounted" context (TODO(live): needed?).
         void HoldReplicaFlying(uintptr_t replica) {
             __try {
-                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(replica + kAgentFlightState);
-                if (state) {
-                    *reinterpret_cast<uint8_t *>(state + kFlightFlag) = 1;
+                if (SDK::C_AgentStatus *status = SDK::C_Agent::From(replica)->GetStatus()) {
+                    status->SetFlying(1);
                 }
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1460,25 +1456,30 @@ namespace AvatarMP::Game {
         (void)heading;
         // As the take-off action's Update (0x141344050 old) switches an NPC to flight: the flight flag,
         // the nav layer 1 and the record's layer (docs/design/forms.md 3). Again whenever the flag dropped.
-        const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const uintptr_t setNavLayer = SDK::Addresses().NavQuery_SetLayer;
+        const uintptr_t toRecord    = SDK::Addresses().Agent_ToSpawnRecord;
+        if (!setNavLayer || !toRecord) {
+            return;
+        }
         __try {
-            const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + kAgentFlightState);
-            if (!state || *reinterpret_cast<const uint8_t *>(state + kFlightFlag) == 1) {
+            SDK::C_Agent *a              = SDK::C_Agent::From(agent);
+            SDK::C_AgentStatus *status   = a->GetStatus();
+            if (!status || status->IsFlying() == 1) {
                 return;
             }
-            *reinterpret_cast<uint8_t *>(state + kFlightFlag) = 1;
-            const int layer     = 1;
-            const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+            status->SetFlying(1);
+            const int layer  = 1;
+            SDK::C_Npc *npc  = a->GetNpc();
             if (npc) {
-                reinterpret_cast<void(__fastcall *)(uintptr_t, const int *)>(base + kSetNavLayerRva)(npc + kNpcNavQuery, &layer);
+                SDK::Call<void(uintptr_t, const int *)>(setNavLayer, SDK::AddressOf(npc->GetNavQuery()), &layer);
             }
-            const uintptr_t record = reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t)>(base + kAgentToRecordRva)(agent);
+            auto *record = SDK::At<SDK::C_SpawnRecord>(SDK::Call<uintptr_t(uintptr_t)>(toRecord, agent));
             if (record) {
-                *reinterpret_cast<int *>(record + kRecordNavLayer) = layer;
+                record->SetNavLayer(layer);
             }
             static int traces = 0;
             if (traces++ < 16) {
-                Core::Trace("forms: %p put in flight (npc %p, record %p)", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(npc), reinterpret_cast<void *>(record));
+                Core::Trace("forms: %p put in flight (npc %p, record %p)", reinterpret_cast<void *>(agent), static_cast<void *>(npc), static_cast<void *>(record));
             }
         }
         __except (AVATARMP_EXCEPT) {

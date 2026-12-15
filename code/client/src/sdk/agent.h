@@ -62,8 +62,8 @@ namespace AvatarMP::SDK {
         C_HitboxController *GetHitboxes() const {
             return m_pHitboxes;
         }
-        C_MovementComponent *GetMovement() const {
-            return m_pMovement;
+        C_AgentController *GetController() const {
+            return m_pController;
         }
         C_Faction *GetFaction() const {
             return m_pFaction;
@@ -171,7 +171,7 @@ namespace AvatarMP::SDK {
         C_MountComponent *m_pMount;                      // 0x278 - 0x280
         std::byte m_opaque0280[0x100];                   // 0x280 - 0x380
         C_HitboxController *m_pHitboxes;                 // 0x380 - 0x388
-        C_MovementComponent *m_pMovement;                // 0x388 - 0x390
+        C_AgentController *m_pController;                // 0x388 - 0x390
         std::byte m_opaque0390[0xF8];                    // 0x390 - 0x488
         C_Faction *m_pFaction;                           // 0x488 - 0x490
         std::byte m_opaque0490[0x49];                    // 0x490 - 0x4D9
@@ -225,7 +225,7 @@ namespace AvatarMP::SDK {
             static_assert(offsetof(C_Agent, m_pWeapons) == 0x250);
             static_assert(offsetof(C_Agent, m_pMount) == 0x278);
             static_assert(offsetof(C_Agent, m_pHitboxes) == 0x380);
-            static_assert(offsetof(C_Agent, m_pMovement) == 0x388);
+            static_assert(offsetof(C_Agent, m_pController) == 0x388);
             static_assert(offsetof(C_Agent, m_pFaction) == 0x488);
             static_assert(offsetof(C_Agent, m_bAllowFriendlyDamage) == 0x4D9);
             static_assert(offsetof(C_Agent, m_pPlayerExtension) == 0x688);

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 // Calls into the game (CLAUDE.md "SDK" rule 2): the signature is spelled once, as a function type,
@@ -17,6 +18,16 @@ namespace AvatarMP::SDK {
         template <typename R, typename... A>
         struct Invoker<R(A...)> {
             static R Invoke(uintptr_t address, A... args) {
+                // An address the registry could not check is 0: the call does nothing and returns
+                // zero, the feature's own fallback then sees a failure (never a jump to 0).
+                if (!address) {
+                    if constexpr (std::is_void_v<R>) {
+                        return;
+                    }
+                    else {
+                        return R {};
+                    }
+                }
                 return reinterpret_cast<R(__fastcall *)(A...)>(address)(args...);
             }
         };

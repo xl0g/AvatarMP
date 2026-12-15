@@ -4,36 +4,52 @@
 #include "types.h"
 
 namespace AvatarMP::SDK {
-    // agent+0x388: the agent's movement component (server: the path follower). While a move request
-    // runs, the follower puts the agent back on its own pose (+0x248 position, +0x254 heading) every
-    // tick (docs/re/player_state.md 0, docs/re/locomotion.md).
-    class C_MovementComponent {
+    // agent+0x388: the agent's controller. Server agents: the movement component / path follower
+    // (while a move request runs it puts the agent back on its own pose, +0x248 position, +0x254
+    // heading, every tick: docs/re/player_state.md 0, docs/re/locomotion.md). Client agents: the
+    // player/NPC controller (animation instance by vf+0x158, physics at +0x588).
+    class C_AgentController {
       public:
+        uintptr_t GetAgent() const {
+            return m_pAgent;
+        }
         void SetFollowerPose(const Vec3 &position) {
             m_followerPosition = position;
         }
         void SetFollowerHeading(float heading) {
             m_fFollowerHeading = heading;
         }
-        // vf+0xC8: (component, position, heading) places the agent at once (server).
+        // Client: the follower's physics (maps +0x80/+0x90, active key +0xA0). Another controller
+        // kind (an NPC with an activity) holds something else here: check it looks like a pointer.
+        uintptr_t GetPhysics() const {
+            return m_pPhysics;
+        }
+        // vf+0xC8 (server): places the agent at once.
         void Teleport(const float *position, float heading) {
             Call<void(uintptr_t, const float *, float)>(VirtualAt(this, 0xC8), AddressOf(this), position, heading);
         }
-        // vf+0x158: (component, out) the movement's current values (retarget's reads).
-        uintptr_t VirtualReadState() const {
-            return VirtualAt(this, 0x158);
+        // vf+0x158 (client): (controller, &scratch) -> the animation instance (as 0x143794420 gets it).
+        uintptr_t GetAnimationInstance() {
+            uint64_t scratch = 0;
+            return Call<uintptr_t(uintptr_t, uint64_t *)>(VirtualAt(this, 0x158), AddressOf(this), &scratch);
         }
 
       private:
         void *m_pVftable;                // 0x00 - 0x08
-        std::byte m_opaque0008[0x240];   // 0x08 - 0x248
-        Vec3 m_followerPosition;         // 0x248 - 0x254
-        float m_fFollowerHeading;        // 0x254 - 0x258
+        std::byte m_opaque0008[0x10];    // 0x08 - 0x18
+        uintptr_t m_pAgent;              // 0x18 - 0x20 the C_Agent it drives
+        std::byte m_opaque0020[0x228];   // 0x20 - 0x248
+        Vec3 m_followerPosition;         // 0x248 - 0x254 server
+        float m_fFollowerHeading;        // 0x254 - 0x258 server
+        std::byte m_opaque0258[0x330];   // 0x258 - 0x588
+        uintptr_t m_pPhysics;            // 0x588 - 0x590 client TODO: type
 
         static void AssertLayout() {
-            static_assert(offsetof(C_MovementComponent, m_followerPosition) == 0x248);
-            static_assert(offsetof(C_MovementComponent, m_fFollowerHeading) == 0x254);
+            static_assert(offsetof(C_AgentController, m_pAgent) == 0x18);
+            static_assert(offsetof(C_AgentController, m_followerPosition) == 0x248);
+            static_assert(offsetof(C_AgentController, m_fFollowerHeading) == 0x254);
+            static_assert(offsetof(C_AgentController, m_pPhysics) == 0x588);
         }
     };
-    static_assert(sizeof(C_MovementComponent) == 0x258); // the known prefix
+    static_assert(sizeof(C_AgentController) == 0x590); // the known prefix
 } // namespace AvatarMP::SDK

@@ -9,6 +9,10 @@
 
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/call.h"
+#include "sdk/guard.h"
+#include "sdk/patterns.h"
 
 #include <MinHook.h>
 
@@ -28,10 +32,6 @@ namespace AvatarMP::Game {
     namespace {
         // docs/re/play_as_human.md 11.
         constexpr uintptr_t kCharState     = 0x1A8; // agent -> char state
-        constexpr uintptr_t kPose          = 0x4F8; // char state -> bone matrices
-        constexpr uintptr_t kHolder        = 0x850; // agent: embedded object, vf0 -> skeleton holder
-        constexpr uintptr_t kSkeletonOfRva = 0x2D5E760; // (holder, 0) -> skeleton resource
-        constexpr uintptr_t kSectorScaleRva = 0x60C1C8C; // float: a sector unit in metres
 
         struct Pair {
             int source;
@@ -84,15 +84,12 @@ namespace AvatarMP::Game {
 
         // The skeleton's sorted {name id, bone} pairs (global name ids): where they are, or false.
         bool FindNameMap(uintptr_t agent, const int **pairs, uint32_t *count) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
-                const uintptr_t holderObject = agent + kHolder;
-                const auto vf0               = (*reinterpret_cast<uintptr_t(__fastcall *const *const *)(uintptr_t)>(holderObject))[0];
-                const uintptr_t holder       = vf0(holderObject);
+                const uintptr_t holder = SDK::C_Agent::From(agent)->GetSkeletonSource()->GetHolder();
                 if (!holder) {
                     return false;
                 }
-                const uintptr_t skeleton = reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t, uint32_t)>(base + kSkeletonOfRva)(holder, 0);
+                const uintptr_t skeleton = SDK::Call<uintptr_t(uintptr_t, uint32_t)>(SDK::Addresses().Skeleton_Of, holder, 0);
                 if (!skeleton) {
                     return false;
                 }
@@ -125,11 +122,10 @@ namespace AvatarMP::Game {
 
         // A bone's index by name, the game's own lookup (0x143DF0500 on the agent's pose), or -1.
         int BoneIndex(uintptr_t agent, const char *name) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
-                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + kCharState);
-                const uintptr_t pose  = state ? *reinterpret_cast<const uintptr_t *>(state + kPose) : 0;
-                return pose ? reinterpret_cast<int(__fastcall *)(uintptr_t, const char *)>(base + 0x3DF0500)(pose, name) : -1;
+                const uintptr_t state = SDK::AddressOf(SDK::C_Agent::From(agent)->GetCharacterState());
+                const uintptr_t pose  = state ? SDK::AddressOf(SDK::At<SDK::C_CharacterState>(state)->GetPose()) : 0;
+                return pose ? SDK::Call<int(uintptr_t, const char *)>(SDK::Addresses().Pose_BoneIndex, pose, name) : -1;
             }
             __except (AVATARMP_EXCEPT) {
                 return -1;
@@ -138,13 +134,10 @@ namespace AvatarMP::Game {
 
         // The skeleton's rest local transforms (*(res+0x2840), 4x4 per bone, 0x143D99AF0) as rotations.
         bool ReadRestMatrices(uintptr_t agent, std::vector<float> &out, uint32_t count) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             const float *rest    = nullptr;
             __try {
-                const uintptr_t holderObject = agent + kHolder;
-                const auto vf0               = (*reinterpret_cast<uintptr_t(__fastcall *const *const *)(uintptr_t)>(holderObject))[0];
-                const uintptr_t holder       = vf0(holderObject);
-                const uintptr_t skeleton     = holder ? reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t, uint32_t)>(base + kSkeletonOfRva)(holder, 0) : 0;
+                const uintptr_t holder = SDK::C_Agent::From(agent)->GetSkeletonSource()->GetHolder();
+                const uintptr_t skeleton     = holder ? SDK::Call<uintptr_t(uintptr_t, uint32_t)>(SDK::Addresses().Skeleton_Of, holder, 0) : 0;
                 rest                         = skeleton ? *reinterpret_cast<const float *const *>(skeleton + 0x2840) : nullptr;
             }
             __except (AVATARMP_EXCEPT) {
@@ -236,8 +229,8 @@ namespace AvatarMP::Game {
 
         bool ReadBones(uintptr_t agent, Bones &out, float sectorScale) {
             __try {
-                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + kCharState);
-                const uintptr_t pose  = state ? *reinterpret_cast<const uintptr_t *>(state + kPose) : 0;
+                const uintptr_t state = SDK::AddressOf(SDK::C_Agent::From(agent)->GetCharacterState());
+                const uintptr_t pose  = state ? SDK::AddressOf(SDK::At<SDK::C_CharacterState>(state)->GetPose()) : 0;
                 if (!pose) {
                     return false;
                 }
@@ -257,8 +250,6 @@ namespace AvatarMP::Game {
 
     // --- The animated pose: the animation instance's local pose after its evaluation ---
     namespace {
-        constexpr uintptr_t kEvalRva          = 0x18CDBB0; // (instance, frame, ...) per character, job thread
-        constexpr uint8_t kEvalStart[]        = {0x48, 0x8B, 0xC4, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00};
         // instance: {vec4* data; u32 count} each, per bone: +0x1410 translations, +0x1420 rotations
         // (unit quaternions, w first), +0x1430 scales (read live, 2026-11-27).
         constexpr uintptr_t kPoseRotations    = 0x1420;
@@ -553,8 +544,8 @@ namespace AvatarMP::Game {
         // An agent's drawn bone matrices (double-buffered: the pointer changes each frame).
         bool DrawnRaw(uintptr_t agent, const float **data, uint32_t *count) {
             __try {
-                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + kCharState);
-                const uintptr_t pose  = state ? *reinterpret_cast<const uintptr_t *>(state + kPose) : 0; // -> {float4x4 *; u32 count}
+                const uintptr_t state = SDK::AddressOf(SDK::C_Agent::From(agent)->GetCharacterState());
+                const uintptr_t pose  = state ? SDK::AddressOf(SDK::At<SDK::C_CharacterState>(state)->GetPose()) : 0; // -> {float4x4 *; u32 count}
                 *data                 = pose ? *reinterpret_cast<const float *const *>(pose) : nullptr;
                 *count                = pose ? *reinterpret_cast<const uint32_t *>(pose + 8) : 0;
                 return *data && *count && *count < 2048;
@@ -1019,8 +1010,6 @@ namespace AvatarMP::Game {
         std::atomic<bool> gServerFollow {false};     // retarget server on|off: the human's server agent placed on us
         std::atomic<bool> gHoldAim {true};          // retarget aim on|off: the NPC's aim/look vectors held ahead
 
-        constexpr uintptr_t kGraphEvalRva   = 0x18CDDC0; // (graph, context, pose = instance+0x11F0, ...)
-        constexpr uint8_t kGraphEvalStart[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x55, 0x53, 0x41, 0x56};
         constexpr uintptr_t kInstancePose   = 0x11F0;
         using GraphEval_t                   = char(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
         GraphEval_t GraphEval_original      = nullptr;
@@ -1394,13 +1383,8 @@ namespace AvatarMP::Game {
         // *(agent+0x388), virtual +0x158(controller, &out).
         uintptr_t InstanceOf(uintptr_t agent) {
             __try {
-                const uintptr_t controller = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
-                if (!controller) {
-                    return 0;
-                }
-                uint64_t out      = 0;
-                const auto getter = (*reinterpret_cast<uintptr_t(__fastcall *const *const *)(uintptr_t, uint64_t *)>(controller))[0x158 / 8];
-                return getter(controller, &out);
+                SDK::C_AgentController *controller = SDK::C_Agent::From(agent)->GetController();
+                return controller ? controller->GetAnimationInstance() : 0;
             }
             __except (AVATARMP_EXCEPT) {
                 return 0;
@@ -1436,7 +1420,7 @@ namespace AvatarMP::Game {
             }
             // The other way: an instance that points back at the agent or at its char state.
             uintptr_t state = 0;
-            ReadPointer(agent + kCharState, &state);
+            SDK::Try([&] { state = SDK::AddressOf(SDK::C_Agent::From(agent)->GetCharacterState()); });
             for (const uintptr_t instance : seen) {
                 for (uintptr_t offset = 0; offset < 0x3000; offset += 8) {
                     uintptr_t value = 0;
@@ -1469,15 +1453,10 @@ namespace AvatarMP::Game {
         // animation instance, the owner's entity matrix). The game puts the weapon entity at the owner's
         // weapon hand transform (instance+0x14C0, model space) times the entity matrix. For the hidden
         // Na'vi's weapon, the human's hand and entity are used instead.
-        constexpr uintptr_t kWeaponAttachRva = 0x413EAE0;
-        constexpr uint8_t kWeaponAttachStart[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x57, 0x48, 0x81, 0xEC, 0xD0, 0x00, 0x00, 0x00};
-        constexpr uintptr_t kHandTransformToRowsRva = 0x180E500; // (transform*, float[16] out)
-        constexpr uintptr_t kSetEntityMatrixRva     = 0x2E021C0; // (entity, const float[16])
         using WeaponAttach_t = void(__fastcall *)(uintptr_t, uintptr_t, const float *);
         WeaponAttach_t WeaponAttach_original = nullptr;
 
         bool AttachOnHuman(uintptr_t attach, uintptr_t humanAgent, uintptr_t humanInstance) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
                 if (*reinterpret_cast<const int *>(attach + 8) < 0) {
                     return false;
@@ -1487,8 +1466,8 @@ namespace AvatarMP::Game {
                     return false;
                 }
                 float hand[16] {}, entity[16] {}, world[16] {};
-                reinterpret_cast<float *(__fastcall *)(uintptr_t, float *)>(base + kHandTransformToRowsRva)(humanInstance + 0x14C0, hand);
-                std::memcpy(entity, reinterpret_cast<const void *>(humanAgent + 0x40), sizeof(entity));
+                SDK::Call<float *(uintptr_t, float *)>(SDK::Addresses().Transform_ToRows, humanInstance + 0x14C0, hand);
+                std::memcpy(entity, &SDK::C_Agent::From(humanAgent)->GetMatrix(), sizeof(entity));
                 const float scale = gWeaponOnHumanScale.load();
                 for (int k = 0; k < 12; ++k) {
                     if (k % 4 != 3) {
@@ -1500,7 +1479,7 @@ namespace AvatarMP::Game {
                         world[r * 4 + c] = hand[r * 4] * entity[c] + hand[r * 4 + 1] * entity[4 + c] + hand[r * 4 + 2] * entity[8 + c] + hand[r * 4 + 3] * entity[12 + c];
                     }
                 }
-                reinterpret_cast<void(__fastcall *)(uintptr_t, const float *)>(base + kSetEntityMatrixRva)(weapon, world);
+                SDK::Call<void(uintptr_t, const float *)>(SDK::Addresses().Entity_SetMatrix, weapon, world);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -1560,9 +1539,8 @@ namespace AvatarMP::Game {
 
         thread_local bool tNaviWeaponUpdate = false;
         void ProbeWeaponEntity(uintptr_t entity) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
-                const uintptr_t inst = reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t, uintptr_t)>(base + kSkeletonOfRva)(entity, 0);
+                const uintptr_t inst = SDK::Call<uintptr_t(uintptr_t, uintptr_t)>(SDK::Addresses().Skeleton_Of, entity, 0);
                 if (!inst) {
                     Core::Trace("retarget: weapon entity %p: no instance", reinterpret_cast<void *>(entity));
                     return;
@@ -1585,7 +1563,7 @@ namespace AvatarMP::Game {
         }
 
         void __fastcall SetEntityMatrixHook(uintptr_t entity, const float *m) {
-            if (tNaviWeaponUpdate && gWeaponProbe.load(std::memory_order_relaxed) && reinterpret_cast<uintptr_t>(_ReturnAddress()) == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x401DB3F) {
+            if (tNaviWeaponUpdate && gWeaponProbe.load(std::memory_order_relaxed) && reinterpret_cast<uintptr_t>(_ReturnAddress()) == SDK::Addresses().Weapon_UpdateSetMatrixReturn) {
                 static ULONGLONG at = 0;
                 if (GetTickCount64() - at > 3000) {
                     at = GetTickCount64();
@@ -1621,11 +1599,10 @@ namespace AvatarMP::Game {
 
         // Main thread, after the Na'vi's update: its weapon hand in the world, and the probe's report.
         void ProbeReadHand(uintptr_t agent, uintptr_t instance) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
                 float hand[16] {}, entity[16] {};
-                reinterpret_cast<float *(__fastcall *)(uintptr_t, float *)>(base + 0x180E500)(instance + 0x14C0, hand);
-                std::memcpy(entity, reinterpret_cast<const void *>(agent + 0x40), sizeof(entity));
+                SDK::Call<float *(uintptr_t, float *)>(SDK::Addresses().Transform_ToRows, instance + 0x14C0, hand);
+                std::memcpy(entity, &SDK::C_Agent::From(agent)->GetMatrix(), sizeof(entity));
                 for (int c = 0; c < 3; ++c) {
                     gProbeHand[c] = hand[12] * entity[c] + hand[13] * entity[4 + c] + hand[14] * entity[8 + c] + entity[12 + c];
                 }
@@ -1639,7 +1616,6 @@ namespace AvatarMP::Game {
                 return;
             }
             ProbeReadHand(agent, instance);
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             static ULONGLONG at = 0;
             const ULONGLONG now = GetTickCount64();
             if (now - at > 5000) {
@@ -1649,7 +1625,7 @@ namespace AvatarMP::Game {
                 for (auto &h : gProbeHits) {
                     if (h.caller) {
                         Core::Trace("retarget: probe: entity %p placed there by %llX, %u times", reinterpret_cast<void *>(h.entity),
-                            static_cast<unsigned long long>(h.caller - base + 0x140000000ull), h.count);
+                            static_cast<unsigned long long>(h.caller - SDK::GameBase() + 0x140000000ull), h.count);
                     }
                     h = {};
                 }
@@ -1659,8 +1635,6 @@ namespace AvatarMP::Game {
         // The weapon's update (0x14401D400) asks its owner's animation instance here (0x143F966A0, its only
         // caller) and places the weapon from that instance's weapon hand (+0x14C0) and world matrix. For the
         // hidden Na'vi's weapon, the human's instance is given: the weapon follows the human's hand.
-        constexpr uintptr_t kWeaponOwnerInstanceRva    = 0x3F966A0;
-        constexpr uint8_t kWeaponOwnerInstanceStart[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x48, 0x8B, 0x09};
         using WeaponOwnerInstance_t = uintptr_t(__fastcall *)(uintptr_t);
         WeaponOwnerInstance_t WeaponOwnerInstance_original = nullptr;
 
@@ -1820,15 +1794,13 @@ namespace AvatarMP::Game {
         // The held weapon's update (0x14401D400: weapon, ..., ...): *weapon is its owner agent, read for the
         // owner's render visibility (hidden owner: hidden weapon) and the hand to place it on. For the hidden
         // Na'vi's weapon, the human is its owner for the call.
-        constexpr uintptr_t kWeaponUpdateRva    = 0x401D400;
-        constexpr uint8_t kWeaponUpdateStart[] = {0x44, 0x88, 0x4C, 0x24, 0x20, 0x55, 0x56, 0x57, 0x48, 0x8D, 0xAC, 0x24, 0x60, 0xFF, 0xFF, 0xFF};
         using WeaponUpdate_t = void(__fastcall *)(uintptr_t *, uintptr_t, uint32_t, uint8_t);
         WeaponUpdate_t WeaponUpdate_original = nullptr;
 
         uint8_t *NaviBodyFlags(uintptr_t agent) {
             __try {
-                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
-                const uintptr_t rc     = holder ? *reinterpret_cast<const uintptr_t *>(holder + 8) : 0;
+                const uintptr_t holder = SDK::AddressOf(SDK::C_Agent::From(agent)->GetRenderHolder());
+                const uintptr_t rc     = holder ? SDK::At<SDK::C_RenderHolder>(holder)->GetRenderComponent() : 0;
                 return rc ? reinterpret_cast<uint8_t *>(rc + 0x84) : nullptr;
             }
             __except (AVATARMP_EXCEPT) {
@@ -1841,30 +1813,25 @@ namespace AvatarMP::Game {
         // instance's world. Once it has run, the matrix is set again: the weapon in the Na'vi's R_handWeapon space,
         // at the human's size, on the human's R_handWeapon (retarget switch weaponattach).
         std::atomic<bool> gWeaponAttach {true};
-        constexpr uintptr_t kBoneModelTransformRva = 0x180A660; // (pose, out, bone, instance, -1): a bone's model transform
-        constexpr uintptr_t kInstanceWorldRva      = 0x1859AF0; // (instance, out float[16]): the instance's world matrix
-        constexpr uintptr_t kWeaponRenderRva       = 0x3598EA0; // (*(weapon+0xA0)): the weapon's render component
         float gLastGrip[16] {};
         bool gHaveGrip = false;
         bool BoneModelRows(uintptr_t instance, int bone, float *rows) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             alignas(16) float t[16] {};
-            reinterpret_cast<void *(__fastcall *)(uintptr_t, float *, int, uintptr_t, int)>(base + kBoneModelTransformRva)(instance + 0x11F0, t, bone, instance, -1);
-            reinterpret_cast<float *(__fastcall *)(const float *, float *)>(base + kHandTransformToRowsRva)(t, rows);
+            SDK::Call<void *(uintptr_t, float *, int, uintptr_t, int)>(SDK::Addresses().Pose_BoneModelTransform, instance + 0x11F0, t, bone, instance, -1);
+            SDK::Call<float *(const float *, float *)>(SDK::Addresses().Transform_ToRows, t, rows);
             return std::isfinite(rows[12]) && std::isfinite(rows[13]) && std::isfinite(rows[14]);
         }
         bool WeaponOnHumanHand(uintptr_t *weapon, uintptr_t navi, uintptr_t human, int naviHand, int humanHand, float scale) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             if (!weapon[0x14]) {
                 return false; // no render component yet (the weapon being drawn): the getter reads through it
             }
             __try {
-                const uintptr_t rc = reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t)>(base + kWeaponRenderRva)(weapon[0x14]);
+                const uintptr_t rc = SDK::Call<uintptr_t(uintptr_t)>(SDK::Addresses().Weapon_RenderComponent, weapon[0x14]);
                 if (!rc) {
                     return false;
                 }
                 alignas(16) float a[16] {}, hn[16] {}, invHn[16] {}, g[16] {}, hh[16] {}, wh[64] {}, wn[64] {}, m[16] {};
-                reinterpret_cast<float *(__fastcall *)(const float *, float *)>(base + kHandTransformToRowsRva)(reinterpret_cast<const float *>(navi + 0x14C0), a);
+                SDK::Call<float *(const float *, float *)>(SDK::Addresses().Transform_ToRows, reinterpret_cast<const float *>(navi + 0x14C0), a);
                 if (BoneModelRows(navi, naviHand, hn) && MatInverseAffine(hn, invHn)) {
                     MatMul(a, invHn, g);
                     bool ok = true;
@@ -1879,7 +1846,7 @@ namespace AvatarMP::Game {
                 if (!gHaveGrip || !BoneModelRows(human, humanHand, hh)) {
                     return false;
                 }
-                reinterpret_cast<void *(__fastcall *)(uintptr_t, float *)>(base + kInstanceWorldRva)(human, wh);
+                SDK::Call<void *(uintptr_t, float *)>(SDK::Addresses().AnimInstance_World, human, wh);
                 std::memcpy(g, gLastGrip, sizeof(g));
                 for (int k = 0; k < 12; ++k) {
                     if (k % 4 != 3) {
@@ -1902,14 +1869,14 @@ namespace AvatarMP::Game {
                 static ULONGLONG at = 0;
                 if (GetTickCount64() - at > 3000) {
                     at = GetTickCount64();
-                    reinterpret_cast<void *(__fastcall *)(uintptr_t, float *)>(base + kInstanceWorldRva)(navi, wn);
+                    SDK::Call<void *(uintptr_t, float *)>(SDK::Addresses().AnimInstance_World, navi, wn);
                     float check[16];
                     MatMul(a, wn, check);
                     const float *was = reinterpret_cast<const float *>(reinterpret_cast<uintptr_t>(weapon) + 0x10);
                     Core::Trace("retarget: weapon attach: game %.2f %.2f %.2f, ours for the Na'vi %.2f %.2f %.2f, on the human %.2f %.2f %.2f (human world %.2f %.2f %.2f)", was[12], was[13], was[14],
                         check[12], check[13], check[14], m[12], m[13], m[14], wh[12], wh[13], wh[14]);
                 }
-                reinterpret_cast<void(__fastcall *)(uintptr_t, const float *)>(base + kSetEntityMatrixRva)(rc, m);
+                SDK::Call<void(uintptr_t, const float *)>(SDK::Addresses().Entity_SetMatrix, rc, m);
                 gWeaponInHandAt.store(GetTickCount64(), std::memory_order_relaxed);
                 return true;
             }
@@ -2017,15 +1984,13 @@ namespace AvatarMP::Game {
         // our placement it probes the ground from the server human's height and writes only y, so the human
         // dropped to the ground under us while we climbed and stepped on uneven ground (2026-12-10). Not run for
         // the followed human (controller+0x18 = its agent).
-        constexpr uintptr_t kGroundSnapRva        = 0x3B83D70;
-        constexpr uint8_t kGroundSnapStart[]      = {0x48, 0x8B, 0xC4, 0x55, 0x53, 0x56, 0x48, 0x8D, 0xA8, 0x88};
         using GroundSnap_t                        = void(__fastcall *)(uintptr_t, float, float, bool);
         GroundSnap_t GroundSnap_original          = nullptr;
         std::atomic<bool> gNoGroundSnap {true}; // retarget switch groundsnap off|on (off: not run for the human)
 
         uintptr_t ControllerAgent(uintptr_t controller) {
             __try {
-                return *reinterpret_cast<const uintptr_t *>(controller + 0x18);
+                return SDK::At<SDK::C_AgentController>(controller)->GetAgent();
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return 0;
@@ -2043,15 +2008,13 @@ namespace AvatarMP::Game {
         // The render component's visibility switch (0x142D23890(rc, visible)): climbing shows the local player's
         // body through it directly, past SetAgentVisible and the hidden check, and the hidden Na'vi showed as a
         // ghost while we climbed. Kept hidden while followed (not side by side).
-        constexpr uintptr_t kRenderVisibleRva     = 0x2D23890;
-        constexpr uint8_t kRenderVisibleStart[]   = {0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x44, 0x0F, 0xB6, 0x81, 0x84, 0x00, 0x00, 0x00};
         using RenderVisible_t                     = void(__fastcall *)(uintptr_t, bool);
         RenderVisible_t RenderVisible_original    = nullptr;
 
         uintptr_t RenderComponentOf(uintptr_t agent) {
             __try {
-                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
-                return holder ? *reinterpret_cast<const uintptr_t *>(holder + 8) : 0;
+                const uintptr_t holder = SDK::AddressOf(SDK::C_Agent::From(agent)->GetRenderHolder());
+                return holder ? SDK::At<SDK::C_RenderHolder>(holder)->GetRenderComponent() : 0;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return 0;
@@ -2074,17 +2037,15 @@ namespace AvatarMP::Game {
     } // namespace
 
     bool InitRetarget() {
-        const auto base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        for (const auto &[rva, start, size, detour, original, what] :
-            {std::tuple {kGroundSnapRva, kGroundSnapStart, sizeof(kGroundSnapStart), reinterpret_cast<void *>(&GroundSnapHook), reinterpret_cast<void **>(&GroundSnap_original), "replica ground snap"},
-                std::tuple {kRenderVisibleRva, kRenderVisibleStart, sizeof(kRenderVisibleStart), reinterpret_cast<void *>(&RenderVisibleHook), reinterpret_cast<void **>(&RenderVisible_original), "render visibility switch"}}) {
-            const auto at = base + rva;
-            const bool ok = std::memcmp(reinterpret_cast<const void *>(at), start, size) == 0 && MH_CreateHook(reinterpret_cast<void *>(at), detour, original) == MH_OK
+        for (const auto &[at, detour, original, what] :
+            {std::tuple {SDK::Addresses().NpcController_GroundSnap, reinterpret_cast<void *>(&GroundSnapHook), reinterpret_cast<void **>(&GroundSnap_original), "replica ground snap"},
+                std::tuple {SDK::Addresses().RenderComponent_SetVisible, reinterpret_cast<void *>(&RenderVisibleHook), reinterpret_cast<void **>(&RenderVisible_original), "render visibility switch"}}) {
+            const bool ok = at != 0 && MH_CreateHook(reinterpret_cast<void *>(at), detour, original) == MH_OK
                          && MH_EnableHook(reinterpret_cast<void *>(at)) == MH_OK;
             Core::Trace("retarget: %s at %p %s", what, reinterpret_cast<void *>(at), ok ? "hooked" : "NOT hooked");
         }
-        const auto target = base + kEvalRva;
-        if (std::memcmp(reinterpret_cast<const void *>(target), kEvalStart, sizeof(kEvalStart)) != 0) {
+        const auto target = SDK::Addresses().Animation_Evaluate;
+        if (target == 0) {
             Core::Trace("retarget: animation evaluation does not start as expected: not hooked");
             return false;
         }
@@ -2093,8 +2054,8 @@ namespace AvatarMP::Game {
             MH_EnableHook(reinterpret_cast<void *>(target));
         }
         Core::Trace("retarget: animation evaluation at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
-        const auto graphEval = base + kGraphEvalRva;
-        if (std::memcmp(reinterpret_cast<const void *>(graphEval), kGraphEvalStart, sizeof(kGraphEvalStart)) != 0) {
+        const auto graphEval = SDK::Addresses().Animation_GraphEvaluate;
+        if (graphEval == 0) {
             Core::Trace("retarget: graph evaluation does not start as expected: not hooked");
             return false;
         }
@@ -2103,30 +2064,30 @@ namespace AvatarMP::Game {
             MH_EnableHook(reinterpret_cast<void *>(graphEval));
         }
         Core::Trace("retarget: graph evaluation at %p hooked: %s", reinterpret_cast<void *>(graphEval), graphStatus == MH_OK ? "yes" : "no");
-        const auto weaponAttach = base + kWeaponAttachRva;
-        if (std::memcmp(reinterpret_cast<const void *>(weaponAttach), kWeaponAttachStart, sizeof(kWeaponAttachStart)) == 0) {
+        const auto weaponAttach = SDK::Addresses().Weapon_Attach;
+        if (weaponAttach != 0) {
             const MH_STATUS weaponStatus = MH_CreateHook(reinterpret_cast<void *>(weaponAttach), reinterpret_cast<void *>(&WeaponAttachHook), reinterpret_cast<void **>(&WeaponAttach_original));
             if (weaponStatus == MH_OK) {
                 MH_EnableHook(reinterpret_cast<void *>(weaponAttach));
             }
             Core::Trace("retarget: weapon attach at %p hooked: %s", reinterpret_cast<void *>(weaponAttach), weaponStatus == MH_OK ? "yes" : "no");
-            const auto update = base + kWeaponUpdateRva;
-            if (std::memcmp(reinterpret_cast<const void *>(update), kWeaponUpdateStart, sizeof(kWeaponUpdateStart)) == 0) {
+            const auto update = SDK::Addresses().Weapon_Update;
+            if (update != 0) {
                 const MH_STATUS updateStatus = MH_CreateHook(reinterpret_cast<void *>(update), reinterpret_cast<void *>(&WeaponUpdateHook), reinterpret_cast<void **>(&WeaponUpdate_original));
                 if (updateStatus == MH_OK) {
                     MH_EnableHook(reinterpret_cast<void *>(update));
                 }
                 Core::Trace("retarget: weapon update at %p hooked: %s", reinterpret_cast<void *>(update), updateStatus == MH_OK ? "yes" : "no");
             }
-            const auto owner = base + kWeaponOwnerInstanceRva;
-            if (std::memcmp(reinterpret_cast<const void *>(owner), kWeaponOwnerInstanceStart, sizeof(kWeaponOwnerInstanceStart)) == 0) {
+            const auto owner = SDK::Addresses().Weapon_OwnerInstance;
+            if (owner != 0) {
                 const MH_STATUS ownerStatus = MH_CreateHook(reinterpret_cast<void *>(owner), reinterpret_cast<void *>(&WeaponOwnerInstanceHook), reinterpret_cast<void **>(&WeaponOwnerInstance_original));
                 if (ownerStatus == MH_OK) {
                     MH_EnableHook(reinterpret_cast<void *>(owner));
                 }
                 Core::Trace("retarget: weapon owner instance at %p hooked: %s", reinterpret_cast<void *>(owner), ownerStatus == MH_OK ? "yes" : "no");
             }
-            const auto setMatrix = base + 0x2E021C0;
+            const auto setMatrix = SDK::Addresses().Entity_SetMatrix;
             const MH_STATUS setStatus = MH_CreateHook(reinterpret_cast<void *>(setMatrix), reinterpret_cast<void *>(&SetEntityMatrixHook), reinterpret_cast<void **>(&SetEntityMatrix_original));
             if (setStatus == MH_OK) {
                 MH_EnableHook(reinterpret_cast<void *>(setMatrix));
@@ -2167,10 +2128,9 @@ namespace AvatarMP::Game {
         // What 0x143DC1410(physics, false) does, with the bounded lookup above: the active key's bodies
         // (maps +0x90 and +0x80, key +0xA0), each taken out by 0x143430770.
         void DisablePhantoms(uintptr_t agent) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
-                const uintptr_t controller = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
-                const uintptr_t physics    = controller ? *reinterpret_cast<const uintptr_t *>(controller + 0x588) : 0;
+                const uintptr_t controller = SDK::AddressOf(SDK::C_Agent::From(agent)->GetController());
+                const uintptr_t physics    = controller ? SDK::At<SDK::C_AgentController>(controller)->GetPhysics() : 0;
                 // Another controller kind (an NPC with an activity: the mechanic) has something else
                 // there (seen: 0xB446226A): only a heap object pointer is read.
                 if (!(physics > 0x10000000 && (physics & 7) == 0 && physics < 0x7FFFFFFFFFFFull)) {
@@ -2180,8 +2140,7 @@ namespace AvatarMP::Game {
                 if (key == 0xFFFFFFFFu) {
                     return;
                 }
-                using TakeOut_t = void(__fastcall *)(uintptr_t);
-                const auto takeOut = reinterpret_cast<TakeOut_t>(base + 0x3430770);
+                const uintptr_t takeOut = SDK::Addresses().Physics_TakeOut;
                 for (const uintptr_t map : {physics + 0x90, physics + 0x80}) {
                     const int entry = FindPhysicsKey(map, key);
                     if (entry < 0) {
@@ -2191,7 +2150,7 @@ namespace AvatarMP::Game {
                     const uintptr_t *body = *reinterpret_cast<uintptr_t *const *>(list);
                     const uint32_t bodies = *reinterpret_cast<const uint32_t *>(list + 8);
                     for (uint32_t b = 0; body && b < bodies && b < 64; ++b) {
-                        takeOut(body[b]);
+                        SDK::Call<void(uintptr_t)>(takeOut, body[b]);
                     }
                 }
             }
@@ -2206,9 +2165,8 @@ namespace AvatarMP::Game {
         std::atomic<bool> gHideByCheck {true}; // retarget switch hidecheck on|off
 
         void HideAgent(uintptr_t agent, bool hidden) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
-                reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t)>(base + 0x3819830)(agent, hidden ? 0 : 1);
+                SDK::Call<void(uintptr_t, uint8_t)>(SDK::Addresses().Agent_SetVisible, agent, hidden ? 0 : 1);
             }
             __except (AVATARMP_EXCEPT) {
             }
@@ -2217,18 +2175,17 @@ namespace AvatarMP::Game {
         // What hangs from the Na'vi's body (its weapon: the render component's attached children, *(rc+0x2D8))
         // shown again after the whole Na'vi was hidden: the weapon is held by the human (weaponhand).
         void ShowAttached(uintptr_t agent) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
-                const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
-                const uintptr_t rc     = holder ? *reinterpret_cast<const uintptr_t *>(holder + 8) : 0;
+                const uintptr_t holder = SDK::AddressOf(SDK::C_Agent::From(agent)->GetRenderHolder());
+                const uintptr_t rc     = holder ? SDK::At<SDK::C_RenderHolder>(holder)->GetRenderComponent() : 0;
                 const uintptr_t list   = rc ? *reinterpret_cast<const uintptr_t *>(rc + 0x2D8) : 0;
                 if (!list || *reinterpret_cast<const int *>(list + 0x3C) == 3) {
                     return;
                 }
-                const auto show = reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t, uint8_t)>(base + 0x2E011C0);
+                const uintptr_t show = SDK::Addresses().RenderNode_Show;
                 uintptr_t child = *reinterpret_cast<const uintptr_t *>(list + 0x30);
                 for (int i = 0; child && i < 32; ++i) {
-                    show(child, 1, 0);
+                    SDK::Call<void(uintptr_t, uint8_t, uint8_t)>(show, child, 1, 0);
                     child = *reinterpret_cast<const uintptr_t *>(child + 0x18);
                 }
             }
@@ -2301,7 +2258,7 @@ namespace AvatarMP::Game {
             };
             __try {
                 float entity[16];
-                std::memcpy(entity, reinterpret_cast<const void *>(agent + 0x40), sizeof(entity));
+                std::memcpy(entity, &SDK::C_Agent::From(agent)->GetMatrix(), sizeof(entity));
                 const bool bendFix = gBendFix.load();
                 if (bendFix) {
                     PrepareBends(agent, instance);
@@ -2360,8 +2317,8 @@ namespace AvatarMP::Game {
         uintptr_t NpcVariable(uintptr_t agent, const char *name) {
             const size_t length = std::strlen(name);
             __try {
-                const uintptr_t x    = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
-                const uintptr_t set  = x ? *reinterpret_cast<const uintptr_t *>(x + 0x508) : 0;
+                const uintptr_t x    = SDK::AddressOf(SDK::C_Agent::From(agent)->GetCharacterState());
+                const uintptr_t set  = x ? SDK::At<SDK::C_CharacterState>(x)->GetAnimationManager() : 0;
                 const uintptr_t vars = set ? *reinterpret_cast<const uintptr_t *>(set + 0x18) : 0;
                 if (!vars) {
                     return 0;
@@ -2416,8 +2373,8 @@ namespace AvatarMP::Game {
 
         bool ReadPlace(uintptr_t agent, float position[3], float *heading) {
             __try {
-                std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), 12);
-                *heading = *reinterpret_cast<const float *>(agent + 0xA0);
+                std::memcpy(position, &SDK::C_Agent::From(agent)->GetPosition(), 12);
+                *heading = SDK::C_Agent::From(agent)->GetHeading();
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -2580,8 +2537,8 @@ namespace AvatarMP::Game {
         bool HookSimUpdate() {
             static int state = 0;
             if (state == 0) {
-                const auto target = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0x2C38C40;
-                const bool ok = MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<void *>(&SimUpdateHook), reinterpret_cast<void **>(&SimUpdate_original)) == MH_OK
+                const auto target = SDK::Addresses().Simulation_Update;
+                const bool ok = target && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<void *>(&SimUpdateHook), reinterpret_cast<void **>(&SimUpdate_original)) == MH_OK
                                 && MH_EnableHook(reinterpret_cast<void *>(target)) == MH_OK;
                 state = ok ? 1 : 2;
                 Core::Trace("retarget: sim update hooked: %s", ok ? "yes" : "no");
@@ -2593,11 +2550,10 @@ namespace AvatarMP::Game {
     // Test: the objects attached to an agent's render component (*(rc+0x2D8) list, as ShowAttached walks):
     // listed, or one of them shown or hidden (index, 0x2E011C0).
     int AttachedObjects(uintptr_t agent, int index, int show, uintptr_t *out, int max) {
-        const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         int n = 0;
         __try {
-            const uintptr_t holder = *reinterpret_cast<const uintptr_t *>(agent + 0x9E0);
-            const uintptr_t rc     = holder ? *reinterpret_cast<const uintptr_t *>(holder + 8) : 0;
+            const uintptr_t holder = SDK::AddressOf(SDK::C_Agent::From(agent)->GetRenderHolder());
+            const uintptr_t rc     = holder ? SDK::At<SDK::C_RenderHolder>(holder)->GetRenderComponent() : 0;
             const uintptr_t list   = rc ? *reinterpret_cast<const uintptr_t *>(rc + 0x2D8) : 0;
             if (!list) {
                 return -1;
@@ -2609,7 +2565,7 @@ namespace AvatarMP::Game {
                 }
                 ++n;
                 if (i == index && show >= 0) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t, uint8_t)>(base + 0x2E011C0)(child, static_cast<uint8_t>(show), 0);
+                    SDK::Call<void(uintptr_t, uint8_t, uint8_t)>(SDK::Addresses().RenderNode_Show, child, static_cast<uint8_t>(show), 0);
                 }
                 child = *reinterpret_cast<const uintptr_t *>(child + 0x18);
             }
@@ -2643,8 +2599,7 @@ namespace AvatarMP::Game {
             Core::Trace("retarget: skeleton overlay: switch %d, target %p", gSkeletonOverlay.load(), reinterpret_cast<void *>(gTargetForFollow));
             return 0;
         }
-        const uintptr_t base    = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        const float sectorScale = *reinterpret_cast<const float *>(base + kSectorScaleRva);
+        const float sectorScale = *reinterpret_cast<const float *>(SDK::Addresses().SectorScale);
         Bones bones {};
         if (!ReadBones(gTargetForFollow, bones, sectorScale)) {
             Core::Trace("retarget: skeleton overlay: bones of %p not read", reinterpret_cast<void *>(gTargetForFollow));
@@ -2664,8 +2619,7 @@ namespace AvatarMP::Game {
         if (!agent) {
             return 0.0f;
         }
-        const uintptr_t base    = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        const float sectorScale = *reinterpret_cast<const float *>(base + kSectorScaleRva);
+        const float sectorScale = *reinterpret_cast<const float *>(SDK::Addresses().SectorScale);
         Bones bones {};
         if (!ReadBones(agent, bones, sectorScale)) {
             return 0.0f;
@@ -3352,14 +3306,13 @@ namespace AvatarMP::Game {
 
     namespace {
         bool BoneWorldRows(uintptr_t agent, uintptr_t instance, int bone, float *world) {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             __try {
                 alignas(16) float model[16] {}, root[16] {};
                 if (instance) {
-                    reinterpret_cast<void *(__fastcall *)(uintptr_t, float *)>(base + kInstanceWorldRva)(instance, root);
+                    SDK::Call<void *(uintptr_t, float *)>(SDK::Addresses().AnimInstance_World, instance, root);
                 }
                 else {
-                    std::memcpy(root, reinterpret_cast<const void *>(agent + 0x40), sizeof(root)); // the entity's matrix
+                    std::memcpy(root, &SDK::C_Agent::From(agent)->GetMatrix(), sizeof(root)); // the entity's matrix
                 }
                 if (bone >= 0 && instance && BoneModelRows(instance, bone, model)) {
                     MatMul(model, root, world);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "call.h"
 #include "types.h"
 
 // The agent's components this client reaches but whose layouts are not modeled yet: each is a typed
@@ -82,6 +83,13 @@ namespace AvatarMP::SDK {
 
     // agent+0x850: embedded; its vf0 gives the skeleton holder.
     class C_SkeletonSource {
+      public:
+        // vf+0x00: the skeleton holder (SDK::Addresses().Skeleton_Of takes it), or 0.
+        uintptr_t GetHolder() {
+            return Call<uintptr_t(uintptr_t)>(VirtualAt(this, 0x0), AddressOf(this));
+        }
+
+      private:
         void *m_pVftable; // 0x00 - 0x08
     };
     static_assert(sizeof(C_SkeletonSource) == 0x8);

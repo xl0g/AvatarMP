@@ -21,6 +21,32 @@ namespace AvatarMP::SDK {
         }
     };
 
+    // character state +0x4F8: the drawn pose (double-buffered: the matrices pointer changes each
+    // frame), its sector at +0x74.
+    class C_Pose {
+      public:
+        const Matrix44 *GetMatrices() const {
+            return m_pMatrices;
+        }
+        uint32_t GetCount() const {
+            return m_nCount;
+        }
+        int16_t GetSector(int axis) const {
+            return m_sector[axis];
+        }
+
+      private:
+        const Matrix44 *m_pMatrices;     // 0x00 - 0x08 model space, one per bone
+        uint32_t m_nCount;               // 0x08 - 0x0C
+        std::byte m_opaque000C[0x68];    // 0x0C - 0x74
+        int16_t m_sector[3];             // 0x74 - 0x7A in sector units (SDK::Addresses().SectorScale)
+
+        static void AssertLayout() {
+            static_assert(offsetof(C_Pose, m_nCount) == 0x8);
+            static_assert(offsetof(C_Pose, m_sector) == 0x74);
+        }
+    };
+
     // agent+0x1A8: the character/locomotion state (getter 0x14377A3A0 = mov rax,[rcx+1A8h]).
     // docs/re/play_as_human.md 11, docs/re/locomotion.md.
     class C_CharacterState {
@@ -40,7 +66,7 @@ namespace AvatarMP::SDK {
         void SetStance(int32_t stance) {
             m_nStance = stance;
         }
-        const Matrix44 *GetPose() const {
+        C_Pose *GetPose() const {
             return m_pPose;
         }
         uintptr_t GetAnimationManager() const {
@@ -58,7 +84,7 @@ namespace AvatarMP::SDK {
         std::byte m_opaque00E0[0x18];         // 0xE0 - 0xF8
         int32_t m_nStance;                    // 0xF8 - 0xFC 2 crouched
         std::byte m_opaque00FC[0x3FC];        // 0xFC - 0x4F8
-        const Matrix44 *m_pPose;              // 0x4F8 - 0x500 bone matrices (model space)
+        C_Pose *m_pPose;                      // 0x4F8 - 0x500 the drawn pose
         std::byte m_opaque0500[0x8];          // 0x500 - 0x508
         uintptr_t m_pAnimationManager;        // 0x508 - 0x510 NPC animation variables (+0x18) TODO: type
 
