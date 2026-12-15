@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "avatarmp": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["tools/mcp/avatarmp_mcp/server.py"],
+      "env": {
+        "AVATARMP_REPO": "/home/x0g/Documents/AvatarMP-review",
+        "AVATARMP_SERVER_FIFO": "",
+        "AVATARMP_SERVER_LOG": "",
+        "AVATARMP_GAME_WINDOW": ""
+      }
+    }
+  }
+}
