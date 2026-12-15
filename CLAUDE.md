@@ -51,6 +51,25 @@ scripts/deploy_game.sh                                     # copies to the game;
 - `scripts/test_session.sh [phase...]`: one game session through every phase, observer-side
   checks per phase, regressions against `tests/baseline/` and the must-pass checks.
 
+## Game SDK and addresses (non-negotiable)
+
+- **No loose offsets in game code.** A game object's layout lives in a typed class in
+  `code/client/src/sdk/` (`C_Agent`, `C_MountComponent`, `C_SpawnRecord`...): private members with
+  offset comments (`// 0x94 - 0xA0`), unknown bytes as `m_opaqueNNNN[]` pads, `static_assert` of every
+  member's offset and of the known size. Call sites use the accessors, never `ptr + 0x...`. A new
+  field goes into its class first; no doxygen, no vtable-index comments (CLAUDE.md of MafiaMP's SDK style).
+- **Every game address is in `sdk/addresses.inl`** (CODE with its first bytes, DATA, VTABLE, PATTERN
+  with its expected RVA), resolved and checked once at load (`SDK::Addresses()`). No RVA constant,
+  `GetModuleHandleW(nullptr) + 0x...` or `FindPattern` in feature code. A failed entry is 0: test it
+  and turn the feature off; call through `SDK::Call<Sig>` (a no-op on 0) or `SDK::VirtualAt`.
+- A failure shows at startup: `sdk: <module>: Name (0x14...): why` in the trace, the `sdk.addresses`
+  check, and a red notice in the world. On a game update: `python3 tools/re/port.py --registry
+  [--write]`, then `python3 tools/re/registry_signatures.py <dump> --write` (fills empty
+  signatures, reports mismatches) and raise `kGameVersion`.
+- Still to move (call sites not migrated yet, their addresses already checked in the registry):
+  `game/guest_movement.cpp`, `features/player/player_native.cpp`; raw RVAs remain in weapons,
+  appearance, player_clone, asset_override, session_start, guest_requests, hud, live_console...
+
 ## Reverse engineering
 
 - Ghidra project `_external/ghidra/avatar`, program `/afop_dump.exe` (runtime dump, image base
