@@ -39,6 +39,10 @@ namespace AvatarMP::SDK {
     // its partner (replicated to the clients).
     class C_MountComponent {
       public:
+        // The agent it belongs to (a server MC; a client MC does not point back).
+        uintptr_t GetAgent() const {
+            return m_pAgent;
+        }
         const Guid &GetPartnerGuid() const {
             return m_partner;
         }
@@ -66,7 +70,8 @@ namespace AvatarMP::SDK {
 
       private:
         void *m_pVftable;                  // 0x00 - 0x08
-        std::byte m_opaque0008[0x10];      // 0x08 - 0x18
+        uintptr_t m_pAgent;                // 0x08 - 0x10
+        std::byte m_opaque0010[0x8];       // 0x10 - 0x18
         Guid m_partner;                    // 0x18 - 0x28
         C_Entity *m_pPartner;              // 0x28 - 0x30
         int32_t m_nType;                   // 0x30 - 0x34
@@ -77,6 +82,7 @@ namespace AvatarMP::SDK {
         S_OwnedMount m_owned[2];           // 0x238 - 0x2D8 by type: 0 ikran, 1 direhorse
 
         static void AssertLayout() {
+            static_assert(offsetof(C_MountComponent, m_pAgent) == 0x08);
             static_assert(offsetof(C_MountComponent, m_partner) == 0x18);
             static_assert(offsetof(C_MountComponent, m_pPartner) == 0x28);
             static_assert(offsetof(C_MountComponent, m_nType) == 0x30);

@@ -52,27 +52,34 @@ namespace AvatarMP::SDK {
     // character state +0x48 (flying) / +0x50 (on the ground): the riding state (docs/re/mounts.md).
     class C_RidingState {
       public:
+        uint8_t GetRiding() const {
+            return m_bRiding;
+        }
         void SetRiding(uint8_t value) {
             m_bRiding = value;
         }
-        // The mount part, bytes +0x80..+0xCF (replicated in the riding block).
+        // The mount part, 0x50 bytes from +0x80 (m_mountHead and m_mountMatrix; the riding block's).
         std::byte *GetMountPart() {
-            return m_mountPart;
+            return m_mountHead;
         }
-        // Within the mount part: the mount's entity matrix (+0x90).
+        const Matrix44 &GetMountMatrix() const {
+            return m_mountMatrix;
+        }
         void SetMountMatrix(const Matrix44 &matrix) {
-            std::memcpy(m_mountPart + 0x10, &matrix, sizeof(matrix));
+            m_mountMatrix = matrix;
         }
 
       private:
         std::byte m_opaque0000[0x4];     // 0x00 - 0x04
         uint8_t m_bRiding;               // 0x04 - 0x05
         std::byte m_opaque0005[0x7B];    // 0x05 - 0x80
-        std::byte m_mountPart[0x50];     // 0x80 - 0xD0 (+0x90: the mount's matrix)
+        std::byte m_mountHead[0x10];     // 0x80 - 0x90
+        Matrix44 m_mountMatrix;          // 0x90 - 0xD0 the mount's entity matrix (row 3, +0xC0: where the context puts it)
 
         static void AssertLayout() {
             static_assert(offsetof(C_RidingState, m_bRiding) == 0x4);
-            static_assert(offsetof(C_RidingState, m_mountPart) == 0x80);
+            static_assert(offsetof(C_RidingState, m_mountHead) == 0x80);
+            static_assert(offsetof(C_RidingState, m_mountMatrix) == 0x90);
         }
     };
     static_assert(sizeof(C_RidingState) == 0xD0); // the known prefix

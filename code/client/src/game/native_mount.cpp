@@ -6,6 +6,9 @@
 
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/call.h"
+#include "sdk/patterns.h"
 
 #include <atomic>
 #include <cstring>
@@ -21,42 +24,6 @@ namespace AvatarMP::Game::NativeMount {
 
         // RVAs of this build (docs/re/guest_requests_mounts.md 6, mounts.md 8) and their first bytes
         // (read in afop_dump.exe).
-        constexpr uintptr_t kMountUpRequestRva = 0xB3F000;
-        constexpr uintptr_t kDismountRequestRva = 0xB3E550;
-        constexpr uintptr_t kAssignRva          = 0xA8F830;
-        constexpr uintptr_t kReleaseRva         = 0xBD5DA0;
-        constexpr uintptr_t kAgentToRecordRva   = 0xD7A420;
-        constexpr uintptr_t kIsMountedRva       = 0x28F7CF0;
-        constexpr uintptr_t kMountUpRva         = 0xB7C290;
-        constexpr uintptr_t kRidingRecvRva      = 0x1084A00;
-        constexpr uintptr_t kFlyingRecvRva      = 0x10825D0;
-
-        struct Prologue {
-            const char *name;
-            uintptr_t rva;
-            const char *bytes;
-            size_t size;
-        };
-        const Prologue kPrologues[] = {
-            {"MountUpRequest", kMountUpRequestRva, "\x40\x57\x48\x83\xEC\x20\x48\x8B\xF9\x48\x8B\x49\x08", 13},
-            {"DismountRequest", kDismountRequestRva, "\x40\x53\x48\x83\xEC\x20\x48\x8B\xD9\x48\x8B\x49\x08", 13},
-            {"AssignOwnedMount", kAssignRva, "\x40\x53\x55\x41\x56\x48\x83\xEC\x40\x4C\x8B\xF2", 12},
-            {"ReleaseSlot", kReleaseRva, "\x40\x56\x57\x41\x56\x48\x83\xEC\x30\x48\x8B\xF9\x4C\x8B\xF2", 15},
-            {"AgentToRecord", kAgentToRecordRva, "\x48\x8B\x81\xC0\x0A\x00\x00\x48\x85\xC0", 10},
-            {"IsMounted", kIsMountedRva, "\x48\x8B\x41\x18\x48\x39\x05", 7},
-            {"MountUp", kMountUpRva, "\x40\x53\x55\x56\x57\x41\x56\x41\x57\x48\x83\xEC\x58\x41", 14},
-            {"RidingRecv", kRidingRecvRva, "\x48\x8B\xC4\x48\x89\x58\x18\x48\x89\x68\x20\x56\x57\x41\x55", 15},
-            {"FlyingRecv", kFlyingRecvRva, "\x4C\x8B\xDC\x49\x89\x5B\x18\x49\x89\x6B\x20\x56\x57\x41\x54", 15},
-        };
-
-        bool PrologueIs(uintptr_t address, const char *bytes, size_t size) {
-            __try {
-                return std::memcmp(reinterpret_cast<const void *>(address), bytes, size) == 0;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {
-                return false;
-            }
-        }
 
         using ByMc_t       = void(__fastcall *)(uintptr_t);
         using IsMounted_t  = bool(__fastcall *)(uintptr_t);
@@ -66,15 +33,15 @@ namespace AvatarMP::Game::NativeMount {
         using MountUp_t    = void(__fastcall *)(uintptr_t, uintptr_t, const int *);
 
         template <typename T>
-        T Fn(uintptr_t rva) {
-            return reinterpret_cast<T>(gBase + rva);
+        T Fn(uintptr_t address) {
+            return reinterpret_cast<T>(address);
         }
 
         // The agent's server (or client) mounting component, checked against its agent.
         uintptr_t McOf(uintptr_t agent) {
             __try {
-                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(agent + 0x278);
-                return mc && *reinterpret_cast<const uintptr_t *>(mc + 8) == agent ? mc : 0;
+                const SDK::C_MountComponent *mc = SDK::C_Agent::From(agent)->GetMount();
+                return mc && mc->GetAgent() == agent ? SDK::AddressOf(mc) : 0;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return 0;
@@ -87,11 +54,16 @@ namespace AvatarMP::Game::NativeMount {
             return gUsable;
         }
         gResolved = true;
-        gBase     = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        gBase     = SDK::GameBase();
         gUsable   = true;
-        for (const auto &prologue : kPrologues) {
-            if (!PrologueIs(gBase + prologue.rva, prologue.bytes, prologue.size)) {
-                Core::Trace("ride: %s at %p does not have its expected first bytes: native mounts off", prologue.name, reinterpret_cast<void *>(gBase + prologue.rva));
+        const SDK::Patterns &addresses = SDK::Addresses();
+        const std::pair<const char *, uintptr_t> steps[] = {{"MountUpRequest", addresses.Mount_UpRequest}, {"DismountRequest", addresses.Mount_DismountRequest},
+            {"AssignOwnedMount", addresses.Mount_AssignOwned}, {"ReleaseSlot", addresses.Mount_ReleaseSlot}, {"AgentToRecord", addresses.Agent_ToSpawnRecord},
+            {"IsMounted", addresses.Mount_IsMounted}, {"MountUp", addresses.Mount_Up}, {"RidingRecv", addresses.Block_RidingReceive},
+            {"FlyingRecv", addresses.Block_FlyingReceive}};
+        for (const auto &[name, address] : steps) {
+            if (!address) {
+                Core::Trace("ride: %s not found (sdk.addresses): native mounts off", name);
                 gUsable = false;
             }
         }
@@ -123,12 +95,12 @@ namespace AvatarMP::Game::NativeMount {
 
     bool ReadGuid(uintptr_t agent, uint64_t guid[2]) {
         __try {
-            const uintptr_t id = *reinterpret_cast<const uintptr_t *>(agent + 0x28);
+            const SDK::C_Entity *id = SDK::C_Agent::From(agent)->GetEntity();
             if (!id) {
                 return false;
             }
-            guid[0] = *reinterpret_cast<const uint64_t *>(id + 0x18);
-            guid[1] = *reinterpret_cast<const uint64_t *>(id + 0x20);
+            guid[0] = id->GetGuid().low;
+            guid[1] = id->GetGuid().high;
             return true;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -138,8 +110,8 @@ namespace AvatarMP::Game::NativeMount {
 
     int OwnType(uintptr_t mount) {
         __try {
-            const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(mount + 0x278);
-            return mc ? *reinterpret_cast<const int *>(mc + 0x34) : -2;
+            const SDK::C_MountComponent *mc = SDK::C_Agent::From(mount)->GetMount();
+            return mc ? mc->GetOwnType() : -2;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
             return -2;
@@ -152,7 +124,7 @@ namespace AvatarMP::Game::NativeMount {
                 return false;
             }
             __try {
-                return Fn<IsMounted_t>(kIsMountedRva)(mc);
+                return Fn<IsMounted_t>(SDK::Addresses().Mount_IsMounted)(mc);
             }
             __except (AVATARMP_EXCEPT) {
                 return false;
@@ -161,7 +133,7 @@ namespace AvatarMP::Game::NativeMount {
 
         uintptr_t ReadMc(uintptr_t agent) {
             __try {
-                return *reinterpret_cast<const uintptr_t *>(agent + 0x278);
+                return SDK::AddressOf(SDK::C_Agent::From(agent)->GetMount());
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return 0;
@@ -178,7 +150,7 @@ namespace AvatarMP::Game::NativeMount {
             return -1;
         }
         __try {
-            return *reinterpret_cast<const int *>(McOf(agent) + 0x30);
+            return SDK::At<SDK::C_MountComponent>(McOf(agent))->GetType();
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
             return -1;
@@ -191,10 +163,10 @@ namespace AvatarMP::Game::NativeMount {
             return 0;
         }
         __try {
-            const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(mc + 0x248 + static_cast<uintptr_t>(slot) * 0x50);
-            const uintptr_t record = handle ? *reinterpret_cast<const uintptr_t *>(handle + 0x28) : 0;
-            const uintptr_t entity = record ? *reinterpret_cast<const uintptr_t *>(record + 0x08) : 0;
-            return entity ? *reinterpret_cast<const uintptr_t *>(entity + 0x28) : 0;
+            const SDK::C_MountHandle *handle = SDK::At<SDK::C_MountComponent>(mc)->GetOwned(slot)->handle;
+            const SDK::C_SpawnRecord *record = handle ? handle->GetRecord() : nullptr;
+            const SDK::C_Entity *entity      = record ? record->GetHandle() : nullptr;
+            return entity ? SDK::AddressOf(entity->GetAgent()) : 0;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
             return 0;
@@ -206,7 +178,7 @@ namespace AvatarMP::Game::NativeMount {
             return 0;
         }
         __try {
-            return Fn<ToRecord_t>(kAgentToRecordRva)(mount);
+            return Fn<ToRecord_t>(SDK::Addresses().Agent_ToSpawnRecord)(mount);
         }
         __except (AVATARMP_EXCEPT) {
             return 0;
@@ -219,7 +191,7 @@ namespace AvatarMP::Game::NativeMount {
             return false;
         }
         __try {
-            Fn<Assign_t>(kAssignRva)(mc, record);
+            Fn<Assign_t>(SDK::Addresses().Mount_AssignOwned)(mc, record);
             return true;
         }
         __except (AVATARMP_EXCEPT) {
@@ -233,17 +205,17 @@ namespace AvatarMP::Game::NativeMount {
             return Release::Crashed;
         }
         __try {
-            const uintptr_t handle = *reinterpret_cast<const uintptr_t *>(mc + 0x248 + static_cast<uintptr_t>(slot) * 0x50);
-            if (!handle || !*reinterpret_cast<const uintptr_t *>(handle + 0x28)) {
+            const SDK::C_MountHandle *handle = SDK::At<SDK::C_MountComponent>(mc)->GetOwned(slot)->handle;
+            if (!handle || !handle->GetRecord()) {
                 return Release::Empty;
             }
             // The release looks the mount up in the MC's own spawn manager (0x140EBEFB0(*(mc+0x210), ..)
             // reads it unchecked): never set for a character, it is not called (riding.md 5).
-            if (!*reinterpret_cast<const uintptr_t *>(mc + 0x210)) {
+            if (!SDK::At<SDK::C_MountComponent>(mc)->GetSpawnManager()) {
                 return Release::NoSpawnManager;
             }
             const int which = slot;
-            Fn<Release_t>(kReleaseRva)(mc, &which);
+            Fn<Release_t>(SDK::Addresses().Mount_ReleaseSlot)(mc, &which);
             return Release::Released;
         }
         __except (AVATARMP_EXCEPT) {
@@ -267,7 +239,7 @@ namespace AvatarMP::Game::NativeMount {
             return false;
         }
         __try {
-            Fn<ByMc_t>(kMountUpRequestRva)(mc);
+            Fn<ByMc_t>(SDK::Addresses().Mount_UpRequest)(mc);
             return true;
         }
         __except (AVATARMP_EXCEPT) {
@@ -281,7 +253,7 @@ namespace AvatarMP::Game::NativeMount {
         }
         Core::Crumb("native mount up", agent, mount);
         __try {
-            Fn<MountUp_t>(kMountUpRva)(agent, mount, &upType);
+            Fn<MountUp_t>(SDK::Addresses().Mount_Up)(agent, mount, &upType);
             return true;
         }
         __except (AVATARMP_EXCEPT) {
@@ -296,7 +268,7 @@ namespace AvatarMP::Game::NativeMount {
         }
         Core::Crumb("native dismount", agent, mc);
         __try {
-            Fn<ByMc_t>(kDismountRequestRva)(mc);
+            Fn<ByMc_t>(SDK::Addresses().Mount_DismountRequest)(mc);
             return true;
         }
         __except (AVATARMP_EXCEPT) {
@@ -306,9 +278,9 @@ namespace AvatarMP::Game::NativeMount {
 
     uintptr_t ContextRva(uintptr_t agent) {
         __try {
-            const uintptr_t ctrl = *reinterpret_cast<const uintptr_t *>(agent + 0x388);
-            const uintptr_t ctx  = ctrl ? *reinterpret_cast<const uintptr_t *>(ctrl + 0x1C0) : 0;
-            return ctx ? *reinterpret_cast<const uintptr_t *>(ctx) - gBase : 0;
+            const SDK::C_AgentController *ctrl = SDK::C_Agent::From(agent)->GetController();
+            const uintptr_t ctx                = ctrl ? ctrl->GetContext() : 0;
+            return ctx ? SDK::VtableOf(ctx) - gBase : 0;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
             return 0;
@@ -317,7 +289,7 @@ namespace AvatarMP::Game::NativeMount {
 
     uintptr_t ControllerHandle(uintptr_t agent) {
         __try {
-            return *reinterpret_cast<const uintptr_t *>(agent + 0x488);
+            return SDK::AddressOf(SDK::C_Agent::From(agent)->GetFaction());
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
             return 0;
@@ -326,7 +298,7 @@ namespace AvatarMP::Game::NativeMount {
 
     bool ReadPosition(uintptr_t agent, float *position) {
         __try {
-            std::memcpy(position, reinterpret_cast<const void *>(agent + 0x94), sizeof(float) * 3);
+            std::memcpy(position, &SDK::C_Agent::From(agent)->GetPosition(), sizeof(float) * 3);
             return true;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -340,18 +312,18 @@ namespace AvatarMP::Game::NativeMount {
         // (A client MC does not point back at its agent: read as it is.)
         out.mounted = IsMountedMc(ReadMc(replica));
         __try {
-            std::memcpy(out.position, reinterpret_cast<const void *>(replica + 0x94), sizeof(out.position));
-            const uintptr_t cs = *reinterpret_cast<const uintptr_t *>(replica + 0x1A8);
-            const uintptr_t rs = cs ? *reinterpret_cast<const uintptr_t *>(cs + (type == 0 ? 0x48 : 0x50)) : 0;
-            out.flag           = rs ? *reinterpret_cast<const uint8_t *>(rs + 4) : -1;
+            const SDK::C_Agent *agent = SDK::C_Agent::From(replica);
+            std::memcpy(out.position, &agent->GetPosition(), sizeof(out.position));
+            const SDK::C_CharacterState *cs = agent->GetCharacterState();
+            const SDK::C_RidingState *rs    = cs ? cs->GetRidingState(type) : nullptr;
+            out.flag                        = rs ? rs->GetRiding() : -1;
             if (rs) {
-                std::memcpy(out.matrixAt, reinterpret_cast<const void *>(rs + 0xC0), sizeof(out.matrixAt));
+                std::memcpy(out.matrixAt, &rs->GetMountMatrix().m[12], sizeof(out.matrixAt));
             }
-            const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(replica + 0x278);
-            if (mc) {
-                out.partner[0] = *reinterpret_cast<const uint64_t *>(mc + 0x18);
-                out.partner[1] = *reinterpret_cast<const uint64_t *>(mc + 0x20);
-                out.type       = *reinterpret_cast<const int *>(mc + 0x30);
+            if (const SDK::C_MountComponent *mc = agent->GetMount()) {
+                out.partner[0] = mc->GetPartnerGuid().low;
+                out.partner[1] = mc->GetPartnerGuid().high;
+                out.type       = mc->GetType();
             }
             return true;
         }

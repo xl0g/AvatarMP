@@ -21,6 +21,10 @@ namespace AvatarMP::SDK {
         }
         // Client: the follower's physics (maps +0x80/+0x90, active key +0xA0). Another controller
         // kind (an NPC with an activity) holds something else here: check it looks like a pointer.
+        // The active movement context (riding, on foot ...): its vtable names it.
+        uintptr_t GetContext() const {
+            return m_pContext;
+        }
         uintptr_t GetPhysics() const {
             return m_pPhysics;
         }
@@ -38,7 +42,9 @@ namespace AvatarMP::SDK {
         void *m_pVftable;                // 0x00 - 0x08
         std::byte m_opaque0008[0x10];    // 0x08 - 0x18
         uintptr_t m_pAgent;              // 0x18 - 0x20 the C_Agent it drives
-        std::byte m_opaque0020[0x228];   // 0x20 - 0x248
+        std::byte m_opaque0020[0x1A0];   // 0x20 - 0x1C0
+        uintptr_t m_pContext;            // 0x1C0 - 0x1C8 TODO: type
+        std::byte m_opaque01C8[0x80];    // 0x1C8 - 0x248
         Vec3 m_followerPosition;         // 0x248 - 0x254 server
         float m_fFollowerHeading;        // 0x254 - 0x258 server
         std::byte m_opaque0258[0x330];   // 0x258 - 0x588
@@ -46,6 +52,7 @@ namespace AvatarMP::SDK {
 
         static void AssertLayout() {
             static_assert(offsetof(C_AgentController, m_pAgent) == 0x18);
+            static_assert(offsetof(C_AgentController, m_pContext) == 0x1C0);
             static_assert(offsetof(C_AgentController, m_followerPosition) == 0x248);
             static_assert(offsetof(C_AgentController, m_fFollowerHeading) == 0x254);
             static_assert(offsetof(C_AgentController, m_pPhysics) == 0x588);

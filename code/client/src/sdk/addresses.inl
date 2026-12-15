@@ -143,3 +143,34 @@ AVATARMP_CODE(SaveField_Resolve, 0x1075CE0, "48 89 5C 24 08 57 48 83 EC 20 48 8B
 AVATARMP_PATTERN(Inventory_AddItem, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 48 8B F1 49 8B F8 48 8B CA", 0)
 AVATARMP_PATTERN(Inventory_RemoveItem, "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 40 49 8B F0 48 8B DA 4C 8B C2 48 8B F9 48 8D 54 24 68 E8 ? ? ? ? 4C 8B 43 08 48 8D 54 24 58 45 33 C9 C6 44 24 20 00 48 8B", 0)
 AVATARMP_PATTERN(Inventory_RemoveOne, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 49 8B F0 48 8B FA 4C", 0xAAB860)
+
+// --- Checked here, call site not migrated yet: game/guest_movement.cpp (docs/re/replication.md) ---
+AVATARMP_CODE(Replication_GetBlock, 0x94D500, "40 55 56 57 41 57 48 83 EC 28 48 8B 05 ? ? ? ?")           // kGetBlockRva
+AVATARMP_CODE(Replication_MarkDirty, 0x90A9D0, "48 8B 01 C6 41 08 01 48 85 C0 74 13 0F 1F 40 00")          // kMarkDirtyRva
+AVATARMP_CODE(Replication_NewOnFootBlock, 0xF06E550, "40 53 48 83 EC 20 48 83 3D ? ? ? ? 00 48 89 74 24 30")    // kNewOnFootBlockRva: (bool) -> a block 9 instance, 0x3F0 bytes
+AVATARMP_CODE(Replication_GrowForward, 0x2A90F70, "48 89 5C 24 10 56 48 83 EC 20 8B F2 48 8B D9 8B 51 0C")       // kGrowForwardRva: (list, capacity)
+AVATARMP_CODE(Replication_CollectState, 0x2A91FF0, "40 53 41 56 48 83 EC 38 48 8B 59 08 4C 8B F2 48 85 DB")      // kCollectStateRva: (replication, record)
+AVATARMP_DATA(Block_OnFootDescriptor, 0x99A12B0)             // block type descriptors (u16 id at +0xD4)
+AVATARMP_DATA(Block_RidingDescriptor, 0x99A13C8)
+AVATARMP_DATA(Block_FlyingDescriptor, 0x99A13A0)
+AVATARMP_DATA(Block_Tag14Descriptor, 0x99A12B8)
+AVATARMP_DATA(Block_Tag82Descriptor, 0x99A1768)
+AVATARMP_CODE(Block_OnFootReceive, 0x1082D20, "40 55 56 41 55 41 56 48 8D 6C 24 F8 48 81 EC 08 01 00 00")           // the server's receivers (recv, hdr, block)
+AVATARMP_CODE(Block_RidingReceive, 0x1084A00, "48 8B C4 48 89 58 18 48 89 68 20 56 57 41 55 41 56")
+AVATARMP_CODE(Block_FlyingReceive, 0x10825D0, "4C 8B DC 49 89 5B 18 49 89 6B 20 56 57 41 54 41 56")
+
+// --- Checked here, call site not migrated yet: features/player/player_native.cpp ---
+AVATARMP_PATTERN(Client_Drain, "41 55 41 57 B8 D8 45 00", 0x9D2270)
+AVATARMP_PATTERN(Client_EnterClosing, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 40 48 8B 81", 0x92AE40)
+AVATARMP_PATTERN(Server_RemoveConnection, "48 83 EC 28 48 89 54 24 30 48 8D", 0xF314F0)
+AVATARMP_PATTERN(Client_Dtor, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 54 41 55 41 56 41 57 48 83 EC 20 4C 8D B9 08", 0x8C2970)
+AVATARMP_PATTERN(OperatorDelete, "33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 48 89 5C 24 20", 0x7C2A0)
+AVATARMP_CODE(GuidMap_Find, 0x949550, "48 89 5C 24 18 57 44 8B 49 08 45 85 C9 0F 84 ? ? ? ?")                   // no unique pattern: called from 0x1409EF17D
+AVATARMP_CODE(Agent_HealthNative, 0x1D2FF10, "48 8B 81 F0 06 00 00 0F 57 C9 66 0F 6E 40 78 0F 5B C0")
+
+// --- Native mounts (game/native_mount.cpp, docs/re/riding.md; also Mount_Up, Agent_ToSpawnRecord, Block_*Receive) ---
+AVATARMP_CODE(Mount_UpRequest, 0xB3F000, "40 57 48 83 EC 20 48 8B F9 48 8B 49 08")       // (mc)
+AVATARMP_CODE(Mount_DismountRequest, 0xB3E550, "40 53 48 83 EC 20 48 8B D9 48 8B 49 08") // (mc)
+AVATARMP_CODE(Mount_AssignOwned, 0xA8F830, "40 53 55 41 56 48 83 EC 40 4C 8B F2")        // (mc, record)
+AVATARMP_CODE(Mount_ReleaseSlot, 0xBD5DA0, "40 56 57 41 56 48 83 EC 30 48 8B F9 4C 8B F2") // (mc, &slot)
+AVATARMP_CODE(Mount_IsMounted, 0x28F7CF0, "48 8B 41 18 48 39 05")                         // (mc)
