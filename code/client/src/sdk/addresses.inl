@@ -100,3 +100,14 @@ AVATARMP_CODE(Mount_CanCallBanshee, 0xC0E770, "48 89 5C 24 10 48 89 74 24 18 57 
 AVATARMP_CODE(Mount_CallBlockedHere, 0x244BB70, "48 8B C4 48 89 68 18 57 48 83 EC 70")
 AVATARMP_CODE(Mount_PlacementCall, 0xA9D3AF, "E8 ? ? ? ?")    // the placement's call to Mount_CallBlockedHere
 AVATARMP_CODE(Mount_CallFailure, 0xBF97D0, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 30")
+
+// --- The human (game/human_camera.cpp, human_capsule.cpp, human_look.cpp; docs/re/human_*.md) ---
+AVATARMP_VTABLE(ThirdPersonCamera_Vtable, 0x63EB548)        // +0x170 distance, +0x174 anchor, +0x180 safe point
+AVATARMP_PATTERN(ThirdPersonCamera_Update, "48 8B C4 48 89 58 10 48 89 78 20 55 48 8D 68 88", 0x401C510) // (camera, entity)
+AVATARMP_CODE(ShapeSet_AddCapsule, 0x33E98D0, "48 89 5C 24 08 55 48 8B EC 48 83 EC 60 8B 81 0C 01 00 00")           // (set, 0, height, radius, x); returns nothing usable
+AVATARMP_CODE(ShapeSet_Apply, 0x341E050, "? ? ? ? ? CC 0F 89 ? ? ? ? 0F 8C ? ? ? ?")                // (set): the current entry's shape onto the proxy, feet kept
+AVATARMP_CODE(ClientAgent_BuildVisual, 0x37A6D40, "40 55 57 48 8D AC 24 98 FD FF FF 48 81 EC 68 03") // rig + dresser + graph list
+AVATARMP_CODE(EngineString_Assign, 0x3299580, "40 53 48 83 EC 20 80 79 0F 00 48 8B D9 74 05 48 8B 01")           // (engine string *, const char *)
+AVATARMP_CODE(EngineString_Free, 0x3296FD0, "40 53 48 83 EC 20 80 79 0F 00 48 8B D9 74 15 48 8B 09")             // (engine string *)
+AVATARMP_CODE(EngineHeap_Alloc, 0x7CB70, "B2 01 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC")                // (size): the engine's heap, as its arrays grow
+AVATARMP_CODE(EngineHeap_Free, 0x7CB90, "B2 01 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC")                 // (pointer)

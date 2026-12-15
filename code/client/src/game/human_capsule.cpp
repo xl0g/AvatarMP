@@ -5,6 +5,9 @@
 
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/call.h"
+#include "sdk/patterns.h"
 
 #include <cmath>
 
@@ -14,9 +17,6 @@
 
 namespace AvatarMP::Game {
     namespace {
-        constexpr uintptr_t kPhysCharVtableRva = 0x60DBB48;
-        constexpr uintptr_t kAddCapsuleRva     = 0x33E98D0; // (set, 0, height, radius, x) -> index
-        constexpr uintptr_t kApplyRva          = 0x341E050; // (set): the current entry's shape onto the proxy, feet kept
         constexpr size_t kEntrySize            = 0x38;
 
         struct Saved {
@@ -25,10 +25,6 @@ namespace AvatarMP::Game {
             float ratio[2] {};    // the height and radius ratios they were made with
             bool on          = false;
         } gState;
-
-        uintptr_t Base() {
-            return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        }
 
         size_t gHolderOffset = 0; // agent+offset -> holder, holder+0xA8 -> physics character (found once)
         size_t gPcOffset = 0xA8;
@@ -45,7 +41,7 @@ namespace AvatarMP::Game {
                 if (pc < 0x10000 || (pc & 7)) {
                     return 0;
                 }
-                if (*reinterpret_cast<const uintptr_t *>(pc) == Base() + kPhysCharVtableRva) {
+                if (SDK::VtableOf(pc) == SDK::Addresses().PhysicsCharacter_Vtable) {
                     return pc;
                 }
                 // Not the expected vtable: accept the layout itself (2..8 shape entries, the first a
@@ -59,7 +55,7 @@ namespace AvatarMP::Game {
                 const uint32_t current = *reinterpret_cast<const uint32_t *>(pc + 0x198);
                 if (h > 1.5f && h < 4.0f && r > 0.2f && r < 1.0f && current < count) {
                     Core::Trace("human capsule: physics character %p by layout, vtable %p (expected %p)", reinterpret_cast<void *>(pc), *reinterpret_cast<void *const *>(pc),
-                        reinterpret_cast<void *>(Base() + kPhysCharVtableRva));
+                        reinterpret_cast<void *>(SDK::Addresses().PhysicsCharacter_Vtable));
                     return pc;
                 }
                 return 0;
@@ -71,10 +67,10 @@ namespace AvatarMP::Game {
         // pc = *(*(*(agent+0x1A8)+0x40)+0xA8): the agent's physics component holds the character (docs/re/human_capsule.md 1.2).
         uintptr_t PhysCharByChain(uintptr_t agent) {
             __try {
-                const uintptr_t state = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
-                const uintptr_t comp  = state ? *reinterpret_cast<const uintptr_t *>(state + 0x40) : 0;
-                const uintptr_t pc    = comp ? *reinterpret_cast<const uintptr_t *>(comp + 0xA8) : 0;
-                return pc && *reinterpret_cast<const uintptr_t *>(pc) == Base() + kPhysCharVtableRva ? pc : 0;
+                const SDK::C_CharacterState *state  = SDK::C_Agent::From(agent)->GetCharacterState();
+                const SDK::C_PhysicsComponent *comp = state ? state->GetPhysics() : nullptr;
+                const uintptr_t pc                  = comp ? comp->GetCharacter() : 0;
+                return pc && SDK::Addresses().PhysicsCharacter_Vtable && SDK::VtableOf(pc) == SDK::Addresses().PhysicsCharacter_Vtable ? pc : 0;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return 0;
@@ -150,8 +146,7 @@ namespace AvatarMP::Game {
                 return true;
             }
             __try {
-                using Add_t = void(__fastcall *)(uintptr_t, uintptr_t, float, float, float);
-                reinterpret_cast<Add_t>(Base() + kAddCapsuleRva)(pc + 0x90, 0, height, radius, x);
+                SDK::Call<void(uintptr_t, uintptr_t, float, float, float)>(SDK::Addresses().ShapeSet_AddCapsule, pc + 0x90, 0, height, radius, x);
             }
             __except (AVATARMP_EXCEPT) {
                 return false;
@@ -169,7 +164,7 @@ namespace AvatarMP::Game {
                     std::memcpy(ea, eb, kEntrySize);
                     std::memcpy(eb, tmp, kEntrySize);
                 }
-                reinterpret_cast<void(__fastcall *)(uintptr_t)>(Base() + kApplyRva)(pc + 0x90);
+                SDK::Call<void(uintptr_t)>(SDK::Addresses().ShapeSet_Apply, pc + 0x90);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {

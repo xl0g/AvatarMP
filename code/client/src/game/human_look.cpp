@@ -7,6 +7,9 @@
 #include "core/crash.h"
 #include "core/live_console.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/call.h"
+#include "sdk/patterns.h"
 
 #include <MinHook.h>
 
@@ -19,20 +22,8 @@
 namespace AvatarMP::Game {
     namespace {
         // docs/re/human_looks.md
-        constexpr uintptr_t kBuildVisualRva  = 0x37A6D40; // client agent: build its visual (rig + dresser + graph list)
-        constexpr uintptr_t kStringAssignRva = 0x3299580; // (engine string*, const char*)
-        constexpr uintptr_t kStringFreeRva   = 0x3296FD0; // (engine string*)
-        constexpr uintptr_t kAllocRva        = 0x007CB70; // (size): the engine's heap, as its arrays grow
-        constexpr uintptr_t kFreeRva         = 0x007CB90; // (pointer)
-        constexpr uintptr_t kAgentEntity     = 0x28;      // entity object; its GUID at +0x18 (16 bytes)
-        constexpr uintptr_t kEntityGuid      = 0x18;
-        constexpr uintptr_t kAgentLookList   = 0xAE8;     // {engine string* data; u32 count; u32 capacity}
         constexpr size_t kEngineString       = 0x10;      // char* (heap, flag byte +0xF set) or inline chars
 
-        uintptr_t Base() {
-            static const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            return base;
-        }
 
         struct Look {
             EntityGuid guid;
@@ -46,8 +37,6 @@ namespace AvatarMP::Game {
         BuildVisual_t BuildVisual_original = nullptr;
         using StringAssign_t               = void(__fastcall *)(void *, const char *);
         using StringFree_t                 = void(__fastcall *)(void *);
-        using Alloc_t                      = void *(__fastcall *)(size_t);
-        using Free_t                       = void(__fastcall *)(void *);
 
         bool ReadEngineString(uintptr_t at, std::string *out) {
             __try {
@@ -73,12 +62,16 @@ namespace AvatarMP::Game {
         // a larger array from the engine's heap (as the game's arrays grow: the strings moved bitwise,
         // the old array freed), the new entries empty strings first.
         int WriteLookList(uintptr_t agent, const std::vector<std::string> &parts) {
-            const auto assign  = reinterpret_cast<StringAssign_t>(Base() + kStringAssignRva);
-            const auto release = reinterpret_cast<StringFree_t>(Base() + kStringFreeRva);
+            const auto assign  = reinterpret_cast<StringAssign_t>(SDK::Addresses().EngineString_Assign);
+            const auto release = reinterpret_cast<StringFree_t>(SDK::Addresses().EngineString_Free);
+            if (!assign || !release || !SDK::Addresses().EngineHeap_Alloc || !SDK::Addresses().EngineHeap_Free) {
+                return -1;
+            }
             __try {
-                auto *data     = reinterpret_cast<uintptr_t *>(agent + kAgentLookList);
-                auto *count    = reinterpret_cast<uint32_t *>(agent + kAgentLookList + 8);
-                auto *capacity = reinterpret_cast<uint32_t *>(agent + kAgentLookList + 12);
+                SDK::EngineArray<SDK::EngineString> &list = SDK::C_Agent::From(agent)->GetLookList();
+                auto *data     = reinterpret_cast<uintptr_t *>(&list.data);
+                auto *count    = &list.count;
+                auto *capacity = &list.capacity;
                 if (!*data || *count == 0) {
                     return -1;
                 }
@@ -88,13 +81,13 @@ namespace AvatarMP::Game {
                     if (*capacity & 0x80000000) {
                         return -3; // inline storage: not ours to move
                     }
-                    auto *grown = static_cast<uint8_t *>(reinterpret_cast<Alloc_t>(Base() + kAllocRva)(want * kEngineString));
+                    auto *grown = static_cast<uint8_t *>(SDK::Call<void *(size_t)>(SDK::Addresses().EngineHeap_Alloc, want * kEngineString));
                     if (!grown) {
                         return -4;
                     }
                     std::memset(grown, 0, want * kEngineString);
                     std::memcpy(grown, reinterpret_cast<const void *>(*data), had * kEngineString);
-                    reinterpret_cast<Free_t>(Base() + kFreeRva)(reinterpret_cast<void *>(*data));
+                    SDK::Call<void(void *)>(SDK::Addresses().EngineHeap_Free, reinterpret_cast<void *>(*data));
                     *data     = reinterpret_cast<uintptr_t>(grown);
                     *capacity = want;
                 }
@@ -139,9 +132,8 @@ namespace AvatarMP::Game {
         bool HookBuildVisual() {
             static int state = 0; // 0 not tried, 1 hooked, 2 failed
             if (state == 0) {
-                const uintptr_t target = Base() + kBuildVisualRva;
-                // push rbp; push rdi; lea rbp,[rsp-268h]; sub rsp,368h
-                const bool ok = std::memcmp(reinterpret_cast<const void *>(target), "\x40\x55\x57\x48\x8D\xAC\x24\x98\xFD\xFF\xFF\x48\x81\xEC\x68\x03", 16) == 0
+                const uintptr_t target = SDK::Addresses().ClientAgent_BuildVisual;
+                const bool ok = target != 0
                                 && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&BuildVisual), reinterpret_cast<void **>(&BuildVisual_original)) == MH_OK
                                 && MH_EnableHook(reinterpret_cast<void *>(target)) == MH_OK;
                 state = ok ? 1 : 2;
@@ -153,12 +145,12 @@ namespace AvatarMP::Game {
 
     bool ReadEntityGuid(uintptr_t agent, EntityGuid *out) {
         __try {
-            const uintptr_t entity = *reinterpret_cast<const uintptr_t *>(agent + kAgentEntity);
+            const SDK::C_Entity *entity = SDK::C_Agent::From(agent)->GetEntity();
             if (!entity) {
                 return false;
             }
-            out->lo = *reinterpret_cast<const uint64_t *>(entity + kEntityGuid);
-            out->hi = *reinterpret_cast<const uint64_t *>(entity + kEntityGuid + 8);
+            out->lo = entity->GetGuid().low;
+            out->hi = entity->GetGuid().high;
             return out->lo || out->hi;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -281,8 +273,9 @@ namespace AvatarMP::Game {
     namespace {
         bool ReadLookList(uintptr_t clientAgent, uintptr_t *data, uint32_t *count) {
             __try {
-                *data  = *reinterpret_cast<const uintptr_t *>(clientAgent + kAgentLookList);
-                *count = *reinterpret_cast<const uint32_t *>(clientAgent + kAgentLookList + 8);
+                const SDK::EngineArray<SDK::EngineString> &list = SDK::C_Agent::From(clientAgent)->GetLookList();
+                *data                                           = SDK::AddressOf(list.data);
+                *count                                          = list.count;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {

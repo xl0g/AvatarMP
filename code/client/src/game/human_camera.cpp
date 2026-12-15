@@ -6,6 +6,9 @@
 
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/call.h"
+#include "sdk/patterns.h"
+#include "sdk/types.h"
 
 #include <MinHook.h>
 
@@ -21,7 +24,6 @@ namespace AvatarMP::Game {
 
         // Third-person camera (vtable 0x1463EB548): +0x170 distance, +0x174 anchor offset (x shoulder,
         // y height, z forward), +0x180 collision safe point, +0x346 "refresh from preset".
-        constexpr uintptr_t kVtableRva = 0x63EB548;
         constexpr float kHeight        = 0.65f;
         constexpr float kDistance      = 1.00f; // (0.7 was much too close)
         constexpr float kShoulder      = 0.85f;
@@ -61,7 +63,7 @@ namespace AvatarMP::Game {
 
         void Adjust(uintptr_t cam) {
             __try {
-                if (*reinterpret_cast<const uintptr_t *>(cam) != gBase + kVtableRva) {
+                if (SDK::VtableOf(cam) != SDK::Addresses().ThirdPersonCamera_Vtable) {
                     return;
                 }
                 if (cam != gCamera) {
@@ -128,9 +130,9 @@ namespace AvatarMP::Game {
     } // namespace
 
     bool InitHumanCamera() {
-        gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        const auto target = FindPattern("48 8B C4 48 89 58 10 48 89 78 20 55 48 8D 68 88");
-        const bool ok     = target == gBase + 0x401C510 && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&Update), reinterpret_cast<void **>(&Update_original)) == MH_OK;
+        gBase             = SDK::GameBase();
+        const auto target = SDK::Addresses().ThirdPersonCamera_Update;
+        const bool ok     = target && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&Update), reinterpret_cast<void **>(&Update_original)) == MH_OK;
         Core::Trace("human camera: update %p %s", reinterpret_cast<void *>(target), ok ? "hooked" : "NOT hooked");
         return ok;
     }
