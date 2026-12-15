@@ -1,6 +1,7 @@
 #pragma once
 
 #include "health_authority.h"
+#include "movement_policy.h"
 #include "security_module.h"
 
 #include "shared/features/player/player_entity.h"
@@ -38,9 +39,9 @@ namespace AvatarMP::Features::Security {
         // Set by the Server for its lifetime: where each new movement sample is recorded.
         static inline std::atomic<Recording::RecordingService *> recording {nullptr};
 
-        static constexpr float kWorldHalfSize = 30000.0f; // |x|, |z| (metres)
-        static constexpr float kWorldMinY     = -2000.0f;
-        static constexpr float kWorldMaxY     = 10000.0f;
+        static constexpr float kWorldHalfSize = Movement::kWorldHalfSize; // |x|, |z| (metres)
+        static constexpr float kWorldMinY     = Movement::kWorldMinY;
+        static constexpr float kWorldMaxY     = Movement::kWorldMaxY;
 
         void SerializeFields(Framework::Networking::Replication::FieldSerializer &fields) override;
         void OnDeserialized(bool transformUpdated) override;

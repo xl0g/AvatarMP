@@ -1,6 +1,7 @@
 #pragma once
 
 #include "health_authority.h"
+#include "security_policy.h"
 
 #include <mafianet/types.h>
 
@@ -22,33 +23,6 @@ namespace Framework::Networking::Replication {
 }
 
 namespace AvatarMP::Features::Security {
-    // Each client -> server message kind with a budget of its own (docs/design/security_audit_2026-12-10.md H6).
-    enum class Budget : uint8_t {
-        Animation0,
-        Animation1,
-        Animation2,
-        Animation3,
-        AnimationBytes,
-        Shots,
-        Arrows,
-        Damage,
-        NpcDamage,
-        SetLook,
-        WorldEdit,
-        EntityStates,
-        WorldTime,
-        Chat,
-        Command,
-        Count
-    };
-
-    // server.json "movement_check" / "health_check".
-    enum class CheckMode : uint8_t {
-        Off,
-        Log,
-        Enforce
-    };
-
     // Who may do what (server.json "admins" and "editors", by the proven accountId, never the
     // nickname), how much each connection may send (a token bucket per client -> server message kind,
     // a kick on sustained abuse), and the server's own moves of a player (teleports, heals) that the
@@ -114,16 +88,11 @@ namespace AvatarMP::Features::Security {
         Framework::Networking::Replication::ReplicationManager *Replication() const;
 
       private:
-        struct Bucket {
-            double tokens = -1.0; // -1: not started (full)
-            std::chrono::steady_clock::time_point at {};
-        };
         struct Connection {
-            std::array<Bucket, static_cast<size_t>(Budget::Count)> buckets {};
+            std::array<TokenBucket, static_cast<size_t>(Budget::Count)> buckets {};
             std::array<uint32_t, static_cast<size_t>(Budget::Count)> droppedSinceLog {};
             std::chrono::steady_clock::time_point loggedAt {};
-            std::chrono::steady_clock::time_point windowAt {};
-            uint32_t droppedInWindow = 0;
+            AbuseWindow abuse;
             bool kicked              = false;
         };
         struct Account {

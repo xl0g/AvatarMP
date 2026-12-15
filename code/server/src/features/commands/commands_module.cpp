@@ -1,4 +1,5 @@
 #include "commands_module.h"
+#include "command_parse.h"
 
 #include "core/module_support.h"
 #include "core/server.h"
@@ -86,7 +87,7 @@ namespace AvatarMP::Features::Commands {
     }
 
     void CommandsModule::OnConsoleCommand(const std::string &command, const std::vector<std::string> &args) {
-        const std::string name = !command.empty() && command[0] == '/' ? command.substr(1) : command;
+        const std::string name = Parse::ConsoleName(command);
         if (name.empty()) {
             return;
         }
@@ -121,13 +122,7 @@ namespace AvatarMP::Features::Commands {
     void CommandsModule::RunTestCommands() {
         const std::vector<std::string> commands = _api.TakeTestCommands();
         for (const auto &line : commands) {
-            std::istringstream in(line);
-            std::string word;
-            in >> word;
-            std::vector<std::string> args;
-            for (std::string arg; in >> arg;) {
-                args.push_back(arg);
-            }
+            const auto [word, args] = Parse::SplitLine(line);
             if (word == "bot" || word == "rec") {
                 HandleCommand(_bot.AnchorId(), word, args, true);
             }
@@ -150,7 +145,7 @@ namespace AvatarMP::Features::Commands {
                     continue;
                 }
                 const glm::quat &q  = anchor->rotation;
-                const float heading = std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+                const float heading = Parse::HeadingOf(q);
                 const float at[3] {anchor->position.x + 3.0f * std::sin(heading), anchor->position.y, anchor->position.z + 3.0f * std::cos(heading)};
                 _world.AddTestProp(args[0], at, heading);
             }
@@ -199,12 +194,6 @@ namespace AvatarMP::Features::Commands {
             if (!net || !replication) {
                 return;
             }
-            const auto lower = [](std::string text) {
-                std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
-                    return static_cast<char>(std::tolower(c));
-                });
-                return text;
-            };
             std::optional<PlayerSnapshot> sender;
             std::vector<PlayerSnapshot> players;
             replication->GetWorld().ForEachRead<Shared::Entities::PlayerEntity>([&](Framework::Networking::Replication::ConstRef<Shared::Entities::PlayerEntity> &player) {
@@ -215,9 +204,8 @@ namespace AvatarMP::Features::Commands {
             });
             // A name, or its start.
             const auto find = [&](const std::string &name) -> std::optional<PlayerSnapshot> {
-                const std::string wanted = lower(name);
                 for (const auto &player : players) {
-                    if (lower(player.nickname).rfind(wanted, 0) == 0) {
+                    if (Parse::NameMatches(player.nickname, name)) {
                         return player;
                     }
                 }
@@ -233,9 +221,7 @@ namespace AvatarMP::Features::Commands {
                 }
             }
             const std::string by = sender ? sender->nickname : std::string("Server");
-            const auto headingOf = [](const glm::quat &q) {
-                return std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y));
-            };
+            const auto headingOf = Parse::HeadingOf;
             Shared::RPC::PlayerAction action;
             std::optional<PlayerSnapshot> target;
             if (command == "tp") {
