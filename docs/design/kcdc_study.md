@@ -1,6 +1,8 @@
 # Kingdoms Connected (KCDC) study: what AvatarMP should take from it
 
-Status: study, 2026-12-15. Read-only on both trees. **No KCDC code is copied into AvatarMP.** The
+Status: study, 2026-12-15. **Implemented 2026-12-15: P0, P1, P2, P3 and the architecture item "one
+stream, one clock per body", with the movement state on the `Player` object (`RemoteMovement`, with
+`Reset()`); see `docs/design/sync.md`. Not measured live yet.** Read-only on both trees. **No KCDC code is copied into AvatarMP.** The
 mechanisms are described, and their reasons quoted where KCDC's comments give them. AvatarMP
 re-implements them in its own terms.
 
@@ -601,7 +603,7 @@ SendAnimation 20 Hz (GetTick64) ──┼─ AnimationState parts 0..3 ─▶ re
 Each step: what to change, the files, what to measure (observer side, in numbers, per CLAUDE.md),
 and the risks. Every fixed bug gets a check plus a `MUST_PASS` phase.
 
-### P0: Instrument first (0.5 day)
+### P0: Instrument first (0.5 day) — done (sync.md 5: `SyncProbe`, `sync stats`, `sync:` trace)
 
 - Per frame, for each `r0`: position, and the owner's position at the same owner timestamp (from a
   replay with known ground truth: `rec play` *where it was made*). Derive the latency (lag that
@@ -613,7 +615,7 @@ and the risks. Every fixed bug gets a check plus a `MUST_PASS` phase.
   `sync.onfoot` phase).
 - Baseline numbers go in `tests/baseline/`.
 
-### P1: Transport (1 day) — expected to remove bursts and teleports under loss
+### P1: Transport (1 day) — expected to remove bursts and teleports under loss — done (sync.md 3)
 
 1. Move `AnimationState` parts 2 and 3 (movement) off `Channel::Presentation`. Use **Unreliable**
    (not sequenced): v4 already carries `taken32`, and `ApplyRemoteMovement` orders by time
@@ -627,7 +629,7 @@ and the risks. Every fixed bug gets a check plus a `MUST_PASS` phase.
    on the server's interface (Linux), and a replay running.
 4. Risk: low. Recordings must still replay (they store parts as relayed).
 
-### P2: On foot on one clock, fixed delay (1-2 days) — the main smoothness fix
+### P2: On foot on one clock, fixed delay (1-2 days) — the main smoothness fix — done (sync.md 1; riding and flying read the same feed)
 
 1. `DriveOnFoot`: use a `SampleValues`-style fixed-delay sample (on the owner's time, `D` ≈ 100 ms)
    instead of `TakeValues`. Interpolate position (+0x48) and the on-foot angle and velocity fields
@@ -644,7 +646,7 @@ and the risks. Every fixed bug gets a check plus a `MUST_PASS` phase.
 5. Risk: medium. The on-foot receiver may react to the time header (the riding note shows
    back-and-forth when re-handing). Keep the switch (`TestSwitches`) for A/B.
 
-### P3: Owner sample quality (0.5 day)
+### P3: Owner sample quality (0.5 day) — done (sync.md 2, 4; velocity from block displacement on QPC, no physics velocity reversed)
 
 - Velocity from the game's locomotion or physics velocity (agent or movement component), not
   finite differences. If that is unavailable, use finite differences on QPC time over the block's
