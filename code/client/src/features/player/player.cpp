@@ -58,11 +58,17 @@ namespace AvatarMP::Features::Player {
             _poses = Framework::Utils::TransformSnapshotBuffer(&PoseConfig());
         }
         _poses.Push({position, velocity, rotation}, GetLastTransformTime());
+        if (!_isLocal && Core::gApplication) {
+            Core::gApplication->GetSyncProbe().OnOwnerPose(GetNetworkID(), nickname, static_cast<double>(GetLastTransformTime()), position);
+        }
     }
 
     void Player::DeallocReplica(MafiaNet::Connection_RM3 *sourceConnection) {
         if (auto *service = Service()) {
             service->NotifyStreamedOut(GetNetworkID(), _isLocal);
+        }
+        if (Core::gApplication) {
+            Core::gApplication->GetSyncProbe().Forget(GetNetworkID());
         }
         // Deletes this: nothing after it.
         Shared::Entities::PlayerEntity::DeallocReplica(sourceConnection);
@@ -76,6 +82,9 @@ namespace AvatarMP::Features::Player {
         Core::Trace("player: %llu (%s) is our own avatar: no character for it", static_cast<unsigned long long>(GetNetworkID()), nickname.c_str());
         if (auto *service = Service()) {
             service->NotifyStreamedOut(GetNetworkID(), false);
+        }
+        if (Core::gApplication) {
+            Core::gApplication->GetSyncProbe().Forget(GetNetworkID());
         }
     }
 

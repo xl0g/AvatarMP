@@ -6,6 +6,7 @@
 #include "trace.h"
 
 #include "game/asset_override.h"
+#include "game/bridge/core_services.h"
 #include "game/camera.h"
 #include "game/human_look.h"
 #include "game/forms.h"
@@ -792,6 +793,7 @@ namespace AvatarMP::Core::LiveConsole {
   summon [0|1] | dismount     our own character on a mount of ours (ikran 0, direhorse 1), or off it
   keep [<n> <expr>]           values kept across game module reloads (game/keep_store.h)
   trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
+  sync stats [seconds]        observer-side sync of every remote player (lag, rms, speed cv, stalls, snaps; docs/design/sync.md)
   wait <ms>   loop <n> <ms> <command>   run <name> (AvatarMP/console/<name>.txt)   echo <text>
 expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at x, (x).
   0x14xxxxxxx addresses are the game's (Ghidra's) and are rebased. names: base local wo me cN rN pN, lets.)";
@@ -841,6 +843,22 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             }
             else if (cmd == "echo") {
                 Out("  %s", Rest(line.text, 1).c_str());
+            }
+            else if (cmd == "sync") {
+                if (words.size() < 2 || words[1] != "stats") {
+                    error = "sync stats [seconds]";
+                    return fail();
+                }
+                const int seconds = words.size() > 2 ? std::atoi(words[2].c_str()) : 10;
+                static char text[16384];
+                if (!Core::SyncStatsText(seconds > 0 ? seconds : 10, text, sizeof(text))) {
+                    error = "the core has no sync metrics (core older than this module)";
+                    return fail();
+                }
+                std::istringstream lines(text);
+                for (std::string l; std::getline(lines, l);) {
+                    Out("  %s", l.c_str());
+                }
             }
             else if (cmd == "p") {
                 for (size_t i = 1; i < words.size(); ++i) {

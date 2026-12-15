@@ -10,6 +10,7 @@
 #include "features/world/world_service.h"
 #include "game/human_look.h"
 #include "features/player/player_service.h"
+#include "features/player/sync_probe.h"
 #include "features/voice/voice_service.h"
 #include "shared/features/player/player_entity.h"
 
@@ -82,10 +83,15 @@ namespace AvatarMP::Core {
         Features::World::WorldService &GetWorldService() {
             return _worldService;
         }
+        // Observer-side sync metrics (docs/design/sync.md).
+        Features::Player::SyncProbe &GetSyncProbe() {
+            return _syncProbe;
+        }
 
       private:
         Features::Player::PlayerService _playerService;
         Features::World::WorldService _worldService;
+        Features::Player::SyncProbe _syncProbe;
         Features::Voice::VoiceService _voiceService;
         void PollKeyboard();
         void PollMouse();

@@ -38,6 +38,15 @@ namespace {
 namespace AvatarMP::Core {
     std::string gProjectPath;
 
+    bool SyncStatsText(int seconds, char *out, size_t size) {
+        const auto *s = Services();
+        if (!s || s->version < 4 || !s->syncStats || !size) {
+            return false;
+        }
+        s->syncStats(seconds, out, size);
+        return true;
+    }
+
     void WebUi(int mode) {
         if (const auto *s = Services(); s && s->webUi) {
             s->webUi(mode);
@@ -119,7 +128,7 @@ namespace AvatarMP::Game {
     }
 
     void Attach(const CoreServices *services) {
-        if (!services || services->version != kCoreServicesVersion) {
+        if (!services || services->version < kCoreServicesMinVersion) {
             return;
         }
         Core::gProjectPath = services->projectPath;

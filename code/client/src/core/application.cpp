@@ -970,6 +970,7 @@ namespace AvatarMP::Core {
             Connect();
         }
         SyncPlayers();
+        _syncProbe.Frame();
         _worldService.Sync();
         _voiceService.Update(GetServerConfig(), GetConnectionPhase() != Framework::Integrations::Client::ConnectionPhase::Disconnected, _window && GetForegroundWindow() == _window,
             ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput);
@@ -2816,5 +2817,6 @@ namespace AvatarMP::Core {
         }
         Framework::Logging::GetLogger("AvatarMP")->info("Disconnected: {}", reason);
         _playerService.Reset();
+        _syncProbe.Reset();
     }
 } // namespace AvatarMP::Core
