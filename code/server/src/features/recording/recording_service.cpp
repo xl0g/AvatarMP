@@ -637,6 +637,16 @@ namespace AvatarMP::Features::Recording {
         if (const auto player = world.Read<PlayerEntity>(senderId)) {
             anchor = std::make_pair(player->position, player->rotation);
         }
+        else {
+            // From the server console (no sender): beside the first real player that has a position.
+            world.ForEachRead<PlayerEntity>([&](Framework::Networking::Replication::ConstRef<PlayerEntity> &player) {
+                if (player->ownerGUID != MafiaNet::UNASSIGNED_PEER_GUID && player->position != glm::vec3(0.0f)) {
+                    anchor = std::make_pair(player->position, player->rotation);
+                    return Framework::Networking::Replication::Walk::Stop;
+                }
+                return Framework::Networking::Replication::Walk::Continue;
+            });
+        }
         if (here) {
             if (!anchor) {
                 _say("rec play ... here: no player to place it beside.");

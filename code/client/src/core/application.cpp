@@ -20,6 +20,7 @@
 #include "game/guest_movement.h"
 #include "game/native_mount.h"
 #include "game/player_clone.h"
+#include "game/retarget.h"
 #include "game/session_guard.h"
 #include "game/session_start.h"
 #include "shared/net/channels.h"
@@ -934,7 +935,28 @@ namespace AvatarMP::Core {
                 humanLooks.emplace_back(pose.playerId, player->humanLook);
             }
             healths.emplace_back(pose.playerId, player->health);
-            _nametags.push_back({player->nickname, shown.position, player->health >= 0.0f && player->maxHealth > 0.0f ? 100.0f * player->health / player->maxHealth : -1.0f, static_cast<uint64_t>(player->ownerGUID)});
+            {
+                // Above the body this client draws (its head bone, read this frame on the main thread),
+                // as KCDC does: the tag stays on the body whatever the body's delay. The stream's
+                // position only while the replica is not drawn.
+                Nametag tag {player->nickname, shown.position, player->health >= 0.0f && player->maxHealth > 0.0f ? 100.0f * player->health / player->maxHealth : -1.0f, static_cast<uint64_t>(player->ownerGUID)};
+                uint64_t age            = 0;
+                const uintptr_t replica = Game::ReplicaOfPlayer(pose.playerId, &age);
+                float head[16] {};
+                if (replica && age < 500 && Game::AgentBoneWorld(replica, "C_head", head)) {
+                    const glm::vec3 bone {head[12], head[13], head[14]};
+                    if (glm::distance(bone, shown.position) < 10.0f) {
+                        if (GetTickCount64() - _nametagTraceAt >= 2000) {
+                            _nametagTraceAt = GetTickCount64();
+                            Core::Trace("nametag: %s on the drawn head, %.2f m from the stream's position (horizontal %.2f m)", player->nickname.c_str(), glm::distance(bone, shown.position),
+                                glm::distance(glm::vec2(bone.x, bone.z), glm::vec2(shown.position.x, shown.position.z)));
+                        }
+                        tag.position = bone;
+                        tag.onHead   = true;
+                    }
+                }
+                _nametags.push_back(tag);
+            }
             std::string sync = "no character";
             Game::PuppetStats stats;
             if (Game::GetPuppetStats(player->GetNetworkID(), stats)) {
@@ -1376,10 +1398,12 @@ namespace AvatarMP::Core {
         // Above the character's feet, at a Na'vi's height (docs/re/camera.md: the game itself uses
         // the entity position plus 2.5 m when it has no head bone).
         constexpr float kTagHeight = 3.2f;
+        constexpr float kAboveHead = 0.5f;
         const ImVec2 screen        = ImGui::GetIO().DisplaySize;
         auto *draw                 = ImGui::GetBackgroundDrawList();
         for (const auto &tag : _nametags) {
-            const float above[3] {tag.position.x, tag.position.y + kTagHeight, tag.position.z};
+            const float lift = tag.onHead ? kAboveHead : kTagHeight;
+            const float above[3] {tag.position.x, tag.position.y + lift, tag.position.z};
             float x = 0.0f, y = 0.0f, depth = 0.0f;
             if (!Game::WorldToScreen(above, screen.x, screen.y, x, y, depth) || depth > 80.0f) {
                 continue;
