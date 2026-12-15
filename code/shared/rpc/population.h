@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 
 namespace AvatarMP::Shared::RPC {
     // The kinds of the game's own population a world lets in (GameRules::population, server.json
@@ -20,5 +21,18 @@ namespace AvatarMP::Shared::RPC {
             uint8_t bit;
         };
         constexpr Kind kKinds[] = {{"wildlife", kWildlife}, {"navi", kNavi}, {"resistance", kResistance}, {"rda", kRda}, {"other", kOther}, {"decor", kDecor}, {"ambient", kAmbient}};
+
+        // The kind of an NPC config by its name (decor and ambient are told by where they come from).
+        inline uint8_t KindOfName(const char *name) {
+            const auto starts = [&](const char *prefix) {
+                return std::strncmp(name, prefix, std::strlen(prefix)) == 0;
+            };
+            return starts("wildlife_") ? kWildlife : starts("navi_") ? kNavi : starts("human_resistance") ? kResistance : starts("rda_") ? kRda : kOther;
+        }
+
+        // Whether a world's mask lets that kind in.
+        constexpr bool LetsIn(uint8_t mask, uint8_t kind) {
+            return (mask & kind) != 0;
+        }
     } // namespace Population
 } // namespace AvatarMP::Shared::RPC

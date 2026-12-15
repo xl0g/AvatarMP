@@ -1,6 +1,7 @@
 #include "player.h"
 
 #include "player_service.h"
+#include "pose_config.h"
 
 #include "core/application.h"
 #include "core/trace.h"
@@ -11,19 +12,6 @@
 
 namespace AvatarMP::Features::Player {
     namespace {
-        // A fixed delay of a few network updates. An adaptive one grows while a player stands
-        // still (idle poses are only refreshed every half second) and then leaves the character
-        // trailing behind once it moves again (learnt on MafiaMP).
-        const Framework::Utils::SnapshotBufferConfig &PoseConfig() {
-            static const Framework::Utils::SnapshotBufferConfig config = [] {
-                Framework::Utils::SnapshotBufferConfig c;
-                c.adaptiveDelay = false;
-                c.interpDelayMs = 100.0f;
-                return c;
-            }();
-            return config;
-        }
-
         PlayerService *Service() {
             return Core::gApplication ? &Core::gApplication->GetPlayerService() : nullptr;
         }

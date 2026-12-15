@@ -17,40 +17,6 @@ namespace AvatarMP::Features::Security {
     namespace {
         using Clock = std::chrono::steady_clock;
 
-        // Messages a second and burst, per connection. A client sends each animation part 20 times a
-        // second (application.cpp), a full set every 500 ms (up to ~23 KB for part 0).
-        struct Rate {
-            double rate;
-            double burst;
-            const char *name;
-        };
-        constexpr Rate kRates[] = {
-            {40.0, 80.0, "AnimationState part 0"},
-            {40.0, 80.0, "AnimationState part 1"},
-            {40.0, 80.0, "AnimationState part 2"},
-            {40.0, 80.0, "AnimationState part 3"},
-            {160.0 * 1024, 320.0 * 1024, "AnimationState bytes"},
-            {20.0, 40.0, "Shots"},
-            {10.0, 20.0, "Arrows"},
-            {30.0, 30.0, "Damage"},
-            {30.0, 60.0, "NpcDamage"},
-            {5.0, 10.0, "SetLook"}, // coalesced: applied at most once a second (PlayerModule)
-            {5.0, 10.0, "WorldEdit"},
-            {10.0, 20.0, "EntityStates"},
-            {2.0, 5.0, "WorldTime"},
-            {3.0, 10.0, "chat"},
-            {2.0, 6.0, "command"},
-        };
-        static_assert(std::size(kRates) == static_cast<size_t>(Budget::Count));
-
-        // Drops counted over this window against server.json "abuse_kick".
-        constexpr auto kAbuseWindow = std::chrono::seconds(10);
-        constexpr auto kLogEvery    = std::chrono::seconds(5);
-
-        CheckMode ModeOf(const std::string &text) {
-            return text == "off" ? CheckMode::Off : text == "enforce" ? CheckMode::Enforce : CheckMode::Log;
-        }
-
         std::vector<std::string> Strings(const nlohmann::json &list) {
             std::vector<std::string> out;
             if (list.is_array()) {
@@ -146,26 +112,14 @@ namespace AvatarMP::Features::Security {
 
     bool SecurityModule::Allow(MafiaNet::PeerGuid guid, Budget budget, double cost) {
         const auto now  = Clock::now();
-        const Rate rate = kRates[static_cast<size_t>(budget)];
-        bool kick       = false;
+        bool kick      = false;
         {
             std::lock_guard lock(_mutex);
             Connection &connection = _connections[guid];
             if (connection.kicked) {
                 return false;
             }
-            Bucket &bucket = connection.buckets[static_cast<size_t>(budget)];
-            if (bucket.tokens < 0.0) {
-                bucket.tokens = rate.burst;
-                bucket.at     = now;
-            }
-            else if (now > bucket.at) {
-                bucket.tokens = std::min(rate.burst, bucket.tokens + std::chrono::duration<double>(now - bucket.at).count() * rate.rate);
-                bucket.at     = now;
-            }
-            // A message bigger than the whole burst only ever goes through on a full bucket.
-            if (bucket.tokens >= std::min(cost, rate.burst)) {
-                bucket.tokens -= cost;
+            if (connection.buckets[static_cast<size_t>(budget)].Take(now, RateOf(budget), cost)) {
                 return true;
             }
             kick = Dropped(guid, connection, budget, "over its rate");
@@ -194,11 +148,7 @@ namespace AvatarMP::Features::Security {
     bool SecurityModule::Dropped(MafiaNet::PeerGuid guid, Connection &connection, Budget budget, const char *why) {
         const auto now = Clock::now();
         ++connection.droppedSinceLog[static_cast<size_t>(budget)];
-        if (now - connection.windowAt > kAbuseWindow) {
-            connection.windowAt        = now;
-            connection.droppedInWindow = 0;
-        }
-        ++connection.droppedInWindow;
+        const bool overLimit = connection.abuse.Count(now, _abuseKick.load(std::memory_order_relaxed));
         if (now - connection.loggedAt >= kLogEvery) {
             connection.loggedAt = now;
             std::string nickname = "?";
@@ -216,8 +166,7 @@ namespace AvatarMP::Features::Security {
             }
             Framework::Logging::GetLogger("Security")->warn("{}: dropped {} (last: {} {})", nickname, counts, kRates[static_cast<size_t>(budget)].name, why);
         }
-        const uint32_t limit = _abuseKick.load(std::memory_order_relaxed);
-        if (limit && connection.droppedInWindow >= limit) {
+        if (overLimit) {
             connection.kicked = true;
             return true;
         }
