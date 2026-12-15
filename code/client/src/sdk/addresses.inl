@@ -33,6 +33,51 @@ AVATARMP_CODE(Weapon_RenderComponent, 0x3598EA0, "40 53 48 83 EC 20 48 8B 01 48 
 AVATARMP_CODE(NpcController_GroundSnap, 0x3B83D70, "48 8B C4 55 53 56 48 8D A8 88") // client NPC controller vtable slot 45
 AVATARMP_CODE(RenderComponent_SetVisible, 0x2D23890, "48 89 74 24 18 57 48 83 EC 20 44 0F B6 81 84 00 00 00") // (rc, visible)
 AVATARMP_CODE(Physics_TakeOut, 0x3430770, "? ? ? ? ? A7 1C 4E E9 ? ? ? ? 84 2A 12 FB")                // (body): out of the physics world
-AVATARMP_CODE(Agent_SetVisible, 0x3819830, "C7 81 4C 0C 00 00 00 00 80 BF 88 91 EC 0C 00 00")               // (agent, u8 visible), photo mode's toggle
+AVATARMP_CODE(Agent_SetVisible, 0x3819830, "C7 81 4C 0C 00 00 00 00 80 BF 88 91 EC 0C 00 00") // (agent, u8 visible), photo mode toggle; writes agent+0xC4C = -1
 AVATARMP_CODE(RenderNode_Show, 0x2E011C0, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57")                // (node, u8 show, u8)
 AVATARMP_CODE(Simulation_Update, 0x2C38C40, "48 89 4C 24 08 55 53 56 57 41 57 48 8D AC 24 40 FF FF FF")
+
+// --- Server world (game/server_world.cpp, docs/re/spawn.md, locomotion.md, world.md, world_control.md) ---
+AVATARMP_DATA(ServerRealm, 0x98ADBC0)                       // realm object *: NPC configs +0x98, props +0x58
+AVATARMP_DATA(ClientRealm, 0x98ADBB8)                       // realm object *: the client's prop infos +0x58
+AVATARMP_CODE(Settings_String, 0x27B1910, "48 83 EC 28 E8 ? ? ? ? 48 8B C8 48 8B 10 48 83 C4 28")               // (setting) -> engine string
+AVATARMP_DATA(NullGuid, 0x9A832E8)                          // the null 128-bit GUID
+AVATARMP_VTABLE(MoveTargetHolder_Vtable, 0x58DF998)         // Holder<MoveTarget>
+AVATARMP_VTABLE(WorldClock_Vtable, 0x5AA8128)               // the clock at world+0x2A0
+AVATARMP_CODE(WorldClock_SetTime, 0x1269780, "81 FA 00 5C 26 05 0F 87 ? ? ? ? 48 89 5C 24 10")            // (clock, real ms of the day, freeze, &mode)
+AVATARMP_CODE(Weather_SetTarget, 0xD737F0, "40 53 56 57 48 83 EC 30 48 8B D9 49 8B F1 48 8B 49 40")              // (state machine, &id, ms, &changeType, bool, bool)
+AVATARMP_DATA(AiSpawningGate, 0x8DCE1D9)                    // u8: the game's AI spawning on
+AVATARMP_CODE(Ambient_Disable, 0xAD4680, "48 8B C4 41 56 48 83 EC 60 48 89 58 08 48 89 68 18")                // (ambient, 0, 0)
+AVATARMP_CODE(Ambient_Enable, 0xAD67E0, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20")                 // (ambient)
+AVATARMP_CODE(Quest_Skip, 0xF46560, "48 89 5C 24 18 57 48 83 EC 20 49 8B D8 E8")         // (qs, uid, &reason)
+AVATARMP_CODE(Quest_InstanceByUid, 0xEB9EB0, "48 89 5C 24 08 48 89 7C 24 10 44 8B 49 38") // (qs, uid) -> instance
+AVATARMP_PATTERN(WorldOwner_Tick, "48 89 5C 24 18 57 48 83 EC 20 48 8B F9 48 8D 4C", 0)
+AVATARMP_PATTERN(SpawnManager_SpawnNpc, "48 8B C4 55 53 48 8D A8 68 FF FF FF 48 81 EC 88 01 00 00 48 89 70", 0) // returns the C_SpawnRecord or null
+AVATARMP_PATTERN(SpawnManager_DespawnGroup, "48 89 74 24 10 57 48 83 EC 20 48 8B F1 48 8B 49 28 E8", 0)          // (manager, const Guid *group)
+AVATARMP_PATTERN(SpawnManager_Ctor, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B EA 48 8B D9 E8 ? ? ? ? 33", 0) // (self, world)
+AVATARMP_CODE(PlayerMount_Spawn, 0xAD5290, "48 8B C4 48 89 58 08")       // SpawnPlayerMount
+AVATARMP_CODE(SpawnAgentForRecord, 0xF1E980, "48 8B C4 48 89 58 18")
+AVATARMP_CODE(Ghost_Activate, 0x1437890, "40 55 53 56 41 55 41 56")      // the level's decor people
+AVATARMP_PATTERN(OperatorNew, "33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33", 0x7C270) // (size) -> game heap
+AVATARMP_PATTERN(MoveRequest_Ctor, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 33 ED 48 8B F1 89", 0x8A84B0)
+AVATARMP_PATTERN(MoveRequest_Dtor, "48 89 5C 24 08 57 48 83 EC 20 48 8B D9 48 8B 89 08", 0x8C14B0)
+AVATARMP_CODE(MoveTarget_Ctor, 0x1AC2820, "45 33 C9 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ?")               // its pattern also matches 0x141ABDAB0: by address
+AVATARMP_PATTERN(MoveComponent_Request, "48 89 5C 24 18 56 57 41 56 48 83 EC 20 48 8B F1 49", 0x132E9D0)
+AVATARMP_PATTERN(Entity_SetPosition, "40 53 48 83 EC 40 8B 02 48 8B", 0x2E02550)
+AVATARMP_PATTERN(Entity_SetHeading, "48 83 EC 38 F3 0F 10 81", 0x9D7A60)
+AVATARMP_PATTERN(Animation_SyncMatrix, "48 89 5C 24 08 57 48 83 EC 40 0F 10 02 48 8B F9", 0x295D5F0) // (animation side, matrix)
+AVATARMP_PATTERN(ActionController_PushMoveTo, "40 56 41 56 48 83 EC 28 48 89", 0x9C3730)
+AVATARMP_PATTERN(RefCounted_Release, "40 53 48 83 EC 20 8B 41 08 48 8D", 0x32611B0)
+AVATARMP_PATTERN(Perception_Off, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 48 8B F1 E8", 0xC24AB0)
+AVATARMP_CODE(Prop_Spawn, 0x1555100, "40 57 41 56 48 81 EC 88 02 00 00 4C 8B 42 70 48 8B FA")                    // (prop system, request) -> entity
+AVATARMP_CODE(Prop_Despawn, 0x14C43E0, "40 55 56 57 41 56 48 8D AC 24 38 FC FF FF 48 81 EC C8 04 00 00")                  // (prop system, request)
+AVATARMP_DATA(InvalidEntity, 0x8DFB388)                     // u32: "make a new entity id"
+AVATARMP_CODE(Record_SetOrder, 0x126A330, "40 53 56 57 41 56 48 83 EC 28 49 8B 00 4D 8B F1")               // (record, &status, &order, &reason, bool, bool)
+AVATARMP_VTABLE(AnimStateOrder_Vtable, 0x5ABABD8)           // SetAnimationState order
+AVATARMP_VTABLE(SpawnRecord_Vtable, 0x5A91C38)
+AVATARMP_VTABLE(DoNothingOrder_Vtable, 0x59E1D40)
+AVATARMP_CODE(MoveComponent_Stop, 0x133AF70, "48 89 74 24 20 57 B8 70 25 00 00 E8 ? ? ? ?")            // (movement component, const int *request id)
+AVATARMP_CODE(Agent_SetFaction, 0xD70710, "48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9")               // server agent vtable +0x250: (agent, faction *)
+AVATARMP_CODE(Agent_HiddenCheck, 0x4264050, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8D 79 28")
+AVATARMP_CODE(Hud_AnyHasFlags, 0x2C1B060, "8B 41 18 83 E8 01")
+AVATARMP_CODE(Hud_TopHasFlags, 0x2C746E0, "83 79 18 00")

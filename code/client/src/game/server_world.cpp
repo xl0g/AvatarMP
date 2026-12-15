@@ -8,7 +8,6 @@
 #include "retarget.h"
 #include "guest_movement.h"
 
-#include "patterns.h"
 #include "player_clone.h"
 #include "keep_store.h"
 #include "human_camera.h"
@@ -23,6 +22,12 @@
 #include "core/profile.h"
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/call.h"
+#include "sdk/guard.h"
+#include "sdk/patterns.h"
+#include "sdk/spawn.h"
+#include "sdk/world.h"
 
 #include "shared/rpc/population.h"
 
@@ -49,20 +54,14 @@ namespace AvatarMP::Game {
 
         // Build-specific (2026-03-19): the server realm's singleton, which holds the NPC config
         // database. Found by its loads in SpawnNPCByConfigId (docs/re/spawn.md, section 2).
-        constexpr uintptr_t kServerRealmObjectRva = 0x98ADBC0;
-        constexpr uintptr_t kClientRealmObjectRva = 0x98ADBB8; // the client realm (docs/re/world_control.md 2c)
 
         // Offsets from docs/re/spawn.md.
         constexpr uintptr_t kWorldOwnerRogueServer = 0x48;
         constexpr uintptr_t kRogueServerWorld      = 0x10;
-        constexpr uintptr_t kWorldSpawnManager     = 0x328;
-        constexpr uintptr_t kSpawnManagerWorld     = 0x48;
         constexpr uintptr_t kRealmConfigDatabase   = 0x98;
         constexpr uintptr_t kMapEntries            = 0x10;
         constexpr uintptr_t kMapCount              = 0x18;
         constexpr uintptr_t kConfigName            = 0x378;
-        constexpr uintptr_t kAgentConfigHolder     = 0x690;
-        constexpr uintptr_t kConfigHolderConfig    = 0x20;
 
         uintptr_t gBase = 0;
 
@@ -157,16 +156,15 @@ namespace AvatarMP::Game {
         // byte +0xF), e.g. "blue/game system data/juice/ai/npc/wildlife_direhorse.mnpc" (read live
         // 2026-11-23). Its file name without the extension, or empty.
         using SettingString_t                  = uintptr_t(__fastcall *)(uintptr_t);
-        constexpr uintptr_t kSettingStringRva  = 0x27B1910;
         constexpr uintptr_t kRealmDirehorsePath = 0x290;
 
         bool ReadGameDirehorsePath(char *out, size_t size) {
             __try {
-                const uintptr_t realm = *reinterpret_cast<const uintptr_t *>(gBase + kServerRealmObjectRva);
+                const uintptr_t realm = *reinterpret_cast<const uintptr_t *>(SDK::Addresses().ServerRealm);
                 if (!realm) {
                     return false;
                 }
-                const uintptr_t str  = reinterpret_cast<SettingString_t>(gBase + kSettingStringRva)(*reinterpret_cast<const uintptr_t *>(realm + kRealmDirehorsePath));
+                const uintptr_t str  = reinterpret_cast<SettingString_t>(SDK::Addresses().Settings_String)(*reinterpret_cast<const uintptr_t *>(realm + kRealmDirehorsePath));
                 const char *text     = *reinterpret_cast<const uint8_t *>(str + 0xF) ? *reinterpret_cast<const char *const *>(str) : reinterpret_cast<const char *>(str);
                 size_t n             = 0;
                 for (; n + 1 < size && text[n]; ++n) {
@@ -199,7 +197,7 @@ namespace AvatarMP::Game {
         void DumpConfigDatabase() {
             uintptr_t realm = 0, db = 0, entries = 0;
             uint32_t count = 0;
-            if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmConfigDatabase, &db) || !db || !ReadPointer(db + kMapEntries, &entries) ||
+            if (!ReadPointer(SDK::Addresses().ServerRealm, &realm) || !realm || !ReadPointer(realm + kRealmConfigDatabase, &db) || !db || !ReadPointer(db + kMapEntries, &entries) ||
                 !ReadU32(db + kMapCount, &count) || !entries || count == 0) {
                 return;
             }
@@ -262,12 +260,7 @@ namespace AvatarMP::Game {
         using DespawnGroup_t = void(__fastcall *)(uintptr_t, const uint64_t *);
         SpawnNPC_t gSpawnNPC         = nullptr;
         DespawnGroup_t gDespawnGroup = nullptr;
-        constexpr uintptr_t kNullGuidRva       = 0x9A832E8; // build-specific: the null 128-bit GUID
         constexpr uintptr_t kConfigFaction     = 0x1554;
-        constexpr uintptr_t kRecordAgentHandle = 0x08;
-        constexpr uintptr_t kHandleEntity      = 0x28;
-        constexpr uintptr_t kRecordGroup       = 0x50;
-        constexpr uintptr_t kEntityPosition    = 0x94;
 
         std::mutex gRequestMutex;
         std::string gNpcConfigName = "navi_rainforest_hunter_male1";
@@ -284,7 +277,7 @@ namespace AvatarMP::Game {
         uintptr_t FindConfig(const char *wanted) {
             uintptr_t realm = 0, db = 0, entries = 0;
             uint32_t count = 0;
-            if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmConfigDatabase, &db) || !db || !ReadPointer(db + kMapEntries, &entries) || !ReadU32(db + kMapCount, &count)) {
+            if (!ReadPointer(SDK::Addresses().ServerRealm, &realm) || !realm || !ReadPointer(realm + kRealmConfigDatabase, &db) || !db || !ReadPointer(db + kMapEntries, &entries) || !ReadU32(db + kMapCount, &count)) {
                 return 0;
             }
             for (uint32_t i = 0; i < count; ++i) {
@@ -345,7 +338,7 @@ namespace AvatarMP::Game {
 
         void QueueRecordDespawn(uintptr_t record) {
             uint64_t group[2] {};
-            if (ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&group[0])) && ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&group[1])) && (group[0] || group[1])) {
+            if (SDK::Try([&] { const SDK::Guid &recordGroup = SDK::At<SDK::C_SpawnRecord>(record)->GetGroup(); group[0] = recordGroup.low; group[1] = recordGroup.high; }) && (group[0] || group[1])) {
                 std::lock_guard lock(gRefusedGroupsMutex);
                 gRefusedGroups.emplace(group[0], group[1]);
             }
@@ -405,7 +398,7 @@ namespace AvatarMP::Game {
                 const int mode   = 3; // create the agent now
                 const int zero   = 0;
                 const uint64_t recordId[2] {0, 0};
-                const auto *nullGuid = reinterpret_cast<const uint64_t *>(gBase + kNullGuidRva);
+                const auto *nullGuid = reinterpret_cast<const uint64_t *>(SDK::Addresses().NullGuid);
                 *record              = gSpawnNPC(manager, config, position, heading, &reason, nullptr, &mode, &faction, recordId, nullGuid, &zero, nullGuid, &zero);
                 return true;
             }
@@ -435,7 +428,7 @@ namespace AvatarMP::Game {
         uintptr_t CurrentSpawnManager() {
             const uintptr_t manager = gLastSpawnManager.load();
             uintptr_t back          = 0;
-            return manager && ReadPointer(manager + kSpawnManagerWorld, &back) && back == gLastSpawnManagerWorld.load() ? manager : 0;
+            return manager && SDK::Try([&] { back = SDK::At<SDK::C_SpawnManager>(manager)->GetWorld(); }) && back == gLastSpawnManagerWorld.load() ? manager : 0;
         }
 
         void ProcessTestRequests() {
@@ -484,8 +477,7 @@ namespace AvatarMP::Game {
                     !config ? "NO CONFIG" : (ok ? "called" : "CRASHED (caught)"), reinterpret_cast<void *>(record));
                 if (ok && record) {
                     gSpawnedRecord = record;
-                    ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&gSpawnedGroup[0]));
-                    ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&gSpawnedGroup[1]));
+                    SDK::Try([&] { const SDK::Guid &recordGroup = SDK::At<SDK::C_SpawnRecord>(record)->GetGroup(); gSpawnedGroup[0] = recordGroup.low; gSpawnedGroup[1] = recordGroup.high; });
                     gSpawnedAt = GetTickCount64();
                 }
             }
@@ -497,13 +489,12 @@ namespace AvatarMP::Game {
                     lastAge          = age;
                     uintptr_t handle = 0, agent = 0;
                     float where[3] {};
-                    ReadPointer(gSpawnedRecord + kRecordAgentHandle, &handle);
+                    SDK::Try([&] { handle = SDK::AddressOf(SDK::At<SDK::C_SpawnRecord>(gSpawnedRecord)->GetHandle()); });
                     if (handle) {
-                        ReadPointer(handle + kHandleEntity, &agent);
+                        SDK::Try([&] { agent = SDK::AddressOf(SDK::At<SDK::C_Entity>(handle)->GetAgent()); });
                     }
                     if (agent) {
-                        ReadPointer(agent + kEntityPosition, reinterpret_cast<uintptr_t *>(where));
-                        ReadU32(agent + kEntityPosition + 8, reinterpret_cast<uint32_t *>(&where[2]));
+                        SDK::Try([&] { std::memcpy(where, &SDK::C_Agent::From(agent)->GetPosition(), sizeof(where)); });
                     }
                     Core::Trace("test spawn: after %llu ms, record %p, agent handle %p, agent %p at %.1f %.1f %.1f", age, reinterpret_cast<void *>(gSpawnedRecord), reinterpret_cast<void *>(handle), reinterpret_cast<void *>(agent),
                         where[0], where[1], where[2]);
@@ -513,9 +504,6 @@ namespace AvatarMP::Game {
 
         // --- Remote players' characters ---
 
-        using Teleport_t                 = void(__fastcall *)(uintptr_t, const float *, float);
-        constexpr uintptr_t kAgentMovement = 0x388;
-        constexpr size_t kTeleportSlot     = 0xC8 / sizeof(void *);
 
         struct Puppet {
             uint64_t playerId = 0;
@@ -563,10 +551,6 @@ namespace AvatarMP::Game {
         MoveTargetCtor_t gMoveTargetCtor     = nullptr;
         MoveRequestFn_t gMoveRequest         = nullptr;
         PerceptionOff_t gPerceptionOff       = nullptr;
-        constexpr uintptr_t kTargetHolderVtableRva = 0x58DF998; // build-specific: Holder<MoveTarget>
-        constexpr uintptr_t kAgentNpc              = 0x690;
-        constexpr uintptr_t kNpcPerception         = 0x2848;
-        constexpr uintptr_t kNpcMovement           = 0x27F8;
         constexpr size_t kMoveRequestSize          = 0x2550;
 
         bool HasLocomotion();
@@ -574,11 +558,11 @@ namespace AvatarMP::Game {
         // Switches the NPC's perception off, so it never notices anyone (no combat, no fleeing).
         bool CallPerceptionOff(uintptr_t agent) {
             __try {
-                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+                const uintptr_t npc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetNpc());
                 if (!npc || !gPerceptionOff) {
                     return false;
                 }
-                const uintptr_t perception = *reinterpret_cast<const uintptr_t *>(npc + kNpcPerception);
+                const uintptr_t perception = SDK::At<SDK::C_Npc>(npc)->GetPerception();
                 if (!perception) {
                     return false;
                 }
@@ -598,11 +582,11 @@ namespace AvatarMP::Game {
         alignas(16) uint8_t gMoveRequestBuffer[kMoveRequestSize]; // server thread only
         int CallMoveTo(uintptr_t agent, const float *position, float speed) {
             __try {
-                const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + kAgentMovement);
+                const uintptr_t movement = SDK::AddressOf(SDK::C_Agent::From(agent)->GetController());
                 if (!movement) {
                     return 0;
                 }
-                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+                const uintptr_t npc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetNpc());
                 if (!npc) {
                     return 0;
                 }
@@ -627,7 +611,7 @@ namespace AvatarMP::Game {
                     target[0x50]                              = 1;
                 }
                 auto **holder = static_cast<void **>(gOperatorNew(0x18));
-                holder[0]     = reinterpret_cast<void *>(gBase + kTargetHolderVtableRva);
+                holder[0]     = reinterpret_cast<void *>(SDK::Addresses().MoveTargetHolder_Vtable);
                 *reinterpret_cast<int32_t *>(&holder[1]) = 1;
                 holder[2]                                = target;
                 ++*reinterpret_cast<int32_t *>(target + 8);
@@ -658,7 +642,6 @@ namespace AvatarMP::Game {
         using Release_t                    = void(__fastcall *)(uintptr_t);
         PushMoveTo_t gPushMoveTo           = nullptr;
         Release_t gRelease                 = nullptr;
-        constexpr uintptr_t kNpcActions    = 0x2890;
         constexpr uintptr_t kActionState   = 0x24; // 2 just created, 3 running, 0/1 finished
         constexpr uintptr_t kActionLocked  = 0x37;
         constexpr uintptr_t kActionResubmit = 0x6C;
@@ -668,7 +651,7 @@ namespace AvatarMP::Game {
         // The position snapped onto the nav-mesh; false when it is off the mesh.
         bool ProjectNav(uintptr_t agent, const float *position, NavPos *out) {
             __try {
-                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+                const uintptr_t npc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetNpc());
                 if (!npc) {
                     return false;
                 }
@@ -704,17 +687,19 @@ namespace AvatarMP::Game {
                 if (heading) {
                     gSetHeading(agent, *heading);
                 }
-                const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + kAgentMovement);
-                if (movement) {
-                    std::memcpy(reinterpret_cast<void *>(movement + 0x248), position, sizeof(float) * 3);
+                SDK::C_Agent *a = SDK::C_Agent::From(agent);
+                if (SDK::C_AgentController *movement = a->GetController()) {
+                    SDK::Vec3 at;
+                    std::memcpy(&at, position, sizeof(at));
+                    movement->SetFollowerPose(at);
                     if (heading) {
-                        *reinterpret_cast<float *>(movement + 0x254) = *heading;
+                        movement->SetFollowerHeading(*heading);
                     }
                 }
-                const uintptr_t anim = *reinterpret_cast<const uintptr_t *>(agent + 0x1A8);
-                const uintptr_t pose = anim ? *reinterpret_cast<const uintptr_t *>(anim + 0x28) : 0;
+                const SDK::C_CharacterState *anim = a->GetCharacterState();
+                const uintptr_t pose              = anim ? anim->GetAnimation() : 0;
                 if (pose) {
-                    gSyncMatrix(pose, agent + 0x40);
+                    gSyncMatrix(pose, SDK::AddressOf(&a->GetMatrix()));
                 }
                 return true;
             }
@@ -728,10 +713,11 @@ namespace AvatarMP::Game {
             __try {
                 gSetPosition(entity, position);
                 gSetHeading(entity, heading);
-                const uintptr_t anim = *reinterpret_cast<const uintptr_t *>(entity + 0x1A8);
-                const uintptr_t pose = anim ? *reinterpret_cast<const uintptr_t *>(anim + 0x28) : 0;
+                const SDK::C_Agent *a             = SDK::C_Agent::From(entity);
+                const SDK::C_CharacterState *anim = a->GetCharacterState();
+                const uintptr_t pose              = anim ? anim->GetAnimation() : 0;
                 if (pose) {
-                    gSyncMatrix(pose, entity + 0x40);
+                    gSyncMatrix(pose, SDK::AddressOf(&a->GetMatrix()));
                 }
                 return true;
             }
@@ -749,7 +735,7 @@ namespace AvatarMP::Game {
         ProjectionProbe ProbeNav(uintptr_t agent, const float *position) {
             ProjectionProbe probe;
             __try {
-                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
+                const uintptr_t npc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetNpc());
                 NavPos out {0.0f, 0.0f, 0.0f, 0xFFFFFFFFu, 0xFFFFFFFFu};
                 using NavType_t      = uint64_t(__fastcall *)(uintptr_t);
                 using NavProject_t   = bool(__fastcall *)(uintptr_t, void *, const float *, uint64_t, int, int, void *);
@@ -780,8 +766,8 @@ namespace AvatarMP::Game {
         // on its target; false when the call faulted or the controller refused it.
         bool CallPushMoveTo(uintptr_t agent, const NavPos *navPos, float speed, uintptr_t *action, uintptr_t *target, const float *facing = nullptr) {
             __try {
-                const uintptr_t npc = *reinterpret_cast<const uintptr_t *>(agent + kAgentNpc);
-                const uintptr_t ctl = npc ? *reinterpret_cast<const uintptr_t *>(npc + kNpcActions) : 0;
+                const uintptr_t npc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetNpc());
+                const uintptr_t ctl = npc ? SDK::At<SDK::C_Npc>(npc)->GetActions() : 0;
                 if (!ctl) {
                     return false;
                 }
@@ -795,7 +781,7 @@ namespace AvatarMP::Game {
                 // move orders set for speeds over 0.5).
                 request[0x23A9] = speed > 0.5f ? 1 : 0;
                 auto **holder = static_cast<void **>(gOperatorNew(0x18));
-                holder[0]     = reinterpret_cast<void *>(gBase + kTargetHolderVtableRva);
+                holder[0]     = reinterpret_cast<void *>(SDK::Addresses().MoveTargetHolder_Vtable);
                 *reinterpret_cast<int32_t *>(&holder[1]) = 1;
                 holder[2]                                = made;
                 ++*reinterpret_cast<int32_t *>(made + 8);
@@ -864,7 +850,7 @@ namespace AvatarMP::Game {
 
         bool ReadPosition(uintptr_t agent, float *out) {
             __try {
-                std::memcpy(out, reinterpret_cast<const void *>(agent + kEntityPosition), sizeof(float) * 3);
+                std::memcpy(out, &SDK::C_Agent::From(agent)->GetPosition(), sizeof(float) * 3);
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -884,8 +870,8 @@ namespace AvatarMP::Game {
 
         uintptr_t AgentOf(uintptr_t record) {
             uintptr_t handle = 0, agent = 0;
-            if (record && ReadPointer(record + kRecordAgentHandle, &handle) && handle) {
-                ReadPointer(handle + kHandleEntity, &agent);
+            if (record && SDK::Try([&] { handle = SDK::AddressOf(SDK::At<SDK::C_SpawnRecord>(record)->GetHandle()); }) && handle) {
+                SDK::Try([&] { agent = SDK::AddressOf(SDK::At<SDK::C_Entity>(handle)->GetAgent()); });
             }
             return agent;
         }
@@ -893,12 +879,11 @@ namespace AvatarMP::Game {
         // The movement component's teleport (vtable +0xC8, docs/re/player.md 3). Guarded.
         bool CallTeleport(uintptr_t agent, const float *position, float heading) {
             __try {
-                const uintptr_t movement = *reinterpret_cast<const uintptr_t *>(agent + kAgentMovement);
+                const uintptr_t movement = SDK::AddressOf(SDK::C_Agent::From(agent)->GetController());
                 if (!movement) {
                     return false;
                 }
-                const auto teleport = reinterpret_cast<Teleport_t>((*reinterpret_cast<void ***>(movement))[kTeleportSlot]);
-                teleport(movement, position, heading);
+                SDK::At<SDK::C_AgentController>(movement)->Teleport(position, heading);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -915,11 +900,11 @@ namespace AvatarMP::Game {
             if (!puppet.prepared) {
                 puppet.prepared = true;
                 uintptr_t npc = 0, npcMovement = 0, movement = 0;
-                ReadPointer(agent + kAgentNpc, &npc);
+                SDK::Try([&] { npc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetNpc()); });
                 if (npc) {
-                    ReadPointer(npc + kNpcMovement, &npcMovement);
+                    SDK::Try([&] { npcMovement = SDK::At<SDK::C_Npc>(npc)->GetMovement(); });
                 }
-                ReadPointer(agent + kAgentMovement, &movement);
+                SDK::Try([&] { movement = SDK::AddressOf(SDK::C_Agent::From(agent)->GetController()); });
                 Core::Trace("puppets: agent %p, npc %p, movement %p (npc's %p: %s), perception off: %s", reinterpret_cast<void *>(agent), reinterpret_cast<void *>(npc), reinterpret_cast<void *>(movement),
                     reinterpret_cast<void *>(npcMovement), movement == npcMovement ? "same" : "DIFFERENT", CallPerceptionOff(agent) ? "yes" : "no");
             }
@@ -1168,8 +1153,7 @@ namespace AvatarMP::Game {
                     added.playerId = pose.playerId;
                     added.record   = ok ? record : 0;
                     if (added.record) {
-                        ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&added.group[0]));
-                        ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&added.group[1]));
+                        SDK::Try([&] { const SDK::Guid &recordGroup = SDK::At<SDK::C_SpawnRecord>(record)->GetGroup(); added.group[0] = recordGroup.low; added.group[1] = recordGroup.high; });
                     }
                     gPuppets.push_back(added);
                     puppet = &gPuppets.back();
@@ -1212,13 +1196,13 @@ namespace AvatarMP::Game {
         bool SetWorldTime(uintptr_t world, float hour, bool frozen) {
             __try {
                 const uintptr_t clock = *reinterpret_cast<const uintptr_t *>(world + 0x2A0);
-                if (!clock || *reinterpret_cast<const uintptr_t *>(clock) != gBase + 0x5AA8128) {
+                if (!clock || *reinterpret_cast<const uintptr_t *>(clock) != SDK::Addresses().WorldClock_Vtable) {
                     return false;
                 }
                 using SetTime_t      = void(__fastcall *)(uintptr_t, uint32_t, bool, const int *);
                 const int instant    = 0;
                 const auto realMs    = static_cast<uint32_t>(hour * 3600000.0f);
-                reinterpret_cast<SetTime_t>(gBase + 0x1269780)(clock, realMs > 86400000u ? 0u : realMs, frozen, &instant);
+                reinterpret_cast<SetTime_t>(SDK::Addresses().WorldClock_SetTime)(clock, realMs > 86400000u ? 0u : realMs, frozen, &instant);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -1230,7 +1214,7 @@ namespace AvatarMP::Game {
         bool ReadWorldTime(uintptr_t world, float *hour, bool *frozen) {
             __try {
                 const uintptr_t clock = *reinterpret_cast<const uintptr_t *>(world + 0x2A0);
-                if (!clock || *reinterpret_cast<const uintptr_t *>(clock) != gBase + 0x5AA8128) {
+                if (!clock || *reinterpret_cast<const uintptr_t *>(clock) != SDK::Addresses().WorldClock_Vtable) {
                     return false;
                 }
                 void **vt = *reinterpret_cast<void ***>(clock);
@@ -1281,7 +1265,6 @@ namespace AvatarMP::Game {
         // its states at *(area+0x140) ({0x50-byte entries, int id at +0}, count), the current one
         // **(area+0x148), the lock mode at +0x154 (2 locked). ---
         constexpr uintptr_t kWorldWeather   = 0x370;
-        constexpr uintptr_t kSetWeatherRva  = 0xD737F0; // WeatherState::SetTarget(sm, &id, ms, &changeType, bool, bool)
         std::atomic<int> gWeatherState {-1}; // -1: none said yet; 0: free
         std::atomic_bool gWeatherImmediate {true};
         std::atomic<int> gWeatherVersion {0};
@@ -1317,7 +1300,7 @@ namespace AvatarMP::Game {
                     (void)immediate;
                     int id = state, type = 3;
                     using SetTarget_t = void(__fastcall *)(uintptr_t, const int *, int, const int *, bool, bool);
-                    reinterpret_cast<SetTarget_t>(gBase + kSetWeatherRva)(area + 0x100, &id, 0, &type, false, false);
+                    reinterpret_cast<SetTarget_t>(SDK::Addresses().Weather_SetTarget)(area + 0x100, &id, 0, &type, false, false);
                 }
                 *lock = 2;
                 return 1;
@@ -1388,7 +1371,6 @@ namespace AvatarMP::Game {
         // update reads before spawning anything (1 = on). Off while world_spawning is off
         // (core/test_switches.h): the server is to decide what the world holds
         // (docs/design/world_sync.md).
-        constexpr uintptr_t kAiSpawningRva = 0x8DCE1D9;
 
         // The server's "world_population" (GameRules): "server" leaves the world to the server's NPCs.
         // Kept in AvatarMP/world_population.txt and read at Init: the rules come with the connection,
@@ -1424,7 +1406,7 @@ namespace AvatarMP::Game {
 
         void ApplyAiSpawning() {
             const bool on   = WorldSpawningOn();
-            auto *gate      = reinterpret_cast<volatile uint8_t *>(gBase + kAiSpawningRva);
+            auto *gate      = reinterpret_cast<volatile uint8_t *>(SDK::Addresses().AiSpawningGate);
             const uint8_t v = on ? 1 : 0;
             if (*gate != v) {
                 *gate = v;
@@ -1442,10 +1424,10 @@ namespace AvatarMP::Game {
                 const bool enabled = *reinterpret_cast<const uint8_t *>(amb + 0x1D6) != 0;
                 *changed           = enabled != on;
                 if (enabled && !on) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t, uint8_t, uint8_t)>(gBase + 0xAD4680)(amb, 0, 0);
+                    SDK::Call<void(uintptr_t, uint8_t, uint8_t)>(SDK::Addresses().Ambient_Disable, amb, 0, 0);
                 }
                 else if (!enabled && on) {
-                    reinterpret_cast<void(__fastcall *)(uintptr_t)>(gBase + 0xAD67E0)(amb);
+                    SDK::Call<void(uintptr_t)>(SDK::Addresses().Ambient_Enable, amb);
                 }
                 return true;
             }
@@ -1463,8 +1445,8 @@ namespace AvatarMP::Game {
         int QuestsWork(uintptr_t world, bool skip, FILE *out) {
             int skipped = 0;
             // Prologues checked in place (SkipQuest, instance by UID).
-            if (std::memcmp(reinterpret_cast<const void *>(gBase + 0xF46560), "\x48\x89\x5C\x24\x18\x57\x48\x83\xEC\x20\x49\x8B\xD8\xE8", 14) != 0
-                || std::memcmp(reinterpret_cast<const void *>(gBase + 0xEB9EB0), "\x48\x89\x5C\x24\x08\x48\x89\x7C\x24\x10\x44\x8B\x49\x38", 14) != 0) {
+            if (SDK::Addresses().Quest_Skip == 0
+                || SDK::Addresses().Quest_InstanceByUid == 0) {
                 return -3;
             }
             __try {
@@ -1475,8 +1457,8 @@ namespace AvatarMP::Game {
                 }
                 using Instance_t   = uintptr_t(__fastcall *)(uintptr_t, const uint8_t *);
                 using SkipQuest_t  = void(__fastcall *)(uintptr_t, const uint8_t *, const int *);
-                const auto instance = reinterpret_cast<Instance_t>(gBase + 0xEB9EB0);
-                const auto skipOne  = reinterpret_cast<SkipQuest_t>(gBase + 0xF46560);
+                const auto instance = reinterpret_cast<Instance_t>(SDK::Addresses().Quest_InstanceByUid);
+                const auto skipOne  = reinterpret_cast<SkipQuest_t>(SDK::Addresses().Quest_Skip);
                 const uintptr_t arr = *reinterpret_cast<const uintptr_t *>(qdb + 0x10);
                 const uint32_t n    = *reinterpret_cast<const uint32_t *>(qdb + 0x18);
                 for (uint32_t i = 0; arr && i < n && i < 20000; ++i) {
@@ -1662,10 +1644,10 @@ namespace AvatarMP::Game {
                 ReadPointer(rogue + kRogueServerWorld, &world);
             }
             if (world) {
-                ReadPointer(world + kWorldSpawnManager, &spawner);
+                SDK::Try([&] { spawner = SDK::AddressOf(SDK::At<SDK::C_World>(world)->GetSpawnManager()); });
             }
             if (spawner) {
-                ReadPointer(spawner + kSpawnManagerWorld, &spawnerWorld);
+                SDK::Try([&] { spawnerWorld = SDK::At<SDK::C_SpawnManager>(spawner)->GetWorld(); });
             }
             Core::Trace("server tick: thread %lu, world owner %p, server %p, world %p, spawn manager %p (its world %p: %s)", GetCurrentThreadId(), reinterpret_cast<void *>(worldOwner), reinterpret_cast<void *>(rogue),
                 reinterpret_cast<void *>(world), reinterpret_cast<void *>(spawner), reinterpret_cast<void *>(spawnerWorld), spawner && spawnerWorld == world ? "consistent" : "MISMATCH");
@@ -1673,7 +1655,7 @@ namespace AvatarMP::Game {
 
             if (const uintptr_t manager = gLastSpawnManager.load()) {
                 uintptr_t back = 0;
-                ReadPointer(manager + kSpawnManagerWorld, &back);
+                SDK::Try([&] { back = SDK::At<SDK::C_SpawnManager>(manager)->GetWorld(); });
                 Core::Trace("server: last spawn manager built %p, world %p (now points at %p), the server's world is %p", reinterpret_cast<void *>(manager), reinterpret_cast<void *>(gLastSpawnManagerWorld.load()),
                     reinterpret_cast<void *>(back), reinterpret_cast<void *>(world));
             }
@@ -1708,8 +1690,8 @@ namespace AvatarMP::Game {
         Core::Trace("retarget: test entry SetRetargetFollow at %p (console: s call <it> npca me)", reinterpret_cast<void *>(&SetRetargetFollow));
         Core::Trace("retarget: test entry SetRetargetInstances at %p", reinterpret_cast<void *>(&SetRetargetInstances));
         Core::Trace("retarget: test entry SetRetargetTest at %p (console: call <it> <target> <source> f:<scale>)", reinterpret_cast<void *>(&SetRetargetTest));
-        gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        const auto target = FindPattern("48 89 5C 24 18 57 48 83 EC 20 48 8B F9 48 8D 4C");
+        gBase             = SDK::GameBase();
+        const auto target = SDK::Addresses().WorldOwner_Tick;
         if (!target) {
             Core::Trace("server: WorldOwner::Tick pattern not found");
             return false;
@@ -1720,55 +1702,48 @@ namespace AvatarMP::Game {
         }
         Core::Trace("server: WorldOwner::Tick at %p hooked: %s (render thread %lu)", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no", GetCurrentThreadId());
 
-        gSpawnNPC     = reinterpret_cast<SpawnNPC_t>(FindPattern("48 8B C4 55 53 48 8D A8 68 FF FF FF 48 81 EC 88 01 00 00 48 89 70"));
-        gDespawnGroup = reinterpret_cast<DespawnGroup_t>(FindPattern("48 89 74 24 10 57 48 83 EC 20 48 8B F1 48 8B 49 28 E8"));
+        gSpawnNPC     = reinterpret_cast<SpawnNPC_t>(SDK::Addresses().SpawnManager_SpawnNpc);
+        gDespawnGroup = reinterpret_cast<DespawnGroup_t>(SDK::Addresses().SpawnManager_DespawnGroup);
         Core::Trace("server: SpawnNPC at %p, DespawnGroup at %p", reinterpret_cast<void *>(gSpawnNPC), reinterpret_cast<void *>(gDespawnGroup));
         // The world's population through SpawnNPC (world_spawning, above); the player's own mount let
         // through (SpawnPlayerMount, checked by its first bytes: mov rax,rsp; mov [rax+8],rbx).
         if (gSpawnNPC && MH_CreateHook(reinterpret_cast<void *>(gSpawnNPC), reinterpret_cast<LPVOID>(&SpawnNPCHook), reinterpret_cast<void **>(&SpawnNPC_original)) == MH_OK) {
             MH_EnableHook(reinterpret_cast<void *>(gSpawnNPC));
-            const uintptr_t mountSpawn = gBase + 0xAD5290;
-            const bool mountOk         = std::memcmp(reinterpret_cast<const void *>(mountSpawn), "\x48\x8B\xC4\x48\x89\x58\x08", 7) == 0
+            const uintptr_t mountSpawn = SDK::Addresses().PlayerMount_Spawn;
+            const bool mountOk         = mountSpawn != 0
                                  && MH_CreateHook(reinterpret_cast<void *>(mountSpawn), reinterpret_cast<LPVOID>(&SpawnPlayerMountHook), reinterpret_cast<void **>(&SpawnPlayerMount_original)) == MH_OK
                                  && MH_EnableHook(reinterpret_cast<void *>(mountSpawn)) == MH_OK;
             Core::Trace("world: SpawnNPC hooked (the game's population follows world_spawning); the player's mount spawn %s", mountOk ? "let through" : "NOT hooked: refused with the rest");
-            const uintptr_t agentForRecord = gBase + 0xF1E980;
-            const bool agentsOk            = std::memcmp(reinterpret_cast<const void *>(agentForRecord), "\x48\x8B\xC4\x48\x89\x58\x18", 7) == 0
+            const uintptr_t agentForRecord = SDK::Addresses().SpawnAgentForRecord;
+            const bool agentsOk            = agentForRecord != 0
                                   && MH_CreateHook(reinterpret_cast<void *>(agentForRecord), reinterpret_cast<LPVOID>(&SpawnAgentForRecordHook), reinterpret_cast<void **>(&SpawnAgentForRecord_original)) == MH_OK
                                   && MH_EnableHook(reinterpret_cast<void *>(agentForRecord)) == MH_OK;
             Core::Trace("world: SpawnAgentForRecord %s", agentsOk ? "hooked (records' agents follow world_spawning)" : "NOT hooked");
-            const uintptr_t activateGhost = gBase + 0x1437890;
-            const bool ghostsOk           = std::memcmp(reinterpret_cast<const void *>(activateGhost), "\x40\x55\x53\x56\x41\x55\x41\x56", 8) == 0
+            const uintptr_t activateGhost = SDK::Addresses().Ghost_Activate;
+            const bool ghostsOk           = activateGhost != 0
                                   && MH_CreateHook(reinterpret_cast<void *>(activateGhost), reinterpret_cast<LPVOID>(&ActivateGhostHook), reinterpret_cast<void **>(&ActivateGhost_original)) == MH_OK
                                   && MH_EnableHook(reinterpret_cast<void *>(activateGhost)) == MH_OK;
             Core::Trace("world: ActivateGhost %s", ghostsOk ? "hooked (the level's decor people follow world_spawning)" : "NOT hooked");
         }
 
-        // Patterns are checked against where docs/re/locomotion.md found each function in this build:
+        // Checked by the registry against where docs/re/locomotion.md found each function in this build:
         // a near-identical neighbour matched one of them once, and calling it crashed the game.
-        const auto expect = [](const char *name, const char *pattern, uintptr_t rva) -> uintptr_t {
-            const uintptr_t found = FindPattern(pattern);
-            if (found != gBase + rva) {
-                Core::Trace("server: %s found at %p, expected %p: not used", name, reinterpret_cast<void *>(found), reinterpret_cast<void *>(gBase + rva));
-                return 0;
-            }
-            return found;
-        };
-        gOperatorNew     = reinterpret_cast<OperatorNew_t>(expect("operator new", "33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC 33", 0x7C270));
-        gMoveRequestCtor = reinterpret_cast<MoveRequestCtor_t>(expect("MoveRequest ctor", "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 33 ED 48 8B F1 89", 0x8A84B0));
-        gMoveRequestDtor = reinterpret_cast<MoveRequestDtor_t>(expect("MoveRequest dtor", "48 89 5C 24 08 57 48 83 EC 20 48 8B D9 48 8B 89 08", 0x8C14B0));
-        gMoveTargetCtor  = reinterpret_cast<MoveTargetCtor_t>(gBase + 0x1AC2820); // its pattern also matches 0x141ABDAB0
-        gMoveRequest     = reinterpret_cast<MoveRequestFn_t>(expect("MoveComp::Request", "48 89 5C 24 18 56 57 41 56 48 83 EC 20 48 8B F1 49", 0x132E9D0));
-        gSetPosition     = reinterpret_cast<SetPosition_t>(expect("Entity::SetPosition", "40 53 48 83 EC 40 8B 02 48 8B", 0x2E02550));
-        gSetHeading      = reinterpret_cast<SetHeading_t>(expect("Entity::SetHeading", "48 83 EC 38 F3 0F 10 81", 0x9D7A60));
-        gSyncMatrix      = reinterpret_cast<SyncMatrix_t>(expect("anim matrix sync", "48 89 5C 24 08 57 48 83 EC 40 0F 10 02 48 8B F9", 0x295D5F0));
-        gPushMoveTo      = reinterpret_cast<PushMoveTo_t>(expect("ActionCtl::PushMoveTo", "40 56 41 56 48 83 EC 28 48 89", 0x9C3730));
-        gRelease         = reinterpret_cast<Release_t>(expect("RefCounted::Release", "40 53 48 83 EC 20 8B 41 08 48 8D", 0x32611b0));
-        gPerceptionOff   = reinterpret_cast<PerceptionOff_t>(expect("Perception off", "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 48 8B F1 E8", 0xC24AB0));
+        const SDK::Patterns &addresses = SDK::Addresses();
+        gOperatorNew     = reinterpret_cast<OperatorNew_t>(addresses.OperatorNew);
+        gMoveRequestCtor = reinterpret_cast<MoveRequestCtor_t>(addresses.MoveRequest_Ctor);
+        gMoveRequestDtor = reinterpret_cast<MoveRequestDtor_t>(addresses.MoveRequest_Dtor);
+        gMoveTargetCtor  = reinterpret_cast<MoveTargetCtor_t>(addresses.MoveTarget_Ctor);
+        gMoveRequest     = reinterpret_cast<MoveRequestFn_t>(addresses.MoveComponent_Request);
+        gSetPosition     = reinterpret_cast<SetPosition_t>(addresses.Entity_SetPosition);
+        gSetHeading      = reinterpret_cast<SetHeading_t>(addresses.Entity_SetHeading);
+        gSyncMatrix      = reinterpret_cast<SyncMatrix_t>(addresses.Animation_SyncMatrix);
+        gPushMoveTo      = reinterpret_cast<PushMoveTo_t>(addresses.ActionController_PushMoveTo);
+        gRelease         = reinterpret_cast<Release_t>(addresses.RefCounted_Release);
+        gPerceptionOff   = reinterpret_cast<PerceptionOff_t>(addresses.Perception_Off);
         Core::Trace("server: locomotion new %p, request ctor %p dtor %p, target ctor %p, request %p, perception off %p", reinterpret_cast<void *>(gOperatorNew), reinterpret_cast<void *>(gMoveRequestCtor),
             reinterpret_cast<void *>(gMoveRequestDtor), reinterpret_cast<void *>(gMoveTargetCtor), reinterpret_cast<void *>(gMoveRequest), reinterpret_cast<void *>(gPerceptionOff));
 
-        if (const auto ctor = FindPattern("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B EA 48 8B D9 E8 ? ? ? ? 33")) {
+        if (const auto ctor = SDK::Addresses().SpawnManager_Ctor) {
             if (MH_CreateHook(reinterpret_cast<void *>(ctor), reinterpret_cast<LPVOID>(&SpawnManagerCtor), reinterpret_cast<void **>(&SpawnManagerCtor_original)) == MH_OK) {
                 MH_EnableHook(reinterpret_cast<void *>(ctor));
                 Core::Trace("server: spawn manager constructor at %p hooked", reinterpret_cast<void *>(ctor));
@@ -1839,8 +1814,8 @@ namespace AvatarMP::Game {
             return 0;
         }
         uintptr_t handle = 0, agent = 0;
-        if (ReadPointer(*record + kRecordAgentHandle, &handle) && handle) {
-            ReadPointer(handle + kHandleEntity, &agent);
+        if (SDK::Try([&] { handle = SDK::AddressOf(SDK::At<SDK::C_SpawnRecord>(*record)->GetHandle()); }) && handle) {
+            SDK::Try([&] { agent = SDK::AddressOf(SDK::At<SDK::C_Entity>(handle)->GetAgent()); });
         }
         return agent;
     }
@@ -1848,7 +1823,7 @@ namespace AvatarMP::Game {
     void DespawnNpc(uintptr_t record) {
         const uintptr_t manager = CurrentSpawnManager();
         uint64_t group[2] {};
-        if (!manager || !record || !gDespawnGroup || !ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&group[0])) || !ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&group[1]))) {
+        if (!manager || !record || !gDespawnGroup || !SDK::Try([&] { const SDK::Guid &g = SDK::At<SDK::C_SpawnRecord>(record)->GetGroup(); group[0] = g.low; group[1] = g.high; })) {
             return;
         }
         CallDespawn(manager, group);
@@ -1859,10 +1834,6 @@ namespace AvatarMP::Game {
     namespace {
         constexpr uintptr_t kRealmProps       = 0x58;     // R+0x58: the prop spawn info database
         constexpr uintptr_t kWorldPropSystem  = 0x4A0;
-        constexpr uintptr_t kPropSpawnRva     = 0x1555100;
-        constexpr uintptr_t kPropDespawnRva   = 0x14C43E0;
-        constexpr uintptr_t kInvalidEntityRva = 0x8DFB388; // u32: a new entity id is made
-        constexpr uintptr_t kIdentityRowsRva  = 0x57C4230; // 3 rows of 16 B (+0x00, +0x10, +0x30)
 
         // The game's per-thread "current world": its TLS block + 0x18 (TEB+0x58 array, slot
         // *AddressOfIndex of afop.exe's TLS directory). Entities without a world of their own, props
@@ -1951,7 +1922,7 @@ namespace AvatarMP::Game {
         uintptr_t FindPropInfoInGame(const std::string &name) {
             uintptr_t realm = 0, db = 0, arr = 0;
             uint32_t count  = 0;
-            if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
+            if (!ReadPointer(SDK::Addresses().ServerRealm, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
                 return 0;
             }
             uintptr_t partial = 0;
@@ -1979,7 +1950,7 @@ namespace AvatarMP::Game {
 
         uintptr_t CallPropSpawn(uintptr_t system, const uint8_t *request) {
             __try {
-                return reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t, const uint8_t *)>(gBase + kPropSpawnRva)(system, request);
+                return SDK::Call<uintptr_t(uintptr_t, const uint8_t *)>(SDK::Addresses().Prop_Spawn, system, request);
             }
             __except (AVATARMP_EXCEPT) {
                 return 0;
@@ -2011,7 +1982,7 @@ namespace AvatarMP::Game {
 
         void CallRelease(uintptr_t refcounted) {
             __try {
-                reinterpret_cast<void(__fastcall *)(uintptr_t)>(gBase + 0x32611b0)(refcounted);
+                SDK::Call<void(uintptr_t)>(SDK::Addresses().RefCounted_Release, refcounted);
             }
             __except (AVATARMP_EXCEPT) {
             }
@@ -2019,7 +1990,7 @@ namespace AvatarMP::Game {
 
         bool CallPropDespawn(uintptr_t system, const uint8_t *request) {
             __try {
-                reinterpret_cast<void(__fastcall *)(uintptr_t, const uint8_t *)>(gBase + kPropDespawnRva)(system, request);
+                SDK::Call<void(uintptr_t, const uint8_t *)>(SDK::Addresses().Prop_Despawn, system, request);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -2032,7 +2003,7 @@ namespace AvatarMP::Game {
         std::vector<std::string> names;
         uintptr_t realm = 0, db = 0, arr = 0;
         uint32_t count  = 0;
-        if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
+        if (!ReadPointer(SDK::Addresses().ServerRealm, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
             return names;
         }
         for (uint32_t i = 0; i < count; ++i) {
@@ -2061,7 +2032,7 @@ namespace AvatarMP::Game {
     namespace {
         void *GameAlloc(size_t size) {
             __try {
-                return reinterpret_cast<void *(__fastcall *)(size_t)>(gBase + 0x7C270)(size);
+                return SDK::Call<void *(size_t)>(SDK::Addresses().OperatorNew, size);
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 return nullptr;
@@ -2088,7 +2059,7 @@ namespace AvatarMP::Game {
     std::string PropByKey(uint32_t wanted) {
         uintptr_t realm = 0, db = 0, arr = 0;
         uint32_t count = 0;
-        if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
+        if (!ReadPointer(SDK::Addresses().ServerRealm, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
             return "no database";
         }
         std::string out;
@@ -2106,7 +2077,7 @@ namespace AvatarMP::Game {
     std::string DescribePropDatabase() {
         uintptr_t realm = 0, db = 0, arr = 0;
         uint32_t count = 0, capacity = 0;
-        if (!ReadPointer(gBase + kServerRealmObjectRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count)
+        if (!ReadPointer(SDK::Addresses().ServerRealm, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count)
             || !ReadU32(db + 0x14, &capacity) || !arr) {
             return "no database";
         }
@@ -2139,10 +2110,10 @@ namespace AvatarMP::Game {
     namespace {
         // A prop database's array (realm + 0x58: +0x08 pointers, +0x10 count, +0x14 capacity), grown into the game's
         // heap when full, with one more info.
-        bool AppendToPropDatabase(uintptr_t realmRva, uintptr_t info) {
+        bool AppendToPropDatabase(uintptr_t realmSlot, uintptr_t info) {
             uintptr_t realm = 0, db = 0, arr = 0;
             uint32_t count = 0, capacity = 0;
-            if (!ReadPointer(gBase + realmRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count)
+            if (!ReadPointer(realmSlot, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count)
                 || !ReadU32(db + 0x14, &capacity) || !arr) {
                 return false;
             }
@@ -2163,10 +2134,10 @@ namespace AvatarMP::Game {
         }
 
         // An info by its name (+0x18) in a realm's prop database.
-        uintptr_t FindPropInfoIn(uintptr_t realmRva, const std::string &name) {
+        uintptr_t FindPropInfoIn(uintptr_t realmSlot, const std::string &name) {
             uintptr_t realm = 0, db = 0, arr = 0;
             uint32_t count = 0;
-            if (!ReadPointer(gBase + realmRva, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
+            if (!ReadPointer(realmSlot, &realm) || !realm || !ReadPointer(realm + kRealmProps, &db) || !db || !ReadPointer(db + 0x08, &arr) || !ReadU32(db + 0x10, &count) || !arr) {
                 return 0;
             }
             for (uint32_t i = 0; i < count; ++i) {
@@ -2205,20 +2176,20 @@ namespace AvatarMP::Game {
         if (!WriteEngineString(info + 0x18, name) || !WriteEngineString(info + 0x28, graphObject)) {
             return "no memory";
         }
-        if ((fields & 8) && !AppendToPropDatabase(kServerRealmObjectRva, reinterpret_cast<uintptr_t>(info))) {
+        if ((fields & 8) && !AppendToPropDatabase(SDK::Addresses().ServerRealm, reinterpret_cast<uintptr_t>(info))) {
             return "no server database";
         }
         if (fields & 16) {
             // The client's own database (realm 0x1498ADBB8, docs/re/world_control.md 2c): the spawn event carries the
             // +0x00 key, the client builds the prop from its info of that key. A copy of the template's client info.
-            const uintptr_t clientSource = FindPropInfoIn(kClientRealmObjectRva, templateName);
+            const uintptr_t clientSource = FindPropInfoIn(SDK::Addresses().ClientRealm, templateName);
             auto *client                 = clientSource ? static_cast<uint8_t *>(GameAlloc(0x60)) : nullptr;
             if (!client) {
                 return "no client info for " + templateName;
             }
             std::memcpy(client, reinterpret_cast<const void *>(clientSource), 0x60);
             std::memcpy(client, info, 0x18); // key and id as the server's
-            if (!WriteEngineString(client + 0x18, name) || !WriteEngineString(client + 0x28, graphObject) || !AppendToPropDatabase(kClientRealmObjectRva, reinterpret_cast<uintptr_t>(client))) {
+            if (!WriteEngineString(client + 0x18, name) || !WriteEngineString(client + 0x28, graphObject) || !AppendToPropDatabase(SDK::Addresses().ClientRealm, reinterpret_cast<uintptr_t>(client))) {
                 return "no client database";
             }
         }
@@ -2251,7 +2222,7 @@ namespace AvatarMP::Game {
             return "no owner";
         }
         alignas(16) uint8_t request[0x90] {};
-        std::memcpy(request + 0x10, reinterpret_cast<const void *>(gBase + kInvalidEntityRva), 4);
+        std::memcpy(request + 0x10, reinterpret_cast<const void *>(SDK::Addresses().InvalidEntity), 4);
         // The rotation rows (the identity's layout: rows at +0x20, +0x30, +0x40), a scale in them
         // (whether the prop system honours it: to see).
         const float rows[3][4] {{rows9[0], rows9[1], rows9[2], 0.0f}, {rows9[3], rows9[4], rows9[5], 0.0f}, {rows9[6], rows9[7], rows9[8], 0.0f}};
@@ -2298,23 +2269,18 @@ namespace AvatarMP::Game {
     // SetAnimationState order plays one animation state of the NPC's graph by name, and ends with
     // it: a looping activity is the order given again whenever the record has none. ---
     namespace {
-        constexpr uintptr_t kOperatorNewRva   = 0x7C270;
-        constexpr uintptr_t kSetOrderRva      = 0x126A330;
-        constexpr uintptr_t kAnimStateOrderVt = 0x5ABABD8;
-        constexpr uintptr_t kRecordOrder      = 0x60;
-        constexpr uintptr_t kRecordVtableRva  = 0x5A91C38;
 
         // Record -> the animation state it loops (server thread only).
         std::map<uintptr_t, std::string> gActivityLoops;
 
         bool CallOrderAnimationState(uintptr_t record, const char *name) {
             __try {
-                auto *order = reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t(__fastcall *)(size_t)>(gBase + kOperatorNewRva)(0x50));
+                auto *order = reinterpret_cast<uint8_t *>(SDK::Call<uintptr_t(size_t)>(SDK::Addresses().OperatorNew, 0x50));
                 if (!order) {
                     return false;
                 }
                 std::memset(order, 0, 0x50);
-                *reinterpret_cast<uintptr_t *>(order + 0x00) = gBase + kAnimStateOrderVt;
+                *reinterpret_cast<uintptr_t *>(order + 0x00) = SDK::Addresses().AnimStateOrder_Vtable;
                 *reinterpret_cast<uintptr_t *>(order + 0x08) = record;
                 *reinterpret_cast<int64_t *>(order + 0x18)   = INT64_MAX; // no deadline
                 *reinterpret_cast<int32_t *>(order + 0x24)   = 1;
@@ -2324,7 +2290,7 @@ namespace AvatarMP::Game {
                 uint32_t status   = 0;
                 const int reason  = 5;
                 using SetOrder_t  = uint32_t *(__fastcall *)(uintptr_t, uint32_t *, uintptr_t *, const int *, bool, bool);
-                reinterpret_cast<SetOrder_t>(gBase + kSetOrderRva)(record, &status, &pending, &reason, true, false);
+                reinterpret_cast<SetOrder_t>(SDK::Addresses().Record_SetOrder)(record, &status, &pending, &reason, true, false);
                 return status == 0;
             }
             __except (AVATARMP_EXCEPT) {
@@ -2334,23 +2300,22 @@ namespace AvatarMP::Game {
 
         bool RecordAlive(uintptr_t record) {
             uintptr_t vtable = 0, handle = 0;
-            return ReadPointer(record, &vtable) && vtable == gBase + kRecordVtableRva && ReadPointer(record + 0x08, &handle) && handle;
+            return ReadPointer(record, &vtable) && vtable == SDK::Addresses().SpawnRecord_Vtable && ReadPointer(record + 0x08, &handle) && handle;
         }
 
         // The DoNothing order (old 0x1459E1D40 = new, 0x38 B), built as its script builder (old
         // 0x1411C5CD0) and the record ctor's reqType 2 build it: +0x30 = 1 is its "controls the agent"
         // answer (vf+0x28 = 0x140F4B410 returns that byte), which makes SetOrder switch the NPC's
         // brain off (0x140C24A90: enabled only when the record's order does not control the agent).
-        constexpr uintptr_t kDoNothingOrderVt = 0x59E1D40;
 
         bool CallOrderDoNothing(uintptr_t record) {
             __try {
-                auto *order = reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t(__fastcall *)(size_t)>(gBase + kOperatorNewRva)(0x38));
+                auto *order = reinterpret_cast<uint8_t *>(SDK::Call<uintptr_t(size_t)>(SDK::Addresses().OperatorNew, 0x38));
                 if (!order) {
                     return false;
                 }
                 std::memset(order, 0, 0x38);
-                *reinterpret_cast<uintptr_t *>(order + 0x00) = gBase + kDoNothingOrderVt;
+                *reinterpret_cast<uintptr_t *>(order + 0x00) = SDK::Addresses().DoNothingOrder_Vtable;
                 *reinterpret_cast<uintptr_t *>(order + 0x08) = record;
                 *reinterpret_cast<int64_t *>(order + 0x18)   = INT64_MAX;
                 *reinterpret_cast<int32_t *>(order + 0x24)   = 1;
@@ -2359,7 +2324,7 @@ namespace AvatarMP::Game {
                 uint32_t status   = 0;
                 const int reason  = 5;
                 using SetOrder_t  = uint32_t *(__fastcall *)(uintptr_t, uint32_t *, uintptr_t *, const int *, bool, bool);
-                reinterpret_cast<SetOrder_t>(gBase + kSetOrderRva)(record, &status, &pending, &reason, false, false);
+                reinterpret_cast<SetOrder_t>(SDK::Addresses().Record_SetOrder)(record, &status, &pending, &reason, false, false);
                 if (pending) {
                     // Not taken (the current order is uninterruptible): ours deleted, as the game does.
                     reinterpret_cast<void(__fastcall *)(uintptr_t, int)>(*reinterpret_cast<const uintptr_t *>(pending))(pending, 1);
@@ -2374,7 +2339,7 @@ namespace AvatarMP::Game {
 
         bool HasDoNothingOrder(uintptr_t record) {
             uintptr_t order = 0, vtable = 0;
-            return ReadPointer(record + kRecordOrder, &order) && order && ReadPointer(order, &vtable) && vtable == gBase + kDoNothingOrderVt;
+            return SDK::Try([&] { order = SDK::At<SDK::C_SpawnRecord>(record)->GetOrder(); }) && order && ReadPointer(order, &vtable) && vtable == SDK::Addresses().DoNothingOrder_Vtable;
         }
 
         // Every server tick: each looping NPC whose order ended gets it again.
@@ -2385,7 +2350,7 @@ namespace AvatarMP::Game {
                     it = gActivityLoops.erase(it);
                     continue;
                 }
-                if (ReadPointer(it->first + kRecordOrder, &order) && !order) {
+                if (SDK::Try([&] { order = SDK::At<SDK::C_SpawnRecord>(it->first)->GetOrder(); }) && !order) {
                     CallOrderAnimationState(it->first, it->second.c_str());
                 }
                 ++it;
@@ -2499,17 +2464,16 @@ namespace AvatarMP::Game {
         int gPilotPushes = 0, gPilotAims = 0, gPilotNoGoal = 0;
         char gPilotNavNote[200] = ""; // server thread: the pilot's new orders and re-aims since its last trace
         std::atomic<float> gPilotX {0.0f}, gPilotZ {1.0f}, gPilotSpeed {0.0f};
-        constexpr uintptr_t kMoveCompStopRva = 0x133AF70; // (movement component, const int *request id)
         std::map<uint64_t, FormDrive> gFormDrives; // the other players' forms (server thread)
 
         bool CallMoveStop(uintptr_t agent, uint32_t id) {
             __try {
-                const uintptr_t mc = *reinterpret_cast<const uintptr_t *>(agent + kAgentMovement);
+                const uintptr_t mc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetController());
                 if (!mc) {
                     return false;
                 }
                 const int request = static_cast<int>(id);
-                reinterpret_cast<void(__fastcall *)(uintptr_t, const int *)>(gBase + kMoveCompStopRva)(mc, &request);
+                SDK::Call<void(uintptr_t, const int *)>(SDK::Addresses().MoveComponent_Stop, mc, &request);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -2884,7 +2848,7 @@ namespace AvatarMP::Game {
 
         uintptr_t HumanAgent() {
             uintptr_t handle = 0, agent = 0;
-            return gHuman.record && ReadPointer(gHuman.record + kRecordAgentHandle, &handle) && handle && ReadPointer(handle + kHandleEntity, &agent) ? agent : 0;
+            return gHuman.record && SDK::Try([&] { handle = SDK::AddressOf(SDK::At<SDK::C_SpawnRecord>(gHuman.record)->GetHandle()); }) && handle && SDK::Try([&] { agent = SDK::AddressOf(SDK::At<SDK::C_Entity>(handle)->GetAgent()); }) ? agent : 0;
         }
 
         // A flying form's server agent, every tick: on the Na'vi, raised by `hover` while the Na'vi is
@@ -3344,9 +3308,7 @@ namespace AvatarMP::Game {
 
     // --- Forms under our control (docs/design/forms.md 7, static RE 2026-12-11) ---
     namespace {
-        constexpr uintptr_t kAgentFaction      = 0x488;    // faction data: GUID at +0, relation table at +0x30
         constexpr uintptr_t kSetFactionSlot    = 0x250;    // server agent vtable (old 0x145975C38)
-        constexpr uintptr_t kSetFactionRva     = 0xD70710; // SetFaction(agent, faction*), old 0x140D706F0
         constexpr uintptr_t kPerceptionEnabled = 0x58;
 
         uintptr_t PlayerServerAgent(uintptr_t worldOwner) {
@@ -3358,7 +3320,7 @@ namespace AvatarMP::Game {
             __try {
                 const uintptr_t vtable = *reinterpret_cast<const uintptr_t *>(agent);
                 const uintptr_t fn     = *reinterpret_cast<const uintptr_t *>(vtable + kSetFactionSlot);
-                if (fn != gBase + kSetFactionRva) {
+                if (fn != SDK::Addresses().Agent_SetFaction) {
                     return false; // another agent class: not the setter we read
                 }
                 reinterpret_cast<void(__fastcall *)(uintptr_t, uintptr_t)>(fn)(agent, faction);
@@ -3381,7 +3343,7 @@ namespace AvatarMP::Game {
         // are the only actions it gets.
         uintptr_t npc = 0, perception = 0;
         uint32_t enabled = 0;
-        if (ReadPointer(agent + kAgentNpc, &npc) && npc && ReadPointer(npc + kNpcPerception, &perception) && perception && ReadU32(perception + kPerceptionEnabled, &enabled) && (enabled & 0xFF)) {
+        if (SDK::Try([&] { npc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetNpc()); }) && npc && SDK::Try([&] { perception = SDK::At<SDK::C_Npc>(npc)->GetPerception(); }) && perception && ReadU32(perception + kPerceptionEnabled, &enabled) && (enabled & 0xFF)) {
             what[0] = CallPerceptionOff(agent) ? "brain off" : "brain off FAILED";
         }
         // The DoNothing order on its record: the record's order layer gives it nothing to do either, and
@@ -3395,7 +3357,7 @@ namespace AvatarMP::Game {
         // replicated agent state: the client replica gets it.
         const uintptr_t me = PlayerServerAgent(worldOwner);
         uintptr_t faction = 0, current = 0;
-        if (me && me != agent && ReadPointer(me + kAgentFaction, &faction) && faction && ReadPointer(agent + kAgentFaction, &current) && current != faction) {
+        if (me && me != agent && SDK::Try([&] { faction = SDK::AddressOf(SDK::At<SDK::C_Agent>(me)->GetFaction()); }) && faction && SDK::Try([&] { current = SDK::AddressOf(SDK::C_Agent::From(agent)->GetFaction()); }) && current != faction) {
             what[2] = CallSetFaction(agent, faction) ? "player's faction" : "faction NOT set (other setter)";
         }
         if (what[0] || what[1] || what[2]) {
@@ -3423,7 +3385,7 @@ namespace AvatarMP::Game {
     }
 
     bool ReadNpcGroup(uintptr_t record, uint64_t group[2]) {
-        return record && ReadPointer(record + kRecordGroup, reinterpret_cast<uintptr_t *>(&group[0])) && ReadPointer(record + kRecordGroup + 8, reinterpret_cast<uintptr_t *>(&group[1]))
+        return record && SDK::Try([&] { const SDK::Guid &recordGroup = SDK::At<SDK::C_SpawnRecord>(record)->GetGroup(); group[0] = recordGroup.low; group[1] = recordGroup.high; })
             && (group[0] || group[1]);
     }
 
@@ -3477,7 +3439,7 @@ namespace AvatarMP::Game {
 
     bool ReadAgentConfigName(uintptr_t agent, char *name, size_t size) {
         uintptr_t holder = 0, config = 0;
-        return agent && ReadPointer(agent + kAgentConfigHolder, &holder) && holder && ReadPointer(holder + kConfigHolderConfig, &config) && config && ReadEngineString(config + kConfigName, name, size);
+        return agent && SDK::Try([&] { holder = SDK::AddressOf(SDK::C_Agent::From(agent)->GetNpc()); }) && holder && SDK::Try([&] { config = SDK::At<SDK::C_Npc>(holder)->GetConfig(); }) && config && ReadEngineString(config + kConfigName, name, size);
     }
     namespace {
         // The game's own setter, hooked: while an agent is hidden by us, every call for it (local
@@ -3526,15 +3488,14 @@ namespace AvatarMP::Game {
             std::lock_guard lock(mutex);
             static int state = 0; // 0 not tried, 1 hooked, 2 failed
             if (state == 0) {
-                const uintptr_t base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-                const uintptr_t target = base + 0x3819830;
+                const uintptr_t target = SDK::Addresses().Agent_SetVisible;
                 // mov dword [rcx+0C4Ch], 0BF800000h
-                const bool ok = std::memcmp(reinterpret_cast<const void *>(target), "\xC7\x81\x4C\x0C\x00\x00\x00\x00\x80\xBF", 10) == 0
+                const bool ok = target != 0
                                 && MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&SetVisible), reinterpret_cast<void **>(&SetVisible_original)) == MH_OK
                                 && MH_EnableHook(reinterpret_cast<void *>(target)) == MH_OK;
-                const uintptr_t check = base + 0x4264050;
+                const uintptr_t check = SDK::Addresses().Agent_HiddenCheck;
                 // mov [rsp+8],rbx; mov [rsp+10h],rsi; push rdi; sub rsp,20h; lea rdi,[rcx+28h]
-                const bool checkOk = std::memcmp(reinterpret_cast<const void *>(check), "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x57\x48\x83\xEC\x20\x48\x8D\x79\x28", 19) == 0
+                const bool checkOk = check != 0
                                      && MH_CreateHook(reinterpret_cast<void *>(check), reinterpret_cast<LPVOID>(&HiddenCheck), reinterpret_cast<void **>(&HiddenCheck_original)) == MH_OK
                                      && MH_EnableHook(reinterpret_cast<void *>(check)) == MH_OK;
                 state = ok && checkOk ? 1 : 2;
@@ -3545,9 +3506,7 @@ namespace AvatarMP::Game {
 
         bool WriteVisible(uintptr_t clientAgent, bool visible) {
             __try {
-                *reinterpret_cast<float *>(clientAgent + 0xC4C)   = -1.0f;
-                *reinterpret_cast<uint8_t *>(clientAgent + 0xCEC) = visible ? 1 : 0;
-                *reinterpret_cast<uint8_t *>(clientAgent + 0xCED) = 1;
+                SDK::C_Agent::From(clientAgent)->SetVisibility(visible);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -3636,10 +3595,9 @@ namespace AvatarMP::Game {
     void SetHudHidden(bool hidden) {
         static int state = 0; // 0 not hooked yet, 1 hooked, 2 failed
         if (state == 0) {
-            const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            const auto any  = base + 0x2C1B060, top = base + 0x2C746E0;
+            const auto any  = SDK::Addresses().Hud_AnyHasFlags, top = SDK::Addresses().Hud_TopHasFlags;
             // mov eax,[rcx+18h]; sub eax,1 / cmp dword [rcx+18h],0
-            const bool ok = std::memcmp(reinterpret_cast<const void *>(any), "\x8B\x41\x18\x83\xE8\x01", 6) == 0 && std::memcmp(reinterpret_cast<const void *>(top), "\x83\x79\x18\x00", 4) == 0
+            const bool ok = any != 0 && top != 0
                             && MH_CreateHook(reinterpret_cast<void *>(any), reinterpret_cast<LPVOID>(&AnyHasFlags), reinterpret_cast<void **>(&AnyHasFlags_original)) == MH_OK
                             && MH_CreateHook(reinterpret_cast<void *>(top), reinterpret_cast<LPVOID>(&TopHasFlags), reinterpret_cast<void **>(&TopHasFlags_original)) == MH_OK
                             && MH_EnableHook(reinterpret_cast<void *>(any)) == MH_OK && MH_EnableHook(reinterpret_cast<void *>(top)) == MH_OK;
