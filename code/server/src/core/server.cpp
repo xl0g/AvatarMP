@@ -29,6 +29,7 @@ namespace AvatarMP {
     Server::Server() = default;
     Server::~Server() {
         Features::Security::ServerPlayer::security.store(nullptr, std::memory_order_release);
+        Features::Security::ServerPlayer::recording.store(nullptr, std::memory_order_release);
     }
 
     void Server::PostInit() {
@@ -42,6 +43,7 @@ namespace AvatarMP {
         _relay    = std::make_unique<Features::Player::PresentationRelay>(*this);
         Features::Security::ServerPlayer::security.store(_security.get(), std::memory_order_release);
         _recordingService = std::make_unique<Features::Recording::RecordingService>(*this, say);
+        Features::Security::ServerPlayer::recording.store(_recordingService.get(), std::memory_order_release);
         _bot              = std::make_unique<Features::Bot::BotModule>(*this, say);
         _rules            = std::make_unique<Features::Rules::RulesModule>(*this, *_bot, say);
         _world            = std::make_unique<Features::World::WorldModule>(*this);

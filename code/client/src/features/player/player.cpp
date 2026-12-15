@@ -4,6 +4,7 @@
 
 #include "core/application.h"
 #include "core/trace.h"
+#include "game/guest_movement.h"
 
 #include <core_modules.h>
 #include <mafianet/get_time.h>
@@ -32,12 +33,14 @@ namespace AvatarMP::Features::Player {
     void Player::OnConstructed() {
         auto *replication = Framework::CoreModules::GetReplication();
         _isLocal                = replication && ownerGUID == replication->GetMyGUID();
+        // What construction carried of a sample is not stamped (no transform time): the first update is.
+        DiscardReceivedMovement();
         _notedLook              = look;
         _notedHealth            = health;
         _notedMounted           = mount.mounted;
         _notedMountType         = mount.type;
         if (auto *service = Service()) {
-            service->NotifyStreamedIn(GetNetworkID(), nickname, _isLocal, look, health, mount, position);
+            service->NotifyStreamedIn(GetNetworkID(), nickname, _isLocal, look, health, mount, position, _isLocal ? nullptr : _movement);
         }
     }
 
@@ -54,12 +57,26 @@ namespace AvatarMP::Features::Player {
         if (!transformUpdated) {
             return;
         }
+        // A new movement sample: into the movement stream, at the time its owner took it.
+        const bool newSample = TakeReceivedMovement();
+        if (newSample && !_isLocal && Game::ValidMovementBlock(movement.kind, movement.packed.data(), movement.size)) {
+            Shared::Sync::MovementSnapshot sample;
+            sample.kind     = movement.kind;
+            sample.size     = movement.size;
+            sample.velocity = velocity;
+            sample.yaw      = Shared::Entities::HeadingOf(rotation);
+            sample.packed   = movement.packed;
+            _movement->Push(sample, movementTakenAt);
+        }
+        // The pose on the same clock as the movement when there is one (one clock per body), else the
+        // transform's own time.
+        const MafiaNet::Time poseTime = movement.kind && movementTakenAt ? movementTakenAt : GetLastTransformTime();
         if (_poses.Empty()) {
             _poses = Framework::Utils::TransformSnapshotBuffer(&PoseConfig());
         }
-        _poses.Push({position, velocity, rotation}, GetLastTransformTime());
+        _poses.Push({position, velocity, rotation}, poseTime);
         if (!_isLocal && Core::gApplication) {
-            Core::gApplication->GetSyncProbe().OnOwnerPose(GetNetworkID(), nickname, static_cast<double>(GetLastTransformTime()), position);
+            Core::gApplication->GetSyncProbe().OnOwnerPose(GetNetworkID(), nickname, static_cast<double>(poseTime), position);
         }
     }
 
@@ -70,6 +87,7 @@ namespace AvatarMP::Features::Player {
         if (Core::gApplication) {
             Core::gApplication->GetSyncProbe().Forget(GetNetworkID());
         }
+        Reset();
         // Deletes this: nothing after it.
         Shared::Entities::PlayerEntity::DeallocReplica(sourceConnection);
     }
@@ -79,6 +97,7 @@ namespace AvatarMP::Features::Player {
             return;
         }
         _isLocal = true;
+        Reset();
         Core::Trace("player: %llu (%s) is our own avatar: no character for it", static_cast<unsigned long long>(GetNetworkID()), nickname.c_str());
         if (auto *service = Service()) {
             service->NotifyStreamedOut(GetNetworkID(), false);
@@ -86,6 +105,11 @@ namespace AvatarMP::Features::Player {
         if (Core::gApplication) {
             Core::gApplication->GetSyncProbe().Forget(GetNetworkID());
         }
+    }
+
+    void Player::Reset() {
+        _poses = Framework::Utils::TransformSnapshotBuffer(&PoseConfig());
+        _movement->Reset();
     }
 
     bool Player::SamplePose(Framework::Utils::TransformSnapshot &pose) {

@@ -1,6 +1,8 @@
 #include <utils/safe_win32.h>
 
 #include "player_service.h"
+#include <cstring>
+#include <mafianet/get_time.h>
 
 #include "player.h"
 #include "player_native.h"
@@ -53,13 +55,14 @@ namespace AvatarMP::Features::Player {
 
     // --- Main thread ---
 
-    void PlayerService::NotifyStreamedIn(uint64_t playerId, const std::string &nickname, bool isLocal, const Look &look, float health, const Mount &mount, const glm::vec3 &position) {
+    void PlayerService::NotifyStreamedIn(uint64_t playerId, const std::string &nickname, bool isLocal, const Look &look, float health, const Mount &mount, const glm::vec3 &position,
+        std::shared_ptr<RemoteMovement> movement) {
         Core::Trace("player: %llu (%s) streamed in at %.1f %.1f %.1f%s, look %s", U(playerId), nickname.c_str(), position.x, position.y, position.z, isLocal ? " (our own avatar: no character)" : "",
             look.known ? "known" : "not known yet");
         if (isLocal) {
             return;
         }
-        Event event {EventKind::StreamedIn, playerId, nickname, look, health, mount, {position.x, position.y, position.z}};
+        Event event {EventKind::StreamedIn, playerId, nickname, look, health, mount, {position.x, position.y, position.z}, std::move(movement)};
         // Another player's values, as their client sent them: checked before they reach the game (M5).
         Game::RemoteChecks::SanitizeLook(event.look);
         Game::RemoteChecks::SanitizeMount(event.mount);
@@ -160,6 +163,7 @@ namespace AvatarMP::Features::Player {
                 slot.health      = event.health;
                 slot.mount       = event.mount;
                 slot.requestedAt = now;
+                slot.movement    = event.movement;
                 std::copy(std::begin(event.position), std::end(event.position), std::begin(slot.position));
                 // With a character still there (its despawn pending), the despawn queues the new one.
                 if (!slot.agent && !HasJob(JobKind::Spawn, event.playerId)) {
@@ -599,6 +603,39 @@ namespace AvatarMP::Features::Player {
         }
     }
 
+    void PlayerService::FeedMovement(uint64_t now) {
+        const MafiaNet::Time netNow = MafiaNet::GetTime();
+        std::vector<Game::MovementFeed> feeds;
+        feeds.reserve(_slots.size());
+        size_t held = 0, resets = 0;
+        for (const auto &[playerId, slot] : _slots) {
+            RemoteMovement::Feed sampled;
+            if (!slot.agent || !slot.movement || !slot.movement->Sample(netNow, sampled) || sampled.sample.size > sizeof(Game::MovementFeed::packed)) {
+                continue;
+            }
+            Game::MovementFeed &feed = feeds.emplace_back();
+            feed.playerId    = playerId;
+            feed.kind        = sampled.sample.kind;
+            feed.size        = sampled.sample.size;
+            feed.reset       = sampled.reset ? 1 : 0;
+            feed.held        = sampled.held ? 1 : 0;
+            feed.latestKind  = sampled.latestKind;
+            feed.latestAgeMs = static_cast<uint32_t>(std::min<uint64_t>(sampled.latestAgeMs, UINT32_MAX));
+            feed.heading     = sampled.sample.yaw;
+            feed.velocity[0] = sampled.sample.velocity.x;
+            feed.velocity[1] = sampled.sample.velocity.y;
+            feed.velocity[2] = sampled.sample.velocity.z;
+            std::memcpy(feed.packed, sampled.sample.packed.data(), sampled.sample.size);
+            held += feed.held;
+            resets += feed.reset;
+        }
+        Game::SetMovementFeeds(feeds.data(), feeds.size());
+        if (!feeds.empty() && now - _feedTraceAt >= 5000) {
+            _feedTraceAt = now;
+            Core::Trace("player: movement feed: %zu characters fed this tick (%zu held past their newest sample, %zu warps)", feeds.size(), held, resets);
+        }
+    }
+
     void PlayerService::Update(uintptr_t worldOwner) {
         const uint64_t now = GetTickCount64();
         Native::Resolve();
@@ -638,6 +675,8 @@ namespace AvatarMP::Features::Player {
         PlanMounts(now);
         WatchLeaving(worldOwner, now);
         RunJobs(worldOwner, now);
+        // This tick's movement samples, before the drives (riding, then on foot) read them.
+        FeedMovement(now);
         // The seated characters' riding blocks (light, every tick), before the on-foot drive skips them.
         _mounts.Update(now);
         // 3 s after a look change: what it wears here and on our client's replica (the worn check).

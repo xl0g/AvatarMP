@@ -37,7 +37,7 @@ namespace AvatarMP::Core::TestSwitches {
             return;
         }
         gLast = text.str();
-        bool mountCopy = true, riderCopy = true, extraBlocks = true, rideResample = true, worldSpawning = true, instantTeleport = false, strict = false, webUi = false;
+        bool mountCopy = true, riderCopy = true, extraBlocks = true, rideResample = true, movementFeed = true, worldSpawning = true, instantTeleport = false, strict = false, webUi = false;
         std::istringstream lines(gLast);
         std::string name;
         int value = 1;
@@ -53,6 +53,9 @@ namespace AvatarMP::Core::TestSwitches {
             }
             else if (name == "ride_resample") {
                 rideResample = value != 0;
+            }
+            else if (name == "movement_feed") {
+                movementFeed = value != 0;
             }
             else if (name == "world_spawning") {
                 worldSpawning = value != 0;
@@ -72,6 +75,7 @@ namespace AvatarMP::Core::TestSwitches {
         Set(gRiderAnimCopy, "rider_anim_copy", riderCopy);
         Set(gExtraBlocks, "extra_blocks", extraBlocks);
         Set(gRideResample, "ride_resample", rideResample);
+        Set(gMovementFeed, "movement_feed", movementFeed);
         Set(gWorldSpawning, "world_spawning", worldSpawning);
         Set(gStrict, "strict", strict);
         Set(gWebUi, "web_ui", webUi);

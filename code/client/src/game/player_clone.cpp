@@ -1915,9 +1915,11 @@ namespace AvatarMP::Game {
             // The character state is the game's; its entity is put there as the server's default
             // context does (it does not run for our characters: they stood still, 2026-11-20).
             // Nor while dead here: moving its body restarted its ragdoll again and again.
-            if (float placed[3]; !IsDeadHere(character.playerId) && !RemoteMounted(character.playerId) && DriveOnFoot(character.agent, character.playerId, pose.position, placed)) {
+            // The heading from the same sample as the block (the movement feed's), not the transform
+            // buffer's, which ran on another clock (docs/design/sync.md).
+            if (float placed[3], heading = 0.0f; !IsDeadHere(character.playerId) && !RemoteMounted(character.playerId) && DriveOnFoot(character.agent, character.playerId, pose.position, placed, &heading)) {
                 placedAt = now;
-                PlaceEntity(character.agent, placed, pose.heading);
+                PlaceEntity(character.agent, placed, std::isfinite(heading) ? heading : pose.heading);
             }
             // Without movement blocks (a bot, or between a replay's blocks): placed on the player's pose
             // every tick as the block path places it. Teleporting it 5 times a second kept its teleport

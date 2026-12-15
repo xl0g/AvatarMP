@@ -30,6 +30,9 @@ namespace AvatarMP::Features::Player {
         float maxHealth = 0.0f;
         Shared::Entities::PlayerForm form;
         Shared::Entities::PlayerHumanLook humanLook;
+        // The movement sample and when it was taken (server clock, ms).
+        Shared::Entities::MovementSample movement;
+        uint64_t movementTakenAt = 0;
     };
 
     inline PlayerSnapshot Snapshot(const Shared::Entities::PlayerEntity &player) {
@@ -52,6 +55,8 @@ namespace AvatarMP::Features::Player {
         snapshot.maxHealth = player.maxHealth;
         snapshot.form      = player.form;
         snapshot.humanLook = player.humanLook;
+        snapshot.movement  = player.movement;
+        snapshot.movementTakenAt = player.movementTakenAt;
         return snapshot;
     }
 } // namespace AvatarMP::Features::Player

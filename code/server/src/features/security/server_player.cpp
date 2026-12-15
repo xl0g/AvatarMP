@@ -1,5 +1,7 @@
 #include "server_player.h"
 
+#include "features/recording/recording_service.h"
+
 #include "core/module_support.h"
 #include "features/security/security_module.h"
 
@@ -70,6 +72,13 @@ namespace AvatarMP::Features::Security {
 
     void ServerPlayer::OnDeserialized(bool transformUpdated) {
         SanitizeState();
+        // A new movement sample (its kind and size checked on read): its time on our clock, from the
+        // transform's, so the relay re-stamps it with the owner's time; and recorded.
+        if (transformUpdated && TakeReceivedMovement()) {
+            if (auto *recorder = recording.load(std::memory_order_acquire)) {
+                recorder->NotifyMovement(GetNetworkID(), movement, movementTakenAt);
+            }
+        }
         SecurityModule *guard = security.load(std::memory_order_acquire);
         if (!guard) {
             if (_reportArrived && std::isfinite(_report)) {

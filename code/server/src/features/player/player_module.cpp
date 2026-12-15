@@ -104,6 +104,16 @@ namespace AvatarMP::Features::Player {
         // the bot), with a margin before they stream out again.
         if (auto *replication = Replication(_server)) {
             replication->SetInterestStreamOutMargin(Shared::Entities::PlayerEntity::kStreamOutMargin);
+            // A player's transform carries their movement sample (docs/design/sync.md), sampled by the
+            // receivers 100 ms behind and handed to their game once a server tick (about 30 Hz): 30 Hz up
+            // close is all they use, 20 Hz to 150 m, 10 Hz beyond (KCDC's bands for its humans).
+            Framework::Networking::Replication::SerializeRateBands bands;
+            bands.nearDistance   = 50.0f;
+            bands.nearIntervalMs = 33;
+            bands.midDistance    = 150.0f;
+            bands.midIntervalMs  = 50;
+            bands.farIntervalMs  = 100;
+            replication->SetSerializeRateBands(Shared::Entities::PlayerEntity::kTypeName, bands);
             Framework::Logging::GetLogger("AvatarMP")->info("Players stream within {:.0f} m (out past {:.0f} m)", Shared::Entities::PlayerEntity::kStreamRange,
                 Shared::Entities::PlayerEntity::kStreamRange + Shared::Entities::PlayerEntity::kStreamOutMargin);
         }

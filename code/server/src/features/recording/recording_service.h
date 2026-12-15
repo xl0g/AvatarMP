@@ -61,6 +61,10 @@ namespace AvatarMP::Features::Recording {
 
         // Packet thread: what was relayed from a player, recorded for them.
         void NotifyAnimationState(uint64_t playerId, uint8_t part, const std::string &data);
+        // A player's movement sample (now on the transform tier, docs/design/sync.md), recorded as the
+        // AnimationState part 2 (version 4) it used to be, timed by when it was taken (server clock):
+        // recordings keep one format and replay through the same path.
+        void NotifyMovement(uint64_t playerId, const Shared::Entities::MovementSample &sample, uint64_t takenAtMs);
         void NotifyShots(uint64_t playerId, const std::string &entries);
         void NotifyArrows(uint64_t playerId, const std::string &entries);
 

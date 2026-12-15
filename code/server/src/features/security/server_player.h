@@ -8,6 +8,10 @@
 #include <atomic>
 #include <cstdint>
 
+namespace AvatarMP::Features::Recording {
+    class RecordingService;
+}
+
 namespace AvatarMP::Features::Security {
     // The server's PlayerEntity (registered under the same type name, as the client registers its own
     // leaf): what a player's client reports is checked before the server keeps it and relays it.
@@ -31,6 +35,8 @@ namespace AvatarMP::Features::Security {
       public:
         // Set by the Server for its lifetime.
         static inline std::atomic<SecurityModule *> security {nullptr};
+        // Set by the Server for its lifetime: where each new movement sample is recorded.
+        static inline std::atomic<Recording::RecordingService *> recording {nullptr};
 
         static constexpr float kWorldHalfSize = 30000.0f; // |x|, |z| (metres)
         static constexpr float kWorldMinY     = -2000.0f;

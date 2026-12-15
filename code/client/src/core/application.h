@@ -13,6 +13,7 @@
 #include "features/player/sync_probe.h"
 #include "features/voice/voice_service.h"
 #include "shared/features/player/player_entity.h"
+#include "shared/sync/owner_velocity.h"
 
 #include <atomic>
 #include <map>
@@ -108,6 +109,10 @@ namespace AvatarMP::Core {
         glm::vec3 _lastLocalPosition {};
         glm::vec3 _localVelocity {};
         ULONGLONG _lastLocalAt = 0;
+        // Our velocity from our movement block's own positions and times (shared/sync/owner_velocity.h);
+        // the EMA above only until our game has written a block.
+        Shared::Sync::OwnerVelocity _ownerVelocity;
+        bool _ownerVelocityKnown = false;
         // Remote players' turn rates, from the headings shown.
         struct Turn {
             float heading = 0.0f;

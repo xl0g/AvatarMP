@@ -2,6 +2,7 @@
 
 #include "character_sync.h"
 #include "player_mount.h"
+#include "remote_movement.h"
 
 #include "shared/features/player/player_entity.h"
 
@@ -9,6 +10,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -51,7 +53,7 @@ namespace AvatarMP::Features::Player {
 
         // Main thread, from the Player replica's Replica3 hooks.
         void NotifyStreamedIn(uint64_t playerId, const std::string &nickname, bool isLocal, const Shared::Entities::PlayerLook &look, float health, const Shared::Entities::PlayerMount &mount,
-            const glm::vec3 &position);
+            const glm::vec3 &position, std::shared_ptr<RemoteMovement> movement = nullptr);
         void NotifyState(uint64_t playerId, const Shared::Entities::PlayerLook &look, float health, const Shared::Entities::PlayerMount &mount);
         void NotifyStreamedOut(uint64_t playerId, bool isLocal);
 
@@ -69,6 +71,7 @@ namespace AvatarMP::Features::Player {
             float health = -1.0f;
             Mount mount;
             float position[3] {};
+            std::shared_ptr<RemoteMovement> movement;
         };
         std::mutex _inboxMutex;
         std::vector<Event> _inbox;
@@ -94,6 +97,7 @@ namespace AvatarMP::Features::Player {
             float health = -1.0f;
             Mount mount;            // wanted: whether it rides, and on what (the mount adapter's)
             float position[3] {};   // as constructed: where the character is made without a pose yet
+            std::shared_ptr<RemoteMovement> movement; // its stream, sampled every tick (FeedMovement)
             uint64_t requestedAt = 0;
             // Its character (agent 0: none).
             uint64_t index        = 0;
@@ -162,6 +166,9 @@ namespace AvatarMP::Features::Player {
         void PlanLooksAndDeaths(uint64_t now);
         void PlanMounts(uint64_t now);
         void RunJobs(uintptr_t worldOwner, uint64_t now);
+        // Every character's movement sample for this tick, to the game (docs/design/sync.md).
+        void FeedMovement(uint64_t now);
+        uint64_t _feedTraceAt = 0;
         void WatchLeaving(uintptr_t worldOwner, uint64_t now);
 
         // Job bodies: true when the job is done (removed), false to keep it for a later tick.

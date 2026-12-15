@@ -92,6 +92,9 @@ namespace AvatarMP::Features::Bot {
             // Their mount then: state, and its animation variables.
             Shared::Entities::PlayerMount mount;
             std::shared_ptr<const std::string> mountAnimation;
+            // The player's movement sample then, and when it was taken (server clock, ms).
+            Shared::Entities::MovementSample movement {};
+            uint64_t movementTakenAt = 0;
         };
 
         Server &_server;
