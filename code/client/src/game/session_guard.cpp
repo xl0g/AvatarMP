@@ -7,6 +7,8 @@
 
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/call.h"
+#include "sdk/patterns.h"
 
 #include <MinHook.h>
 
@@ -333,12 +335,10 @@ namespace AvatarMP::Game {
         // any delete time, so state 3 selects it for every account (section 6.2). In memory only.
         using Deserialize_t              = uintptr_t(__fastcall *)(uintptr_t, uintptr_t);
         Deserialize_t Deserialize_original = nullptr;
-        constexpr uintptr_t kFieldRva    = 0x1075CE0;
         int gAdoptedIndex = -1, gAdoptedCount = 0;
 
         uintptr_t Field(uintptr_t handle) {
-            const auto field = reinterpret_cast<uintptr_t(__fastcall *)(uintptr_t, uint16_t)>(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + kFieldRva);
-            return field(handle - *reinterpret_cast<const uint16_t *>(handle), *reinterpret_cast<const uint16_t *>(handle + 2));
+            return SDK::Call<uintptr_t(uintptr_t, uint16_t)>(SDK::Addresses().SaveField_Resolve, handle - *reinterpret_cast<const uint16_t *>(handle), *reinterpret_cast<const uint16_t *>(handle + 2));
         }
 
         int AdoptCharacter(uintptr_t pc, uintptr_t resultSlot) {
@@ -461,16 +461,16 @@ namespace AvatarMP::Game {
     } // namespace
 
     bool InitSessionGuard() {
-        const auto base   = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const SDK::Patterns &addresses = SDK::Addresses();
         {
-            const auto busy = FindPattern("48 83 EC 28 83 B9 9C 00 00 00");
-            const bool ok   = busy == base + 0x16B5670 && MH_CreateHook(reinterpret_cast<void *>(busy), reinterpret_cast<LPVOID>(&SaveInProgress), reinterpret_cast<void **>(&SaveInProgress_original)) == MH_OK
+            const auto busy = addresses.Save_InProgress;
+            const bool ok   = busy && MH_CreateHook(reinterpret_cast<void *>(busy), reinterpret_cast<LPVOID>(&SaveInProgress), reinterpret_cast<void **>(&SaveInProgress_original)) == MH_OK
                             && MH_EnableHook(reinterpret_cast<void *>(busy)) == MH_OK;
             Core::Trace("session: save indicator %p %s", reinterpret_cast<void *>(busy), ok ? "hooked" : "NOT hooked");
         }
-        const auto target = FindPattern("40 56 48 83 EC 30 48 63 01 48 8B F1");
-        if (target != base + 0x9E7A70) {
-            Core::Trace("session: PersistenceTick found at %p, expected %p: saving NOT guarded", reinterpret_cast<void *>(target), reinterpret_cast<void *>(base + 0x9E7A70));
+        const auto target = addresses.Persistence_Tick;
+        if (!target) {
+            Core::Trace("session: PersistenceTick not found (sdk.addresses): saving NOT guarded");
             return false;
         }
         const auto status = MH_CreateHook(reinterpret_cast<void *>(target), reinterpret_cast<LPVOID>(&PersistenceTick), reinterpret_cast<void **>(&PersistenceTick_original));
@@ -479,11 +479,10 @@ namespace AvatarMP::Game {
         }
         Core::Trace("session: PersistenceTick at %p hooked: %s", reinterpret_cast<void *>(target), status == MH_OK ? "yes" : "no");
 
-        const auto enqueue = FindPattern("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 40 48 8B FA 48 8B D9 48 8B D1 49 8B F0 48 8D 4C 24 50 E8 ? ? ? ? 48 8B CF E8 ? ? ? ? 48 8B 07 0F 57 C0 C6 44 24 38 00 C7 44 24 20 01 00 00 00");
-        const auto make    = FindPattern("48 89 5C 24 08 57 48 83 EC 20 33 FF 48 8B D9 48 89 39 8D 4F 20 E8");
-        if (enqueue != base + 0x16B5BF0 || make != base + 0x16B58A0) {
-            Core::Trace("session: store queue at %p / %p, expected %p / %p: saving NOT guarded", reinterpret_cast<void *>(enqueue), reinterpret_cast<void *>(make), reinterpret_cast<void *>(base + 0x16B5BF0),
-                reinterpret_cast<void *>(base + 0x16B58A0));
+        const auto enqueue = addresses.SaveStore_Enqueue;
+        const auto make    = addresses.SaveStore_MakeResult;
+        if (!enqueue || !make) {
+            Core::Trace("session: store queue at %p / %p (sdk.addresses): saving NOT guarded", reinterpret_cast<void *>(enqueue), reinterpret_cast<void *>(make));
             return false;
         }
         gMakeResult         = reinterpret_cast<MakeResult_t>(make);
@@ -494,16 +493,12 @@ namespace AvatarMP::Game {
         Core::Trace("session: store queue at %p hooked: %s", reinterpret_cast<void *>(enqueue), queued == MH_OK ? "yes" : "no");
         {
             HashBaseline();
-            const auto read = FindPattern("48 89 5C 24 10 57 48 83 EC 20 48 8B FA 48 8B D9 48 8D 91 50 01 00 00 41 B8 FF FF FF FF 48 8B CF E8");
-            const bool ok   = read == base + 0x18D7B40 && MH_CreateHook(reinterpret_cast<void *>(read), reinterpret_cast<LPVOID>(&FromBuffer), reinterpret_cast<void **>(&FromBuffer_original)) == MH_OK
+            const auto read = addresses.Save_FromBuffer;
+            const bool ok   = read && MH_CreateHook(reinterpret_cast<void *>(read), reinterpret_cast<LPVOID>(&FromBuffer), reinterpret_cast<void **>(&FromBuffer_original)) == MH_OK
                             && MH_EnableHook(reinterpret_cast<void *>(read)) == MH_OK;
-            Core::Trace("save probe: FromBuffer at %p (expected %p) %s", reinterpret_cast<void *>(read), reinterpret_cast<void *>(base + 0x18D7B40), ok ? "hooked" : "NOT hooked");
-            // Deserialize task body 0x140999040: mov [rsp+8],rbx; mov [rsp+10h],rsi; push rdi; sub rsp,20h; mov rsi,rcx; mov rbx,rdx
-            static constexpr uint8_t kDeserializeStart[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xF1, 0x48, 0x8B, 0xDA};
-            static constexpr uint8_t kFieldStart[]       = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x41, 0x08, 0x48, 0x8B, 0xD9, 0x0F, 0xB7, 0xFA};
-            const auto task   = base + 0x999040;
-            const bool shapes = std::memcmp(reinterpret_cast<const void *>(task), kDeserializeStart, sizeof(kDeserializeStart)) == 0
-                             && std::memcmp(reinterpret_cast<const void *>(base + kFieldRva), kFieldStart, sizeof(kFieldStart)) == 0;
+            Core::Trace("save probe: FromBuffer at %p %s", reinterpret_cast<void *>(read), ok ? "hooked" : "NOT hooked");
+            const auto task   = addresses.Save_DeserializeTask;
+            const bool shapes = task && addresses.SaveField_Resolve;
             const bool hooked = ok && shapes && MH_CreateHook(reinterpret_cast<void *>(task), reinterpret_cast<LPVOID>(&Deserialize), reinterpret_cast<void **>(&Deserialize_original)) == MH_OK
                              && MH_EnableHook(reinterpret_cast<void *>(task)) == MH_OK;
             if (!hooked) {

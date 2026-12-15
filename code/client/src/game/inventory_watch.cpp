@@ -8,6 +8,9 @@
 
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/patterns.h"
+#include "sdk/types.h"
 
 #include <MinHook.h>
 #include <nlohmann/json.hpp>
@@ -175,7 +178,7 @@ namespace AvatarMP::Game {
 
         bool ReadInventory(uintptr_t agent, uintptr_t *inventory) {
             __try {
-                *inventory = agent ? *reinterpret_cast<const uintptr_t *>(agent + 0x210) : 0;
+                *inventory = agent ? SDK::AddressOf(SDK::C_Agent::From(agent)->GetInventory()) : 0;
                 return true;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -270,8 +273,8 @@ namespace AvatarMP::Game {
 
         bool ReadDatabase(uintptr_t *array, uint32_t *count) {
             __try {
-                const uintptr_t base  = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-                const uintptr_t realm = *reinterpret_cast<const uintptr_t *>(base + 0x98ADBC0);
+                const uintptr_t realmSlot = SDK::Addresses().ServerRealm;
+                const uintptr_t realm     = realmSlot ? *reinterpret_cast<const uintptr_t *>(realmSlot) : 0;
                 const uintptr_t db    = realm ? *reinterpret_cast<const uintptr_t *>(realm + 0x218) : 0;
                 if (!db) {
                     return false;
@@ -642,19 +645,20 @@ namespace AvatarMP::Game {
     }
 
     bool InitInventoryWatch() {
-        void *target = reinterpret_cast<void *>(FindPattern("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 48 8B F1 49 8B F8 48 8B CA"));
+        const SDK::Patterns &addresses = SDK::Addresses();
+        void *target = reinterpret_cast<void *>(addresses.Inventory_AddItem);
         if (!target) {
             Core::Trace("inventory watch: AddItem not found");
             return false;
         }
         const MH_STATUS status = MH_CreateHook(target, reinterpret_cast<void *>(&AddItemHook), reinterpret_cast<void **>(&AddItem_original));
         Core::Trace("inventory watch: AddItem at %p, hook %s", target, status == MH_OK ? "made" : "FAILED");
-        void *remove = reinterpret_cast<void *>(FindPattern("48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 40 49 8B F0 48 8B DA 4C 8B C2 48 8B F9 48 8D 54 24 68 E8 ? ? ? ? 4C 8B 43 08 48 8D 54 24 58 45 33 C9 C6 44 24 20 00 48 8B"));
+        void *remove = reinterpret_cast<void *>(addresses.Inventory_RemoveItem);
         const MH_STATUS removeStatus = remove ? MH_CreateHook(remove, reinterpret_cast<void *>(&RemoveItemHook), reinterpret_cast<void **>(&RemoveItem_original)) : MH_ERROR_NOT_EXECUTABLE;
         Core::Trace("inventory watch: RemoveItem at %p, hook %s", remove, removeStatus == MH_OK ? "made" : "FAILED");
-        void *one = reinterpret_cast<void *>(FindPattern("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 49 8B F0 48 8B FA 4C"));
-        const uintptr_t expected = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + 0xAAB860;
-        const MH_STATUS oneStatus = one && reinterpret_cast<uintptr_t>(one) == expected ? MH_CreateHook(one, reinterpret_cast<void *>(&RemoveOneHook), reinterpret_cast<void **>(&RemoveOne_original)) : MH_ERROR_NOT_EXECUTABLE;
+        void *one = reinterpret_cast<void *>(addresses.Inventory_RemoveOne);
+        const uintptr_t expected = SDK::GameBase() + 0xAAB860; // (traced only; the registry checks it)
+        const MH_STATUS oneStatus = one ? MH_CreateHook(one, reinterpret_cast<void *>(&RemoveOneHook), reinterpret_cast<void **>(&RemoveOne_original)) : MH_ERROR_NOT_EXECUTABLE;
         Core::Trace("inventory watch: RemoveOne at %p (expected %p), hook %s", one, reinterpret_cast<void *>(expected), oneStatus == MH_OK ? "made" : "FAILED");
         return status == MH_OK;
     }
