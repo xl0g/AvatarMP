@@ -82,13 +82,15 @@ namespace AvatarMP::Features::Security {
     struct TokenBucket {
         using Clock = std::chrono::steady_clock;
 
-        double tokens = -1.0; // -1: not started (full)
+        double tokens = 0.0; // below zero after a message bigger than the burst
         Clock::time_point at {};
+        bool started = false; // full until the first message
 
         bool Take(Clock::time_point now, const Rate &rate, double cost) {
-            if (tokens < 0.0) {
-                tokens = rate.burst;
-                at     = now;
+            if (!started) {
+                started = true;
+                tokens  = rate.burst;
+                at      = now;
             }
             else if (now > at) {
                 tokens = std::min(rate.burst, tokens + std::chrono::duration<double>(now - at).count() * rate.rate);
