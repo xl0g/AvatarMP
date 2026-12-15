@@ -6,6 +6,7 @@
 #include "remote_checks.h"
 
 #include "core/test_switches.h"
+#include "shared/sync/movement_layout.h"
 #include "core/crash.h"
 #include "core/trace.h"
 #include "toggles.h"
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <deque>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -28,51 +30,16 @@ namespace AvatarMP::Game {
     namespace {
         uintptr_t gBase = 0;
 
-        // A block's value fields, in this order on the network. Each value V+off has its dirty byte at
-        // V+off-8 and its listener node at V+off-0x10 (docs/re/clone_context_tick.md 2).
-        struct Field {
-            uint16_t offset;
-            uint16_t size;
-        };
-        // On foot (guest_requests_mounts.md 1.3, clone_context_tick.md 2). Left out: the moving
-        // platform (+0x3A8..: ids differ between games).
-        constexpr Field kOnFoot[] = {{0x48, 12}, {0x68, 8}, {0x80, 4}, {0x98, 1}, {0xB0, 1}, {0xC8, 1}, {0xE0, 1}, {0xF8, 4}, {0x110, 4}, {0x128, 4},
-            {0x160, 8}, {0x178, 4}, {0x190, 4}, {0x1A8, 4}, {0x220, 4}, {0x238, 1}, {0x250, 1}, {0x268, 1}, {0x280, 1}, {0x390, 1},
-            {0x298, 4}, {0x2B0, 4}, {0x2C8, 4}, {0x2E0, 8}, {0x2F8, 4}, {0x310, 4}, {0x328, 4}, {0x30, 1}};
-        // Ground riding (guest_requests_mounts.md 1.4, mounts_v2.md 1.1): every value the writer
-        // 0x142968BB0 sets, the receiver's and the ones only observers read (+0xE0 mount euler,
-        // +0x120, +0x218..).
-        constexpr Field kRiding[] = {{0x48, 4}, {0x60, 12}, {0x80, 12}, {0xA0, 12}, {0xC0, 12}, {0xE0, 12}, {0x100, 12}, {0x120, 16}, {0x140, 4}, {0x158, 4},
-            {0x170, 4}, {0x188, 1}, {0x1A0, 4}, {0x1B8, 4}, {0x1D0, 4}, {0x1E8, 4}, {0x200, 4}, {0x218, 4}, {0x230, 4}, {0x248, 4}};
-        // Flying (guest_requests_mounts.md 1.5). Left out: +0x168 (0x68 bytes, its layout not read).
-        constexpr Field kFlying[] = {{0x30, 4}, {0x48, 4}, {0x60, 12}, {0x80, 12}, {0xA0, 12}, {0xC0, 12}, {0xE0, 12}, {0x100, 12}, {0x120, 4}, {0x138, 4},
-            {0x150, 4}, {0x1E0, 24}, {0x208, 4}, {0x220, 4}, {0x238, 4}, {0x250, 4}, {0x268, 4}, {0x280, 4}, {0x298, 4}, {0x2B0, 4},
-            {0x2C8, 4}, {0x2E0, 1}, {0x2F8, 1}, {0x310, 1}, {0x328, 1}, {0x340, 1}};
-
-        template <size_t N>
-        constexpr size_t PackedSize(const Field (&fields)[N]) {
-            size_t total = 0;
-            for (const auto &field : fields) {
-                total += field.size;
-            }
-            return total;
-        }
-        constexpr size_t kMaxPacked = std::max({PackedSize(kOnFoot), PackedSize(kRiding), PackedSize(kFlying)});
-
-        // Where the network packs a block's positions (the first field of each kind is not always
-        // one): rider (or on-foot) position, then the mount's.
-        constexpr size_t kNoField = SIZE_MAX;
-        template <size_t N>
-        constexpr size_t PackedAt(const Field (&fields)[N], uint16_t offset) {
-            size_t at = 0;
-            for (const auto &field : fields) {
-                if (field.offset == offset) {
-                    return at;
-                }
-                at += field.size;
-            }
-            return kNoField;
-        }
+        // A block's value fields, in this order on the network: the layout every side shares
+        // (shared/sync/movement_layout.h, with what each field is).
+        using Field = Shared::Sync::BlockField;
+        using Shared::Sync::kNoField;
+        using Shared::Sync::PackedAt;
+        using Shared::Sync::PackedSize;
+        constexpr const auto &kOnFoot = Shared::Sync::kOnFootFields;
+        constexpr const auto &kRiding = Shared::Sync::kRidingFields;
+        constexpr const auto &kFlying = Shared::Sync::kFlyingFields;
+        constexpr size_t kMaxPacked   = Shared::Sync::kMaxPackedMovement;
 
         struct KindInfo {
             MovementKind kind;
@@ -278,6 +245,7 @@ namespace AvatarMP::Game {
         uint8_t gLocal[kMaxPacked] {};
         MovementKind gLocalKind = MovementKind::None;
         bool gLocalNew          = false;
+        bool gLocalSampleNew    = false; // TakeLocalMovementSample's own (TakeLocalMovement is for part 2)
         double gLocalTakenAt    = 0; // PreciseMs when gLocal last changed
 
         // Remote: the latest block of each kind per player, and the replay offset.
@@ -470,6 +438,58 @@ namespace AvatarMP::Game {
                     std::memcpy(values + at, ea, sizeof(ea));
                 }
             }
+            float rider[3];
+            std::memcpy(rider, values + info.riderAt, sizeof(rider));
+            if (!Rebase(playerId, remote, rider, shown, now)) {
+                *rebasing = true;
+                return false;
+            }
+            for (const size_t at : {info.riderAt, info.mountAt}) {
+                if (at == kNoField) {
+                    continue;
+                }
+                float position[3];
+                std::memcpy(position, values + at, sizeof(position));
+                for (int i = 0; i < 3; ++i) {
+                    position[i] += remote.offset[i];
+                }
+                std::memcpy(values + at, position, sizeof(position));
+            }
+            return true;
+        }
+
+        // The movement feed of this server tick (SetMovementFeeds), by player.
+        std::mutex gFeedMutex;
+        std::unordered_map<uint64_t, MovementFeed> gFeeds;
+        ULONGLONG gFeedsAt = 0;
+
+        // The player's feed for this tick; false without one (no samples: a replay, the bot standing,
+        // the switch off), and then the latest part 2 block is used as before.
+        bool FeedOf(uint64_t playerId, MovementFeed *feed) {
+            if (!Core::TestSwitches::gMovementFeed.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            std::lock_guard lock(gFeedMutex);
+            if (GetTickCount64() - gFeedsAt > 250) {
+                return false;
+            }
+            const auto it = gFeeds.find(playerId);
+            if (it == gFeeds.end()) {
+                return false;
+            }
+            *feed = it->second;
+            return true;
+        }
+
+        // The feed's block, rebased like TakeValues' (a replay moved elsewhere). False while rebasing.
+        bool FeedValues(uint64_t playerId, const KindInfo &info, const MovementFeed &feed, const float *shown, ULONGLONG now, uint8_t *values, bool *rebasing) {
+            *rebasing = false;
+            if (feed.size != info.packed) {
+                return false;
+            }
+            std::memcpy(values, feed.packed, info.packed);
+            std::lock_guard lock(gRemoteMutex);
+            Remote &remote = gRemote[playerId];
             float rider[3];
             std::memcpy(rider, values + info.riderAt, sizeof(rider));
             if (!Rebase(playerId, remote, rider, shown, now)) {
@@ -763,9 +783,7 @@ namespace AvatarMP::Game {
 
         void MarkDriven(uint64_t playerId, ULONGLONG now) {
             std::lock_guard lock(gRemoteMutex);
-            if (const auto it = gRemote.find(playerId); it != gRemote.end()) {
-                it->second.drivenAt = now;
-            }
+            gRemote[playerId].drivenAt = now; // fed players have no part 2 entry otherwise
         }
     } // namespace
 
@@ -1138,13 +1156,16 @@ namespace AvatarMP::Game {
         std::lock_guard lock(gLocalMutex);
         if (kind != gLocalKind) {
             Core::Trace("move: our movement block is now %s (context type %d)", MovementKindName(kind), type);
-            gLocalKind = kind;
-            gLocalNew  = true;
+            gLocalKind      = kind;
+            gLocalNew       = true;
+            gLocalSampleNew = true;
+            gLocalTakenAt   = PreciseMs();
         }
         if (std::memcmp(packed, gLocal, info.packed) != 0) {
             std::memcpy(gLocal, packed, info.packed);
-            gLocalNew     = true;
-            gLocalTakenAt = PreciseMs();
+            gLocalNew       = true;
+            gLocalSampleNew = true;
+            gLocalTakenAt   = PreciseMs();
         }
     }
 
@@ -1162,6 +1183,48 @@ namespace AvatarMP::Game {
         out.append(reinterpret_cast<const char *>(&taken), sizeof(taken));
         out.append(reinterpret_cast<const char *>(gLocal), info->packed);
         return out;
+    }
+
+    bool TakeLocalMovementSample(LocalMovementSample &out) {
+        std::lock_guard lock(gLocalMutex);
+        const KindInfo *info = InfoOf(gLocalKind);
+        if (!gLocalSampleNew || !info || info->packed > sizeof(out.packed)) {
+            return false;
+        }
+        gLocalSampleNew = false;
+        out.kind        = static_cast<uint8_t>(gLocalKind);
+        out.size        = static_cast<uint8_t>(info->packed);
+        out.takenMs     = gLocalTakenAt;
+        out.ageMs       = std::max(0.0, PreciseMs() - gLocalTakenAt);
+        std::memcpy(out.packed, gLocal, info->packed);
+        std::memcpy(out.position, gLocal + info->riderAt, sizeof(out.position));
+        return true;
+    }
+
+    bool ValidMovementBlock(uint8_t kind, const uint8_t *packed, size_t size) {
+        const KindInfo *info = InfoOf(static_cast<MovementKind>(kind));
+        uint32_t badField    = 0;
+        if (!info || !packed || size != info->packed) {
+            return false;
+        }
+        if (!PlainBlock(*info, packed, &badField)) {
+            static std::atomic<int> traces {0};
+            if (traces.fetch_add(1) < 20) {
+                Core::Trace("move: %s movement sample dropped: field +0x%x holds a value no game writes (NaN, an address, a byte out of range; 0xffff: a position outside the world)",
+                    MovementKindName(static_cast<MovementKind>(kind)), badField);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    void SetMovementFeeds(const MovementFeed *feeds, size_t count) {
+        std::lock_guard lock(gFeedMutex);
+        gFeeds.clear();
+        for (size_t i = 0; i < count; ++i) {
+            gFeeds[feeds[i].playerId] = feeds[i];
+        }
+        gFeedsAt = GetTickCount64();
     }
 
     void ApplyRemoteMovement(uint64_t playerId, const std::string &data) {
@@ -1257,6 +1320,11 @@ namespace AvatarMP::Game {
     }
 
     bool LatestRemoteMovement(uint64_t playerId, MovementKind *kind, uint64_t *ageMs) {
+        if (MovementFeed feed; FeedOf(playerId, &feed) && feed.latestKind) {
+            *kind  = static_cast<MovementKind>(feed.latestKind);
+            *ageMs = feed.latestAgeMs;
+            return true;
+        }
         std::lock_guard lock(gRemoteMutex);
         const auto it = gRemote.find(playerId);
         if (it == gRemote.end() || !it->second.lastAt) {
@@ -1300,6 +1368,12 @@ namespace AvatarMP::Game {
     }
 
     bool DriveOnFoot(uintptr_t agent, uint64_t playerId, const float *shown, float *placed) {
+        float heading = 0.0f;
+        return DriveOnFoot(agent, playerId, shown, placed, &heading);
+    }
+
+    bool DriveOnFoot(uintptr_t agent, uint64_t playerId, const float *shown, float *placed, float *heading) {
+        *heading = std::numeric_limits<float>::quiet_NaN();
         if (!gToggleNativeMove.load() || !agent || !Resolve()) {
             return false;
         }
@@ -1307,7 +1381,23 @@ namespace AvatarMP::Game {
         const ULONGLONG now  = GetTickCount64();
         uint8_t values[kMaxPacked];
         bool rebasing = false;
-        if (!TakeValues(playerId, info, shown, now, values, &rebasing)) {
+        // The feed: this tick's sample of the player's stream at the presentation time, block and
+        // heading from one sample (docs/design/sync.md). A new block every tick, identical while the
+        // player stands (the observers' RemotePose then keeps getting even snapshots, no long
+        // segment to crawl over when they move again).
+        MovementFeed feed;
+        const bool fed = FeedOf(playerId, &feed);
+        if (fed) {
+            if (feed.kind != static_cast<uint8_t>(MovementKind::OnFoot) || !FeedValues(playerId, info, feed, shown, now, values, &rebasing)) {
+                return false;
+            }
+            // The reset flag only on a real warp: the owner's game sets it after any pause over
+            // 100 ms, and the observers' RemotePose then snaps instead of interpolating
+            // (docs/re/native/replication.md 2.2); our feed has no pauses.
+            values[Shared::Sync::LayoutOf(Shared::Sync::MoveKind::OnFoot)->resetAt] = feed.reset ? 1 : 0;
+            *heading = feed.heading;
+        }
+        else if (!TakeValues(playerId, info, shown, now, values, &rebasing)) {
             return false;
         }
         uintptr_t recv = 0;
@@ -1335,8 +1425,9 @@ namespace AvatarMP::Game {
         if (!ok || now - lastTrace >= 5000) {
             lastTrace       = now;
             const float ex = entity[0] - target[0], ez = entity[2] - target[2];
-            Core::Trace("move: player %llu's block given to %p: %s (teleport state %d, entity %.2f m from the block)", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(agent),
-                ok ? "done" : "CRASHED (caught)", teleportState, std::sqrt(ex * ex + ez * ez));
+            Core::Trace("move: player %llu's block given to %p: %s (teleport state %d, entity %.2f m from the block; %s)", static_cast<unsigned long long>(playerId), reinterpret_cast<void *>(agent),
+                ok ? "done" : "CRASHED (caught)", teleportState, std::sqrt(ex * ex + ez * ez),
+                fed ? (feed.held ? "feed, held past the newest sample" : "feed, sampled at the presentation time") : "latest part 2 block");
         }
         if (!ok) {
             gToggleNativeMove = false; // the old way from now on
@@ -1363,8 +1454,15 @@ namespace AvatarMP::Game {
         bool rebasing = false, already = false;
         // Resampled: a new block every tick (SampleValues). Else (switch off, for A/B) the latest
         // as it arrived, once.
-        const bool resample = Core::TestSwitches::gRideResample.load();
-        if (!(resample ? SampleValues(playerId, *info, shown, now, values, &rebasing) : TakeValues(playerId, *info, shown, now, values, &rebasing, &already))) {
+        // The feed first (one stream, one clock: the same buffer and delay as on foot); without one,
+        // the part 2 blocks as before (recordings).
+        if (MovementFeed feed; FeedOf(playerId, &feed)) {
+            if (feed.kind != static_cast<uint8_t>(kind) || !FeedValues(playerId, *info, feed, shown, now, values, &rebasing)) {
+                return rebasing ? DriveResult::Rebasing : DriveResult::Stale;
+            }
+        }
+        else if (const bool resample = Core::TestSwitches::gRideResample.load();
+                 !(resample ? SampleValues(playerId, *info, shown, now, values, &rebasing) : TakeValues(playerId, *info, shown, now, values, &rebasing, &already))) {
             return rebasing ? DriveResult::Rebasing : DriveResult::Stale;
         }
         // A block is handed to the receiver once, when it arrives, as the guest's own game sends it:

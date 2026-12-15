@@ -10,8 +10,10 @@
 #include "features/world/world_service.h"
 #include "game/human_look.h"
 #include "features/player/player_service.h"
+#include "features/player/sync_probe.h"
 #include "features/voice/voice_service.h"
 #include "shared/features/player/player_entity.h"
+#include "shared/sync/owner_velocity.h"
 
 #include <atomic>
 #include <map>
@@ -82,10 +84,15 @@ namespace AvatarMP::Core {
         Features::World::WorldService &GetWorldService() {
             return _worldService;
         }
+        // Observer-side sync metrics (docs/design/sync.md).
+        Features::Player::SyncProbe &GetSyncProbe() {
+            return _syncProbe;
+        }
 
       private:
         Features::Player::PlayerService _playerService;
         Features::World::WorldService _worldService;
+        Features::Player::SyncProbe _syncProbe;
         Features::Voice::VoiceService _voiceService;
         void PollKeyboard();
         void PollMouse();
@@ -102,6 +109,10 @@ namespace AvatarMP::Core {
         glm::vec3 _lastLocalPosition {};
         glm::vec3 _localVelocity {};
         ULONGLONG _lastLocalAt = 0;
+        // Our velocity from our movement block's own positions and times (shared/sync/owner_velocity.h);
+        // the EMA above only until our game has written a block.
+        Shared::Sync::OwnerVelocity _ownerVelocity;
+        bool _ownerVelocityKnown = false;
         // Remote players' turn rates, from the headings shown.
         struct Turn {
             float heading = 0.0f;

@@ -1,8 +1,12 @@
 #pragma once
 
+#include "remote_movement.h"
+
 #include "shared/features/player/player_entity.h"
 
 #include <utils/snapshot_buffer.h>
+
+#include <memory>
 
 namespace AvatarMP::Features::Player {
     // A player as this client knows it: the client half of Shared::Entities::PlayerEntity.
@@ -31,8 +35,18 @@ namespace AvatarMP::Features::Player {
             return _isLocal;
         }
 
+        // Its movement stream (docs/design/sync.md): sampled by the PlayerService on the game's
+        // server thread, which holds it as long as it needs it.
+        const std::shared_ptr<RemoteMovement> &Movement() const {
+            return _movement;
+        }
+
+        // Forgets what was received (poses and movement): it streamed out, or became our own.
+        void Reset();
+
       private:
         Framework::Utils::TransformSnapshotBuffer _poses {};
+        std::shared_ptr<RemoteMovement> _movement = std::make_shared<RemoteMovement>();
         bool _isLocal = false;
         // What the service was last told (it only hears changes).
         Shared::Entities::PlayerLook _notedLook {};

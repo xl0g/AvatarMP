@@ -10,6 +10,7 @@
 #include "features/combat/combat_module.h"
 #include "features/commands/commands_module.h"
 #include "features/player/player_module.h"
+#include "features/player/presentation_relay.h"
 #include "features/recording/recording_service.h"
 #include "features/script_api/script_api.h"
 #include "features/rules/rules_module.h"
@@ -28,6 +29,7 @@ namespace AvatarMP {
     Server::Server() = default;
     Server::~Server() {
         Features::Security::ServerPlayer::security.store(nullptr, std::memory_order_release);
+        Features::Security::ServerPlayer::recording.store(nullptr, std::memory_order_release);
     }
 
     void Server::PostInit() {
@@ -38,8 +40,10 @@ namespace AvatarMP {
             _commands->Say(text);
         };
         _security = std::make_unique<Features::Security::SecurityModule>(*this);
+        _relay    = std::make_unique<Features::Player::PresentationRelay>(*this);
         Features::Security::ServerPlayer::security.store(_security.get(), std::memory_order_release);
         _recordingService = std::make_unique<Features::Recording::RecordingService>(*this, say);
+        Features::Security::ServerPlayer::recording.store(_recordingService.get(), std::memory_order_release);
         _bot              = std::make_unique<Features::Bot::BotModule>(*this, say);
         _rules            = std::make_unique<Features::Rules::RulesModule>(*this, *_bot, say);
         _world            = std::make_unique<Features::World::WorldModule>(*this);

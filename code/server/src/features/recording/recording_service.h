@@ -1,5 +1,7 @@
 #pragma once
 
+#include "features/player/presentation_relay.h"
+
 #include "shared/features/player/player_entity.h"
 
 #include <glm/glm.hpp>
@@ -59,6 +61,10 @@ namespace AvatarMP::Features::Recording {
 
         // Packet thread: what was relayed from a player, recorded for them.
         void NotifyAnimationState(uint64_t playerId, uint8_t part, const std::string &data);
+        // A player's movement sample (now on the transform tier, docs/design/sync.md), recorded as the
+        // AnimationState part 2 (version 4) it used to be, timed by when it was taken (server clock):
+        // recordings keep one format and replay through the same path.
+        void NotifyMovement(uint64_t playerId, const Shared::Entities::MovementSample &sample, uint64_t takenAtMs);
         void NotifyShots(uint64_t playerId, const std::string &entries);
         void NotifyArrows(uint64_t playerId, const std::string &entries);
 
@@ -182,6 +188,8 @@ namespace AvatarMP::Features::Recording {
         std::vector<std::string> OpenPaths() const;
 
         Framework::Integrations::Server::Instance &_server;
+        // Replayed animation messages go to the connections that stream the replay's avatar.
+        Player::PresentationRelay _relay {_server};
         Say _say;
         std::shared_ptr<bool> _alive = std::make_shared<bool>(true);
     };

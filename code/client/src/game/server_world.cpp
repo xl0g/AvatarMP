@@ -1385,7 +1385,7 @@ namespace AvatarMP::Game {
         }
 
         bool KindLetIn(uint8_t kind) {
-            return Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed) && (gPopulation.load(std::memory_order_relaxed) & kind) != 0;
+            return Core::TestSwitches::gWorldSpawning.load(std::memory_order_relaxed) && Shared::RPC::Population::LetsIn(gPopulation.load(std::memory_order_relaxed), kind);
         }
 
         uint8_t KindOfConfig(uintptr_t config) {
@@ -1394,10 +1394,7 @@ namespace AvatarMP::Game {
             if (!config || !ReadEngineString(config + kConfigName, name, sizeof(name))) {
                 return kOther;
             }
-            const auto starts = [&](const char *prefix) {
-                return std::strncmp(name, prefix, std::strlen(prefix)) == 0;
-            };
-            return starts("wildlife_") ? kWildlife : starts("navi_") ? kNavi : starts("human_resistance") ? kResistance : starts("rda_") ? kRda : kOther;
+            return KindOfName(name);
         }
 
         std::string PopulationFile() {

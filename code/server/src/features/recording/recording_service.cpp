@@ -314,6 +314,18 @@ namespace AvatarMP::Features::Recording {
         Queue(playerId, AnimationState, std::move(payload));
     }
 
+    void RecordingService::NotifyMovement(uint64_t playerId, const Shared::Entities::MovementSample &sample, uint64_t takenAtMs) {
+        // u8 version 4, u8 kind, u32 time (ms), packed block (code/client guest_movement.cpp).
+        std::string data;
+        data.reserve(6 + sample.size);
+        data.push_back(static_cast<char>(4));
+        data.push_back(static_cast<char>(sample.kind));
+        const uint32_t taken = static_cast<uint32_t>(takenAtMs);
+        data.append(reinterpret_cast<const char *>(&taken), sizeof(taken));
+        data.append(reinterpret_cast<const char *>(sample.packed.data()), sample.size);
+        NotifyAnimationState(playerId, 2, data);
+    }
+
     void RecordingService::NotifyShots(uint64_t playerId, const std::string &entries) {
         Queue(playerId, Shots, entries);
     }
@@ -741,8 +753,7 @@ namespace AvatarMP::Features::Recording {
                     message.playerId = replay.entityId;
                     message.part     = static_cast<uint8_t>(record->payload[0]);
                     message.data     = record->payload.substr(1);
-                    net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID,
-                        Framework::Networking::Channel::Presentation);
+                    _relay.Relay(message);
                 }
                 else if (record->type == Shots) {
                     Shared::RPC::Shots message;

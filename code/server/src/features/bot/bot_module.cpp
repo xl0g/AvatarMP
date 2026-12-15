@@ -2,6 +2,7 @@
 
 #include "core/server.h"
 #include "features/player/player_snapshot.h"
+#include "features/player/presentation_relay.h"
 
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/arrows.h"
@@ -64,9 +65,10 @@ namespace AvatarMP::Features::Bot {
                 _anchorAnimationAll[part].reset();
             }
         }
-        const TrailPose current {now, anchor->position, anchor->velocity, anchor->rotation, anchor->crouched, anchor->airType, anchor->traversal, anchor->charged, anchor->jumps, _anchorAnimationAll[0], anchor->mount, _anchorAnimationAll[1]};
+        const TrailPose current {now, anchor->position, anchor->velocity, anchor->rotation, anchor->crouched, anchor->airType, anchor->traversal, anchor->charged, anchor->jumps, _anchorAnimationAll[0], anchor->mount,
+            _anchorAnimationAll[1], anchor->movement, anchor->movementTakenAt};
         const auto changed = [&](const TrailPose &last) {
-            return last.position != current.position || last.rotation != current.rotation || last.crouched != current.crouched || last.airType != current.airType || last.traversal != current.traversal
+            return last.movement.seq != current.movement.seq || last.movement.kind != current.movement.kind || last.position != current.position || last.rotation != current.rotation || last.crouched != current.crouched || last.airType != current.airType || last.traversal != current.traversal
                 || last.jumps != current.jumps || last.animation != current.animation || !(last.mount == current.mount) || last.mountAnimation != current.mountAnimation;
         };
         if (_standRequested) {
@@ -75,6 +77,7 @@ namespace AvatarMP::Features::Bot {
             _standPose.mount    = {};
             _standPose.velocity = glm::vec3(0.0f);
             _standPose.mountAnimation.reset();
+            _standPose.movement = {}; // placed on its pose: no movement block
         }
         const bool moved = _botTrail.empty() || changed(_botTrail.back());
         if (moved) {
@@ -111,7 +114,8 @@ namespace AvatarMP::Features::Bot {
             while (i + 1 < _recording.size() && _recording[i + 1].time <= t) {
                 ++i;
             }
-            pose = _recording[i];
+            pose          = _recording[i];
+            pose.movement = {}; // played there and back: the pose alone, a block would walk it the wrong way
             if (back) {
                 // Walking the path backwards: facing and velocity turn round.
                 pose.rotation = glm::angleAxis(3.14159265f, glm::vec3(0.0f, 1.0f, 0.0f)) * pose.rotation;
@@ -130,6 +134,15 @@ namespace AvatarMP::Features::Bot {
                 return; // not enough of the player's path yet
             }
             pose = _botTrail.front();
+            // The player's movement sample as it was taken, kBotDelaySeconds later: the bot's samples
+            // keep the player's own timing (docs/design/sync.md), so the observer measures its own
+            // pipeline on it (sync stats).
+            if (pose.movement.kind && pose.movementTakenAt) {
+                pose.movementTakenAt += static_cast<uint64_t>(kBotDelaySeconds * 1000.0);
+            }
+            else {
+                pose.movement = {};
+            }
         }
 
         // The bot as it is to be this tick.
@@ -200,6 +213,8 @@ namespace AvatarMP::Features::Bot {
             bot->maxHealth = shown.maxHealth;
             bot->weapon    = shown.weapon;
             bot->mount     = shown.mount;
+            bot->movement        = pose.movement;
+            bot->movementTakenAt = pose.movementTakenAt;
             // /bot form: the player's form and Human.play clothes too (one game sees its own human's look on another player).
             const Shared::Entities::PlayerForm form          = _botForm ? anchor->form : Shared::Entities::PlayerForm {};
             const Shared::Entities::PlayerHumanLook humanLook = _botForm ? anchor->humanLook : Shared::Entities::PlayerHumanLook {};
@@ -273,13 +288,11 @@ namespace AvatarMP::Features::Bot {
             const auto &animation = *animations[part];
             if (animation && animation.get() != _botAnimationSent[part]) {
                 _botAnimationSent[part] = animation.get();
-                if (auto *net = _server.GetNetworkingEngine()->GetNetworkServer()) {
-                    Shared::RPC::AnimationState message;
-                    message.playerId = _botId;
-                    message.part     = part;
-                    message.data     = *animation;
-                    net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
-                }
+                Shared::RPC::AnimationState message;
+                message.playerId = _botId;
+                message.part     = part;
+                message.data     = *animation;
+                _server.GetPresentationRelay().Relay(message);
             }
         }
     }

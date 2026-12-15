@@ -9,6 +9,10 @@ namespace AvatarMP::Core::TestSwitches {
     inline std::atomic_bool gRiderAnimCopy {true}; // the sender's animation variables onto a rider's replica while it rides
     inline std::atomic_bool gExtraBlocks {true};   // the owner's extra state blocks (14, 82) into remote characters' blocks
     inline std::atomic_bool gRideResample {true};
+    // Remote players driven from the movement feed (one stream, one clock: docs/design/sync.md); off:
+    // the latest AnimationState part 2 block as before (a live player then sends none: A/B on
+    // recordings only). Read in the game module.
+    inline std::atomic_bool gMovementFeed {true};
     // Our characters' teleports without the client round trip: tp+0xD5 set before the controller's
     // state 2 (docs/re/teleport_controller.md 4). Off unless "instant_teleport 1" (not checked live).
     inline std::atomic_bool gInstantTeleport {false};

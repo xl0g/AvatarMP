@@ -32,6 +32,7 @@
 #include <delayimp.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -158,6 +159,10 @@ namespace AvatarMP::Core::GameModule {
                 if (auto *app = gApplication.get()) {
                     app->SetWebUi(mode);
                 }
+            };
+            gServices.syncStats = [](int seconds, char *out, size_t size) {
+                const std::string text = gApplication ? gApplication->GetSyncProbe().Report(seconds) : std::string("no application");
+                std::snprintf(out, size, "%s", text.c_str());
             };
             return &gServices;
         }

@@ -42,6 +42,44 @@ namespace AvatarMP::Game {
     // position, to rebase the blocks of a replay moved elsewhere (may be null). position: where the
     // block puts the character.
     bool DriveOnFoot(uintptr_t agent, uint64_t playerId, const float *shown, float *position);
+    // The same, with the heading to place the entity with (radians, RemotePlayerPose's convention):
+    // the movement feed's own, taken with the block (one sample, one clock); NaN without a feed (the
+    // caller keeps the pose's).
+    bool DriveOnFoot(uintptr_t agent, uint64_t playerId, const float *shown, float *position, float *heading);
+
+    // --- One stream, one clock (docs/design/sync.md) ---
+    // A remote player's movement sample for this server tick, sampled by the core from the player's
+    // snapshot buffer (Features::Player::RemoteMovement) at its presentation time, on the owner's
+    // clock. DriveOnFoot and DriveMounted hand it to the game's receiver instead of the latest
+    // AnimationState part 2 block, which remains for recordings only.
+    struct MovementFeed {
+        uint64_t playerId   = 0;
+        uint8_t kind        = 0; // MovementKind of the sample
+        uint8_t size        = 0; // packed bytes
+        uint8_t reset       = 0; // a warp since the last tick: the receiver snaps (on-foot +0x30 = 1) once
+        uint8_t held        = 0; // past the newest sample (the owner sends nothing new: it stands)
+        uint8_t latestKind  = 0; // the kind of the newest sample received
+        uint32_t latestAgeMs = 0; // how long ago it arrived
+        float heading       = 0.0f; // the owner's transform heading at the sample's time
+        float velocity[3] {};
+        uint8_t packed[256] {};
+    };
+    // Server thread, every tick before the drives: the feeds of this tick (an empty list clears them).
+    void SetMovementFeeds(const MovementFeed *feeds, size_t count);
+    // Any thread: a received block holds plain values only (no NaN, no address, flags 0/1, positions in
+    // the world; security audit H3), its size the kind's.
+    bool ValidMovementBlock(uint8_t kind, const uint8_t *packed, size_t size);
+    // Our own latest block, when there is a new one since the last call: the movement sample our avatar
+    // carries on its transform. ageMs: how long ago the game wrote it (performance counter).
+    struct LocalMovementSample {
+        uint8_t kind = 0;
+        uint8_t size = 0;
+        double ageMs = 0.0;
+        double takenMs = 0.0; // performance counter ms, for the owner velocity
+        float position[3] {}; // the block's (rider or on-foot) position
+        uint8_t packed[256] {};
+    };
+    bool TakeLocalMovementSample(LocalMovementSample &out);
 
     // Server thread: the player's latest riding (Riding) or flying (Flying) block into the
     // character's own block, its receiver, then the movement context's update. Only while the

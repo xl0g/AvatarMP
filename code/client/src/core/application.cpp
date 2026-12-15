@@ -22,6 +22,7 @@
 #include "game/player_clone.h"
 #include "game/session_guard.h"
 #include "game/session_start.h"
+#include "shared/net/channels.h"
 #include "shared/rpc/animation_state.h"
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/world_edit.h"
@@ -61,6 +62,7 @@
 #include "shared/version.h"
 
 #include <cmath>
+#include <mafianet/get_time.h>
 #include <cstdio>
 #include <map>
 #include <random>
@@ -652,6 +654,19 @@ namespace AvatarMP::Core {
     }
 
     namespace {
+        // Milliseconds of the performance counter: the clock our game module stamps our movement
+        // blocks with (guest_movement.cpp PreciseMs).
+        double PreciseNowMs() {
+            static const double perMs = [] {
+                LARGE_INTEGER f;
+                QueryPerformanceFrequency(&f);
+                return static_cast<double>(f.QuadPart) / 1000.0;
+            }();
+            LARGE_INTEGER c;
+            QueryPerformanceCounter(&c);
+            return static_cast<double>(c.QuadPart) / perMs;
+        }
+
         // Heading in radians about the up axis of a rotation, and back. The game is y-up.
         float HeadingOf(const glm::quat &rotation) {
             return std::atan2(2.0f * (rotation.w * rotation.y + rotation.x * rotation.z), 1.0f - 2.0f * (rotation.x * rotation.x + rotation.y * rotation.y));
@@ -717,9 +732,13 @@ namespace AvatarMP::Core {
         }
         // Our character's animation variables, then our mount's while we ride. A client's only peer
         // is the server.
-        // Part 2: our movement block, for the co-op way (game/guest_movement.h).
+        // Part 2, our movement block, is no longer sent: it travels on our avatar's transform as its
+        // movement sample (docs/design/sync.md); receivers keep reading part 2 from recordings.
         // Part 3: our extra state blocks (look/aim point, movement input; game/guest_movement.h).
         for (uint8_t part = 0; part < 4; ++part) {
+            if (part == 2) {
+                continue;
+            }
             Shared::RPC::AnimationState message;
             message.part = part;
             message.data = part == 0 ? Game::CaptureLocalAnimation(all)
@@ -727,7 +746,10 @@ namespace AvatarMP::Core {
                          : part == 2 ? Game::TakeLocalMovement()
                                      : Game::TakeLocalExtraBlocks();
             if (!message.data.empty()) {
-                net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Framework::Networking::Channel::Presentation);
+                // Each part on its own channel, never Presentation, where the shots and arrows go reliable:
+                // a lost reliable message held back every animation message queued behind it
+                // (shared/net/channels.h).
+                net->BroadcastRPC(message, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, MafiaNet::UNASSIGNED_RAKNET_GUID, Shared::Net::AnimationPartChannel(part));
             }
         }
     }
@@ -780,9 +802,29 @@ namespace AvatarMP::Core {
                     mine->MarkLocal();
                 }
                 if (hasLocal) {
-                    // Sent with its velocity, so receivers can blend and extrapolate it.
+                    // Our movement block, as our game last wrote it, on our avatar's transform with the
+                    // time it was taken: the sample the others' characters are driven from, on our
+                    // clock end to end (docs/design/sync.md).
+                    Game::LocalMovementSample sample;
+                    if (Game::TakeLocalMovementSample(sample) && sample.size <= player->movement.packed.size()) {
+                        player->movement.kind = sample.kind;
+                        player->movement.size = sample.size;
+                        ++player->movement.seq;
+                        std::memcpy(player->movement.packed.data(), sample.packed, sample.size);
+                        const auto age          = static_cast<MafiaNet::Time>(std::llround(sample.ageMs));
+                        const MafiaNet::Time at = MafiaNet::GetTime();
+                        player->movementTakenAt = at > age ? at - age : at;
+                        _ownerVelocity.Add(sample.takenMs, glm::vec3(sample.position[0], sample.position[1], sample.position[2]));
+                        _ownerVelocityKnown = true;
+                    }
+                    // Sent with its velocity, so receivers can blend and extrapolate it: the block's own
+                    // displacement over its precise times; before our game wrote one, an average of the
+                    // frame-to-frame motion.
                     const ULONGLONG now = GetTickCount64();
-                    if (_lastLocalAt && now > _lastLocalAt) {
+                    if (_ownerVelocityKnown) {
+                        _localVelocity = _ownerVelocity.At(PreciseNowMs());
+                    }
+                    else if (_lastLocalAt && now > _lastLocalAt) {
                         const glm::vec3 measured = (localPosition - _lastLocalPosition) / (static_cast<float>(now - _lastLocalAt) / 1000.0f);
                         _localVelocity           = glm::mix(_localVelocity, measured, 0.3f);
                     }
@@ -970,6 +1012,7 @@ namespace AvatarMP::Core {
             Connect();
         }
         SyncPlayers();
+        _syncProbe.Frame();
         _worldService.Sync();
         _voiceService.Update(GetServerConfig(), GetConnectionPhase() != Framework::Integrations::Client::ConnectionPhase::Disconnected, _window && GetForegroundWindow() == _window,
             ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput);
@@ -2816,5 +2859,6 @@ namespace AvatarMP::Core {
         }
         Framework::Logging::GetLogger("AvatarMP")->info("Disconnected: {}", reason);
         _playerService.Reset();
+        _syncProbe.Reset();
     }
 } // namespace AvatarMP::Core

@@ -5,6 +5,7 @@
 #include "features/bot/bot_module.h"
 #include "features/player/player_snapshot.h"
 #include "features/security/security_module.h"
+#include "rules_policy.h"
 
 #include "shared/features/player/player_entity.h"
 #include "shared/rpc/game_rules.h"
@@ -96,17 +97,10 @@ namespace AvatarMP::Features::Rules {
             rules.hasSpawn = 1;
             std::copy(std::begin(_spawn), std::end(_spawn), std::begin(rules.spawn));
         }
-        else if (const auto spawn = config.Get<nlohmann::json>("spawn"); spawn.is_array() && spawn.size() >= 3) {
+        else if (Policy::SpawnOf(config.Get<nlohmann::json>("spawn"), rules.spawn)) {
             rules.hasSpawn = 1;
-            for (size_t i = 0; i < 4 && i < spawn.size(); ++i) {
-                rules.spawn[i] = spawn[i].is_number() ? spawn[i].get<float>() : 0.0f;
-            }
         }
-        for (const auto &item : config.Get<nlohmann::json>("loadout")) {
-            if (item.is_string()) {
-                rules.loadout += item.get<std::string>() + "\n";
-            }
-        }
+        rules.loadout = Policy::LoadoutOf(config.Get<nlohmann::json>("loadout"));
         std::vector<uint64_t> present;
         std::vector<std::pair<uint64_t, MafiaNet::PeerGuid>> inWorld; // players in the world, by id
         struct Newcomer {
@@ -227,7 +221,7 @@ namespace AvatarMP::Features::Rules {
     // /time <hour>: the world's time for everyone, held there; /time off: each game its own.
     void RulesModule::HandleTime(const std::vector<std::string> &args) {
         if (!args.empty() && args[0] != "off") {
-            _timeHour = std::clamp(static_cast<float>(std::atof(args[0].c_str())), 0.0f, 23.99f);
+            _timeHour = Policy::TimeHourOf(args[0]);
             _say(fmt::format("Time set to {:.1f} h for everyone.", _timeHour));
         }
         else {
@@ -237,19 +231,7 @@ namespace AvatarMP::Features::Rules {
         _rulesSent.clear(); // sent again to everyone
         _timeSent.clear();
     }
-    namespace {
-        // The game's weather states by name (docs/re/world.md 1c), 0: free.
-        int WeatherByName(const std::string &name) {
-            static const char *const kNames[] = {"free", "good", "overcast", "clearing", "rain", "storm"};
-            for (int i = 0; i < 6; ++i) {
-                if (name == kNames[i]) {
-                    return i;
-                }
-            }
-            const int n = std::atoi(name.c_str());
-            return n >= 1 && n <= 5 ? n : -1;
-        }
-    } // namespace
+    using Policy::WeatherByName;
 
     int RulesModule::WeatherState() {
         if (_weather >= 0) {
@@ -264,18 +246,7 @@ namespace AvatarMP::Features::Rules {
             return static_cast<uint8_t>(_population);
         }
         const auto config = _server.GetModConfig();
-        if (config.Get<std::string>("world_population") == "server") {
-            return 0;
-        }
-        uint8_t mask = 0;
-        for (const auto &item : config.Get<nlohmann::json>("native_population")) {
-            for (const auto &kind : Shared::RPC::Population::kKinds) {
-                if (item.is_string() && item.get<std::string>() == kind.name) {
-                    mask |= kind.bit;
-                }
-            }
-        }
-        return mask;
+        return Policy::PopulationMaskOf(config.Get<std::string>("world_population"), config.Get<nlohmann::json>("native_population"));
     }
 
     void RulesModule::HandlePopulation(const std::vector<std::string> &args) {
@@ -292,20 +263,9 @@ namespace AvatarMP::Features::Rules {
             _say(fmt::format("Population: {}. Usage: /population all|none|config|<kind> [on|off]", list(mask)));
             return;
         }
-        if (args[0] == "config") {
-            _population = -1;
-        }
-        else if (args[0] == "all" || args[0] == "none") {
-            _population = args[0] == "all" ? kAll : 0;
-        }
-        else {
-            const auto kind = std::find_if(std::begin(kKinds), std::end(kKinds), [&](const Kind &k) { return args[0] == k.name; });
-            if (kind == std::end(kKinds)) {
-                _say("Usage: /population all|none|config|<kind> [on|off]; kinds: wildlife, navi, resistance, rda, other, decor, ambient");
-                return;
-            }
-            const bool on = args.size() < 2 ? !(mask & kind->bit) : args[1] == "on";
-            _population   = on ? (mask | kind->bit) : (mask & ~kind->bit);
+        if (!Policy::PopulationCommand(args, mask, _population)) {
+            _say("Usage: /population all|none|config|<kind> [on|off]; kinds: wildlife, navi, resistance, rda, other, decor, ambient");
+            return;
         }
         _populationChanged = true;
         _lastSent          = 0.0;
@@ -318,12 +278,12 @@ namespace AvatarMP::Features::Rules {
             return static_cast<uint8_t>(_pvpHostile);
         }
         // "teams" is reserved (GameRules::kHostileTeams): no team ids yet, so not accepted.
-        return _server.GetModConfig().Get<std::string>("pvp_hostile") == "always" ? Rules::kHostileAlways : Rules::kHostileNever;
+        return Policy::PvpHostileOf(_server.GetModConfig().Get<std::string>("pvp_hostile"));
     }
 
     void RulesModule::SetPvpHostile(int mode) {
         using Rules = Shared::RPC::GameRules;
-        _pvpHostile   = mode < 0 ? -1 : (mode == Rules::kHostileAlways ? Rules::kHostileAlways : Rules::kHostileNever);
+        _pvpHostile   = Policy::PvpHostileOverride(mode);
         _rulesChanged = true;
         _lastSent     = 0.0;
         const uint8_t now = PvpHostile();

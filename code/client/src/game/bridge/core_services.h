@@ -32,8 +32,14 @@ namespace AvatarMP::Game {
         void (*setStrictMode)(bool on);
         // The F6 web panel: -1 toggle, 0 hide, 1 show (Application::SetWebUi).
         void (*webUi)(int mode);
+        // Version 4: the observer-side sync metrics (Features::Player::SyncProbe::Report), as text,
+        // over the last `seconds`.
+        void (*syncStats)(int seconds, char *out, size_t size);
     };
-    constexpr uint32_t kCoreServicesVersion = 3;
+    // A module accepts a core from kCoreServicesMinVersion on and reads the later fields only when the
+    // core's version has them.
+    constexpr uint32_t kCoreServicesVersion    = 4;
+    constexpr uint32_t kCoreServicesMinVersion = 3;
 
     // Exported by the game module. First call after each load, before any other.
     void Attach(const CoreServices *services);
@@ -43,3 +49,8 @@ namespace AvatarMP::Game {
     // `out` (cut to `size`).
     int AddressFailures(char *out, size_t size);
 } // namespace AvatarMP::Game
+
+namespace AvatarMP::Core {
+    // The core's sync metrics as text (the console's "sync stats"); false with a core before version 4.
+    bool SyncStatsText(int seconds, char *out, size_t size);
+} // namespace AvatarMP::Core
