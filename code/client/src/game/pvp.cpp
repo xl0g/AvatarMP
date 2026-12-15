@@ -6,6 +6,10 @@
 
 #include "core/crash.h"
 #include "core/trace.h"
+#include "sdk/agent.h"
+#include "sdk/call.h"
+#include "sdk/guard.h"
+#include "sdk/patterns.h"
 
 #include <MinHook.h>
 
@@ -185,7 +189,7 @@ namespace AvatarMP::Game {
                     return 0;
                 }
                 const float *end   = reinterpret_cast<const float *>(results + 0x08);
-                const float *start = reinterpret_cast<const float *>(local + 0x94);
+                const float *start = &SDK::C_Agent::From(local)->GetPosition().x;
                 const float from[3] = {start[0], start[1] + 1.5f, start[2]};
                 uint64_t best       = 0;
                 float bestDistance  = kArrowReach;
@@ -195,7 +199,7 @@ namespace AvatarMP::Game {
                     if (!replica || !player) {
                         continue;
                     }
-                    const float *pos = reinterpret_cast<const float *>(replica + 0x94);
+                    const float *pos = &SDK::C_Agent::From(replica)->GetPosition().x;
                     for (float up = 0.3f; up <= 1.8f; up += 0.5f) {
                         const float p[3] = {pos[0], pos[1] + up, pos[2]};
                         const float d    = SegmentDistance(from, end, p);
@@ -314,8 +318,8 @@ namespace AvatarMP::Game {
             __try {
                 const uintptr_t *a     = gPinHandle(ctx, 1);
                 const uintptr_t *b     = gPinHandle(ctx, 2);
-                const uintptr_t agentA = a && *a ? *reinterpret_cast<const uintptr_t *>(*a + 0x28) : 0;
-                const uintptr_t agentB = b && *b ? *reinterpret_cast<const uintptr_t *>(*b + 0x28) : 0;
+                const uintptr_t agentA = a && *a ? SDK::AddressOf(SDK::At<SDK::C_Entity>(*a)->GetAgent()) : 0;
+                const uintptr_t agentB = b && *b ? SDK::AddressOf(SDK::At<SDK::C_Entity>(*b)->GetAgent()) : 0;
                 const uintptr_t out    = *reinterpret_cast<const uintptr_t *>(ctx + 0x20);
                 if (!agentA || !agentB || !out || (*reinterpret_cast<const uint32_t *>(out + 0x1C) & 0x1000FFFF) != 1 || !IsClientPvpPair(agentA, agentB)) {
                     return;
@@ -414,7 +418,7 @@ namespace AvatarMP::Game {
 
         bool ReadHealth(uintptr_t agent, float *health) {
             __try {
-                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                const uintptr_t hc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetHealth());
                 if (!hc) {
                     return false;
                 }
@@ -428,7 +432,7 @@ namespace AvatarMP::Game {
 
         bool ReadMaxHealth(uintptr_t agent, float *health) {
             __try {
-                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                const uintptr_t hc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetHealth());
                 if (!hc) {
                     return false;
                 }
@@ -442,7 +446,7 @@ namespace AvatarMP::Game {
 
         bool SetHealth(uintptr_t agent, float value, bool force) {
             __try {
-                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                const uintptr_t hc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetHealth());
                 if (!hc) {
                     return false;
                 }
@@ -468,7 +472,7 @@ namespace AvatarMP::Game {
         // then health, so its state goes dead -> downed -> alive.
         bool Revive(uintptr_t agent, float value) {
             __try {
-                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                const uintptr_t hc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetHealth());
                 if (!hc) {
                     return false;
                 }
@@ -486,7 +490,7 @@ namespace AvatarMP::Game {
         // agent+0x4D9: the game's "allow friendly damage" (players are friends to each other).
         bool AllowFriendlyDamage(uintptr_t agent) {
             __try {
-                *reinterpret_cast<uint8_t *>(agent + 0x4D9) = 1;
+                SDK::C_Agent::From(agent)->SetAllowFriendlyDamage(true);
                 return true;
             }
             __except (AVATARMP_EXCEPT) {
@@ -520,7 +524,7 @@ namespace AvatarMP::Game {
         // 0 alive, 1 down, 2 dead, -1 unreadable.
         int HealthStateOf(uintptr_t agent) {
             __try {
-                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                const uintptr_t hc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetHealth());
                 if (!hc) {
                     return -1;
                 }
@@ -541,7 +545,7 @@ namespace AvatarMP::Game {
                 return false;
             }
             __try {
-                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                const uintptr_t hc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetHealth());
                 if (!hc) {
                     return false;
                 }
@@ -550,7 +554,7 @@ namespace AvatarMP::Game {
                     gSetHealth(hc, 0.0f, 1);
                     return true;
                 }
-                const uint64_t now = **reinterpret_cast<const uint64_t *const *>(gBase + 0x99A1590);
+                const uint64_t now = **reinterpret_cast<const uint64_t *const *>(SDK::Addresses().ServerTimer);
                 auto *downAt       = reinterpret_cast<uint64_t *>(hc + 0x1D8);
                 if (now > *downAt && now - *downAt > 8000) {
                     *downAt += 6000;
@@ -566,7 +570,7 @@ namespace AvatarMP::Game {
         constexpr int kPool = 100000;
         bool RaisePool(uintptr_t agent, float now) {
             __try {
-                const uintptr_t hc = *reinterpret_cast<const uintptr_t *>(agent + 0x6F0);
+                const uintptr_t hc = SDK::AddressOf(SDK::C_Agent::From(agent)->GetHealth());
                 if (!hc) {
                     return false;
                 }
@@ -599,62 +603,55 @@ namespace AvatarMP::Game {
     } // namespace
 
     bool InitPvp() {
-        gBase             = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        const auto health = FindPattern("48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 40 4C 8B 51");
-        const auto kill   = FindPattern("40 53 48 83 EC 20 48 8B D9 45 33 C0 48 8B 89");
-        const auto downed = FindPattern("40 53 48 83 EC 30 48 8B D9 0F 29 74 24 20 48 8B 49 08 48 8D");
-        gSetDowned        = downed == gBase + 0x9D76E0 ? reinterpret_cast<SetDowned_t>(downed) : nullptr;
-        gSetHealth        = health == gBase + 0x9D7AA0 ? reinterpret_cast<SetHealth_t>(health) : nullptr;
-        gKill             = kill == gBase + 0xD13CD0 ? reinterpret_cast<Kill_t>(kill) : nullptr;
+        gBase                          = SDK::GameBase();
+        const SDK::Patterns &addresses = SDK::Addresses();
+        gSetDowned = reinterpret_cast<SetDowned_t>(addresses.Agent_SetDowned);
+        gSetHealth = reinterpret_cast<SetHealth_t>(addresses.Agent_SetHealth);
+        gKill      = reinterpret_cast<Kill_t>(addresses.Agent_Kill);
         Core::Trace("pvp: SetHealth %p, Kill %p", reinterpret_cast<void *>(gSetHealth), reinterpret_cast<void *>(gKill));
         // Our characters go down instead of dying (docs/re/respawn.md 3.1).
-        const auto skipDowned = FindPattern("48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 48 8B EC 48 83 EC 60 83");
-        const bool downOk     = skipDowned == gBase + 0x1F6E430 && gSetDowned
+        const auto skipDowned = addresses.Agent_SkipDowned;
+        const bool downOk     = skipDowned && gSetDowned
                             && MH_CreateHook(reinterpret_cast<void *>(skipDowned), reinterpret_cast<LPVOID>(&SkipDowned), reinterpret_cast<void **>(&SkipDowned_original)) == MH_OK
                             && MH_EnableHook(reinterpret_cast<void *>(skipDowned)) == MH_OK;
         Core::Trace("pvp: characters go down instead of dying: %s", downOk ? "hooked" : "NOT hooked");
         // Server relations: our character and another player's are not friends (damage allowed).
-        const auto friendly   = FindPattern("48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ? ? ? ? 84 C0 75 35 48 8B 8B 90 06 00 00");
-        const bool friendlyOk = friendly == gBase + 0xD130C0
+        const auto friendly   = addresses.Relations_IsFriendly;
+        const bool friendlyOk = friendly
                                 && MH_CreateHook(reinterpret_cast<void *>(friendly), reinterpret_cast<LPVOID>(&IsFriendly), reinterpret_cast<void **>(&IsFriendly_original)) == MH_OK;
-        // Gun hits: who we hit, and their damage scaled between players. Prologues checked in place:
-        // sub rsp,48h / push rbx; sub rsp,30h.
-        const auto hit   = FindPattern("4C 89 4C 24 20 4C 89 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 48 8D AC 24 50 C0 FF FF");
-        const bool hitOk = hit == gBase + 0x9A5E80
+        // Gun hits: who we hit, and their damage scaled between players.
+        const auto hit   = addresses.Gun_HitDamage;
+        const bool hitOk = hit
                            && MH_CreateHook(reinterpret_cast<void *>(hit), reinterpret_cast<LPVOID>(&HitDamage), reinterpret_cast<void **>(&HitDamage_original)) == MH_OK;
-        const bool amountOk = *reinterpret_cast<const uint32_t *>(gBase + 0x909720) == 0x48EC8348 && *reinterpret_cast<const uint32_t *>(gBase + 0x909670) == 0x83485340
-                              && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909720), reinterpret_cast<LPVOID>(&Amount), reinterpret_cast<void **>(&Amount_original)) == MH_OK
-                              && MH_CreateHook(reinterpret_cast<void *>(gBase + 0x909670), reinterpret_cast<LPVOID>(&AmountB), reinterpret_cast<void **>(&AmountB_original)) == MH_OK;
+        const auto amount = addresses.Gun_DamageAmount, amountB = addresses.Gun_DamageAmountB;
+        const bool amountOk = amount && amountB
+                              && MH_CreateHook(reinterpret_cast<void *>(amount), reinterpret_cast<LPVOID>(&Amount), reinterpret_cast<void **>(&Amount_original)) == MH_OK
+                              && MH_CreateHook(reinterpret_cast<void *>(amountB), reinterpret_cast<LPVOID>(&AmountB), reinterpret_cast<void **>(&AmountB_original)) == MH_OK;
         // Arrows: the cast of our client's projectiles (CheckArrowHit).
-        const auto filter   = FindPattern("48 8B C4 4C 89 40 18 48 89 48 08 55 57 48 8D A8 C8 FC FF FF");
-        const bool filterOk = filter == gBase + 0x28BE4A0
+        const auto filter   = addresses.Arrow_HitFilter;
+        const bool filterOk = filter
                               && MH_CreateHook(reinterpret_cast<void *>(filter), reinterpret_cast<LPVOID>(&Filter), reinterpret_cast<void **>(&Filter_original)) == MH_OK;
         // Blood and impacts on other players' characters: enemies on the client, inside the shot
         // impact effects only.
-        const auto cFriendly = FindPattern("48 83 EC 28 48 3B CA 75 07 B0");
-        const auto cHostile  = FindPattern("48 83 EC 28 48 3B CA 75 07 32 C0 48 83 C4 28 C3 48 8B 89 88 04 00 00 48 8B 92 88 04 00 00 48 85 C9 74 42");
-        const auto impact    = FindPattern("48 8B C4 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D A8 28");
-        const bool impactOk  = cFriendly == gBase + 0x1DABA30 && cHostile == gBase + 0x1DABAB0 && impact == gBase + 0x4006840
+        const auto cFriendly = addresses.ClientRelations_IsFriendly;
+        const auto cHostile  = addresses.ClientRelations_IsHostile;
+        const auto impact    = addresses.Shot_ImpactEffects;
+        const bool impactOk  = cFriendly && cHostile && impact
                               && MH_CreateHook(reinterpret_cast<void *>(impact), reinterpret_cast<LPVOID>(&ImpactFx), reinterpret_cast<void **>(&ImpactFx_original)) == MH_OK
                               && MH_CreateHook(reinterpret_cast<void *>(cFriendly), reinterpret_cast<LPVOID>(&ClientFriendly), reinterpret_cast<void **>(&ClientFriendly_original)) == MH_OK
                               && MH_CreateHook(reinterpret_cast<void *>(cHostile), reinterpret_cast<LPVOID>(&ClientHostile), reinterpret_cast<void **>(&ClientHostile_original)) == MH_OK;
         Core::Trace("pvp: relations %s, gun hits %s, gun damage %s, arrows %s, impacts %s", friendlyOk ? "ok" : "NOT hooked", hitOk ? "ok" : "NOT hooked", amountOk ? "ok" : "NOT hooked",
             filterOk ? "ok" : "NOT hooked", impactOk ? "ok" : "NOT hooked");
         // The reticle's relation to other players' characters (pvp_hostile, docs/re/friendly_reticle.md):
-        // the two hostility nodes share their prologue, checked in place; they go through the client
-        // relation hooks above.
-        static constexpr uint8_t kHostileNodeStart[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xCA, 0x48, 0x8B, 0xFA, 0x40, 0x32, 0xF6};
-        static constexpr uint8_t kPinGetterStart[]   = {0x48, 0x83, 0xEC, 0x48, 0x48, 0x63, 0xC2, 0x4C, 0x8D, 0x04, 0xC1, 0x48, 0x8B, 0x44, 0xC1, 0x20};
-        const auto agentNode   = gBase + 0x3570860;
-        const auto playerNode  = gBase + 0x3572990;
-        const auto factionNode = FindPattern("48 89 74 24 18 41 56 48 83 EC 20 4C 8B 72 20 48 8B F2 4D 85 F6");
-        const bool reticleOk   = impactOk && std::memcmp(reinterpret_cast<const void *>(agentNode), kHostileNodeStart, sizeof(kHostileNodeStart)) == 0
-                              && std::memcmp(reinterpret_cast<const void *>(playerNode), kHostileNodeStart, sizeof(kHostileNodeStart)) == 0
-                              && std::memcmp(reinterpret_cast<const void *>(gBase + 0x8A1DD0), kPinGetterStart, sizeof(kPinGetterStart)) == 0 && factionNode == gBase + 0x1C74DE0
+        // the two hostility nodes share their prologue; they go through the client relation hooks above.
+        const auto agentNode   = addresses.Reticle_AgentHostileNode;
+        const auto playerNode  = addresses.Reticle_PlayerHostileNode;
+        const auto factionNode = addresses.Reticle_FactionNode;
+        const bool reticleOk   = impactOk && agentNode && playerNode && addresses.Pin_GetHandle && factionNode
                               && MH_CreateHook(reinterpret_cast<void *>(agentNode), reinterpret_cast<LPVOID>(&AgentHostileNode), reinterpret_cast<void **>(&AgentHostile_original)) == MH_OK
                               && MH_CreateHook(reinterpret_cast<void *>(playerNode), reinterpret_cast<LPVOID>(&PlayerHostileNode), reinterpret_cast<void **>(&PlayerHostile_original)) == MH_OK
                               && MH_CreateHook(reinterpret_cast<void *>(factionNode), reinterpret_cast<LPVOID>(&FactionNode), reinterpret_cast<void **>(&FactionNode_original)) == MH_OK;
-        gPinHandle = reticleOk ? reinterpret_cast<PinHandle_t>(gBase + 0x8A1DD0) : nullptr;
+        gPinHandle = reticleOk ? reinterpret_cast<PinHandle_t>(addresses.Pin_GetHandle) : nullptr;
         Core::Trace("pvp: reticle relation %s", reticleOk ? "ok" : "NOT hooked");
         return gSetHealth && gKill;
     }
