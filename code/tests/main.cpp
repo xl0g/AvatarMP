@@ -14,6 +14,7 @@
 #include "security_ut.h"
 #include "snapshot_buffer_ut.h"
 #include "streamed_assets_ut.h"
+#include "version_ut.h"
 #include "zones_ut.h"
 
 int main() {
@@ -30,5 +31,6 @@ int main() {
     UNIT_MODULE(snapshot_buffer_contract);
     UNIT_MODULE(streamed_assets_policy);
     UNIT_MODULE(zones_policy);
+    UNIT_MODULE(version_gate);
     return UNIT_RUN();
 }

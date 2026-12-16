@@ -24,7 +24,9 @@
 #include "game/session_guard.h"
 #include "game/session_start.h"
 #include "shared/net/channels.h"
+#include "shared/protocol_version.h"
 #include "shared/rpc/animation_state.h"
+#include "shared/rpc/client_version.h"
 #include "shared/rpc/set_look.h"
 #include "shared/rpc/world_edit.h"
 #include "shared/rpc/world_time.h"
@@ -1045,6 +1047,7 @@ namespace AvatarMP::Core {
             _autoConnect = false;
             Connect();
         }
+        TellVersion();
         SyncPlayers();
         _syncProbe.Frame();
         _worldService.Sync();
@@ -2874,6 +2877,42 @@ namespace AvatarMP::Core {
     }
 
     void Application::PreShutdown() {}
+
+    // The server's version gate (features/security on the server, shared/version_policy.h): our
+    // protocol and release, told every few seconds once the build check passed until we are in the
+    // world, then once more (the server kicks a joined client that told nothing within
+    // VersionPolicy::kHelloGraceSeconds). A mismatch comes back as a kick whose reason
+    // OnConnectionClosed shows.
+    void Application::SendClientVersion() {
+        if (auto *net = GetNetworkingEngine()->GetNetworkClient(); net && net->GetConnectionState() == Framework::Networking::PeerState::CONNECTED) {
+            Shared::RPC::ClientVersion message;
+            message.protocol = Shared::kProtocolVersion;
+            message.release  = AvatarMP::Version::rel;
+            net->BroadcastRPC(message);
+        }
+    }
+
+    void Application::TellVersion() {
+        using Phase      = Framework::Integrations::Client::ConnectionPhase;
+        const auto phase = GetConnectionPhase();
+        if (phase == Phase::Disconnected || phase == Phase::Connecting || phase == Phase::Authenticating) {
+            _versionSentAt  = 0;
+            _versionInWorld = false;
+            return;
+        }
+        if (phase == Phase::InGame) {
+            if (!_versionInWorld) {
+                _versionInWorld = true;
+                SendClientVersion();
+            }
+            return;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (!_versionSentAt || now - _versionSentAt >= 5000) {
+            _versionSentAt = now;
+            SendClientVersion();
+        }
+    }
 
     void Application::OnConnectionFinalized(float serverTickRate) {
         // A multiplayer session never reaches the player's save, and starts the world itself.

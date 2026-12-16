@@ -253,6 +253,11 @@ namespace AvatarMP::Core {
         ULONGLONG _animationSentAt     = 0;
         ULONGLONG _animationFullSentAt = 0;
         std::string _status;
+        // Our version told to the server (TellVersion, each frame; SendClientVersion sends it).
+        void TellVersion();
+        void SendClientVersion();
+        ULONGLONG _versionSentAt = 0;
+        bool _versionInWorld     = false;
         int _charactersTraced = 0;
         int _keyEdgesTraced   = 0;
         bool _testNpcOut      = false;
