@@ -1,4 +1,5 @@
 #include "script_api.h"
+#include "zone_policy.h"
 
 #include "core/module_support.h"
 #include "core/server.h"
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -1213,8 +1215,14 @@ namespace AvatarMP::Features::ScriptApi {
             std::lock_guard lock(gMutex);
             for (auto &[id, zone] : gZones) {
                 std::set<uint64_t> inside;
+                ZonePolicy::Shape shape;
+                shape.sphere = zone.sphere;
+                std::copy(std::begin(zone.a), std::end(zone.a), shape.a);
+                std::copy(std::begin(zone.b), std::end(zone.b), shape.b);
                 for (const auto &player : players) {
-                    if (Inside(zone, player.position)) {
+                    // Left only past a margin: on an edge, the jittering position flipped leave/enter.
+                    const float outside = ZonePolicy::OutsideDistance(shape, player.position.x, player.position.y, player.position.z);
+                    if (ZonePolicy::StaysInside(zone.inside.count(player.id) > 0, outside)) {
                         inside.insert(player.id);
                     }
                 }
