@@ -2464,6 +2464,30 @@ namespace AvatarMP::Game {
     }
 
     void RetargetServerTick() {
+        // The game rebuilt the Na'vi's (or the human's) body after the retarget was set up, with a new
+        // animation instance: the human kept copying the dead one (on joining, the Na'vi's look lands
+        // ~3 s after the human: legs blades, jerky moves, the weapon off its hand, until /character).
+        // Set up again on the new instances, as /character does.
+        {
+            static ULONGLONG checkedAt = 0;
+            const ULONGLONG now        = GetTickCount64();
+            if (now - checkedAt > 250 && gFollowTarget.load() && !gFormFollow.load()) {
+                checkedAt = now;
+                uintptr_t target = 0, source = 0;
+                {
+                    std::lock_guard lock(gMutex);
+                    target = gTargetForFollow;
+                    source = gSourceForFollow;
+                }
+                const uintptr_t sourceNow = source ? InstanceOf(source) : 0, targetNow = target ? InstanceOf(target) : 0;
+                const uintptr_t sourceWas = gSourceInstance.load(), targetWas = gTargetInstance.load();
+                if (sourceNow && targetNow && sourceWas && targetWas && (sourceNow != sourceWas || targetNow != targetWas)) {
+                    Core::Trace("retarget: animation instances replaced by the game (source %p -> %p, target %p -> %p): set up again", reinterpret_cast<void *>(sourceWas),
+                        reinterpret_cast<void *>(sourceNow), reinterpret_cast<void *>(targetWas), reinterpret_cast<void *>(targetNow));
+                    SetRetargetTest(target, source, gScale);
+                }
+            }
+        }
         const uintptr_t target = gServerTarget.load(), source = gServerSource.load();
         float at[3] {}, heading = 0.0f;
         // The Na'vi as drawn (the client agent), not our server agent: that one's heading was tens of
