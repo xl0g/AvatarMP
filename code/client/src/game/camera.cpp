@@ -65,7 +65,9 @@ namespace AvatarMP::Game {
         float gRing[kRing][16] {};
         int gRingAt = 0, gRingCount = 0;
         long long gLastProjection = 0;
-        std::atomic<int> gCameraLag {0};
+        // The camera one frame back: the presented image is drawn with it (measured 2026-12-17 on video,
+        // a turning camera: the current one put tags a frame ahead of the body, 5-45 px; one back, +-3 px).
+        std::atomic<int> gCameraLag {1};
         std::atomic<float> gCameraSpin {0.0f}; // degrees per second
 
         // --- Portrait camera ---

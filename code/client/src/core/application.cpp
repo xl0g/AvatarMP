@@ -953,8 +953,18 @@ namespace AvatarMP::Core {
                             Core::Trace("nametag: %s on the drawn body, %.2f m from the stream's position (horizontal %.2f m)", player->nickname.c_str(), glm::distance(bone, shown.position),
                                 glm::distance(glm::vec2(bone.x, bone.z), glm::vec2(shown.position.x, shown.position.z)));
                         }
-                        tag.position = bone;
-                        tag.onBody   = true;
+                        // The height: the head bone's above the root, smoothed (its two buffers average
+                        // out), so a human's tag sits on a human's head and a Na'vi's on a Na'vi's.
+                        float headRows[16] {};
+                        float &height = _nametagHeights[pose.playerId];
+                        if (Game::AgentBoneWorld(replica, "C_head", headRows) && std::isfinite(headRows[13])) {
+                            const float measured = std::clamp(headRows[13] - bone.y, 0.8f, 3.5f);
+                            height               = height > 0.0f ? height + 0.15f * (measured - height) : measured;
+                        }
+                        constexpr float kAboveHead = 0.45f;
+                        tag.position               = bone;
+                        tag.position.y += (height > 0.0f ? height : 2.75f) + kAboveHead;
+                        tag.onBody = true;
                     }
                 }
                 _nametags.push_back(tag);
@@ -1403,7 +1413,7 @@ namespace AvatarMP::Core {
         const ImVec2 screen        = ImGui::GetIO().DisplaySize;
         auto *draw                 = ImGui::GetBackgroundDrawList();
         for (const auto &tag : _nametags) {
-            const float lift = kTagHeight;
+            const float lift = tag.onBody ? 0.0f : kTagHeight; // on the body: already above its head
             const float above[3] {tag.position.x, tag.position.y + lift, tag.position.z};
             float x = 0.0f, y = 0.0f, depth = 0.0f;
             if (!Game::WorldToScreen(above, screen.x, screen.y, x, y, depth) || depth > 80.0f) {
