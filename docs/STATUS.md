@@ -46,14 +46,6 @@ The game talks to Ubisoft services, for its co-op and its account. AvatarMP must
 
 The Ubisoft Connect release runs under Proton Experimental or GE-Proton 9-20 and later, through Lutris, or Steam with Ubisoft Connect added as a non-Steam game. The Steam release needed a Proton Experimental fix in June 2024. AMD frame generation (FSR 3 / AFMF) has been reported broken or slow under Proton.
 
-### Licence
-
-The MafiaHub Framework is under the MafiaHub OSS licence. Clause 5 reads:
-
-> The use of derivative work is permitted only with the intent to contribute to the original work. It is forbidden to use the original work for personal and/or commercial use without specific prior written permission.
-
-MafiaHub's CONTRIBUTING.md also requires written permission for a custom launcher. AvatarMP builds on the Framework, so **written permission from MafiaHub is needed before this project is used or published**. No MafiaMP code is copied here, only the build setup.
-
 ## What exists
 
 - **Build.** The CMake setup and container scripts come from MafiaMP. The server builds natively on Linux against the pinned Framework SDK, using `scripts/build_linux_server.sh`. The client builds in the MSVC/Wine container, using `scripts/build_windows_container.sh AvatarMPClient Release`. The prebuilt Windows SDK needs MSVC 19.51, which is newer than the container's 19.44, so the container builds the Framework from a checkout in `_external/framework`.

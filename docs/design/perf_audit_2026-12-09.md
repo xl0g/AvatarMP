@@ -2,7 +2,7 @@
 
 Read-only review of main-work at f341e1a plus the uncommitted working tree (retarget.cpp +844 lines,
 session_guard.cpp +116). Line numbers are from the working tree. Paths are relative to `code/client/src`
-unless they start with `code/server`. Nothing below changes the user-verified human retarget defaults
+unless they start with `code/server`. Nothing below changes the verified human retarget defaults
 (minimal retarget, arm-only IK, spread 0.10, roottrans).
 
 ## What the 5 s profile measures
@@ -174,7 +174,7 @@ All of these default off. "Cost when off" is what still runs per call.
 | `wbone`, `hidetail`, `keepweapon`, `npcweapon`, `thighroll`, `lift`, `outfit` | ApplyAfterGraph | a load each per target evaluation; `keptWeapon` is an empty std::vector, no allocation |
 | `simprobe` / `simskip` | SimUpdateHook | hooked only on first use |
 | `rebuild`, `bendfix` | RebuildDrawn, RetargetAfterUpdate | 1 load per frame for the target |
-| Retarget modes 0-4 and `gDebugBone` | WorldRetarget, EvalHook | only the user-verified mode 5 is in use; the mode branches cost a compare per bone |
+| Retarget modes 0-4 and `gDebugBone` | WorldRetarget, EvalHook | only the verified mode 5 is in use; the mode branches cost a compare per bone |
 
 ### Removed 2026-12-10 (after the weaponattach path was verified, b5f6aab)
 
