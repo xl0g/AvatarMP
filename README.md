@@ -4,6 +4,8 @@ A multiplayer mod for Avatar: Frontiers of Pandora, built on the MafiaHub Framew
 
 Early work: see [docs/STATUS.md](docs/STATUS.md) for what exists, what the game puts in the way and the next steps.
 
+Community: join the [AvatarMP Discord](https://discord.gg/3sqG34nR6e).
+
 ## Layout
 
 - `code/client` – `AvatarMPClient.dll`, loaded into the game; starts the Framework client on the game's D3D12 swap chain
