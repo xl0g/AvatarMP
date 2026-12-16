@@ -333,7 +333,7 @@ original, overwrite `D` from what the world draws:
 
 ## 4. Next steps (ordered)
 
-"Live" means the user does something in game with a trace on; the agent reads the trace. "Build" means it
+"Live" means it is found by doing it in game with a trace on and reading the trace. "Build" means it
 can be written directly. Rule for every step: **the client asks, the server decides, and the game mirrors
 the server.** A gain is accepted only from a source the server knows: a node it tracks, an NPC it killed, a
 recipe it checked, or an admin `/give`.

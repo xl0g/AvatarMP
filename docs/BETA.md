@@ -105,4 +105,3 @@ again, 1 failed). `--snapshot file.bmp` draws the window with sample content.
 - Testers on Linux (Proton) also need the DLL overrides `scripts/deploy_game.sh --registry` sets
   (dinput8, d3dcompiler_47 and the C++ runtime native first; without d3dcompiler_47 the F6 panel crashes the game); Windows needs nothing.
 - Multiplayer sessions never write the tester's save (`session_guard.cpp`).
-- Releasing AvatarMP requires MafiaHub's written permission (Framework licence, clause 5).
