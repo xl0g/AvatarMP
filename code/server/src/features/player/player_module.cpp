@@ -9,6 +9,7 @@
 #include "features/security/server_player.h"
 
 #include "shared/rpc/animation_state.h"
+#include "shared/rpc/client_version.h"
 #include "shared/rpc/set_look.h"
 
 #include <logging/logger.h>
@@ -56,6 +57,10 @@ namespace AvatarMP::Features::Player {
         // the tick thread (PostToTick).
         using Framework::Networking::Sender;
         if (auto *net = _server.GetNetworkingEngine()->GetNetworkServer()) {
+            // The client's build, told before and after it joins: the version gate (SecurityModule).
+            net->RegisterRPC<Shared::RPC::ClientVersion>([this](const Shared::RPC::ClientVersion &payload, Sender sender, EntityWorld &) {
+                _server.GetSecurity().OnClientVersion(sender.Guid(), {payload.protocol, payload.release});
+            });
             net->RegisterRPC<Shared::RPC::AnimationState>([this, net](const Shared::RPC::AnimationState &payload, Sender sender, EntityWorld &) {
                 const uint64_t senderId = sender.Avatar();
                 if (!senderId || payload.data.empty()) {

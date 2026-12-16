@@ -3,7 +3,9 @@
 #include "core/module_support.h"
 #include "core/server.h"
 
+#include "shared/protocol_version.h"
 #include "shared/rpc/damage.h"
+#include "shared/version.h"
 
 #include <logging/logger.h>
 #include <networking/connection.h>
@@ -40,7 +42,8 @@ namespace AvatarMP::Features::Security {
         if (now - _readAt < std::chrono::seconds(1)) {
             return;
         }
-        _readAt           = now;
+        _readAt = now;
+        CheckClientBuilds(now);
         const auto config = _server.GetModConfig();
         _movementMode.store(ModeOf(config.Get<std::string>("movement_check")), std::memory_order_relaxed);
         _healthMode.store(ModeOf(config.Get<std::string>("health_check")), std::memory_order_relaxed);
@@ -65,13 +68,78 @@ namespace AvatarMP::Features::Security {
         std::lock_guard lock(_mutex);
         _accounts[avatarId] = {guid, accountId, nickname};
         _connections[guid]  = Connection {};
+        auto &build         = _builds[guid];
+        build.joined        = true;
+        build.seenAt        = Clock::now();
     }
 
     void SecurityModule::OnPlayerDisconnect(MafiaNet::PeerGuid guid) {
         std::lock_guard lock(_mutex);
         _connections.erase(guid);
+        _builds.erase(guid);
         std::erase_if(_accounts, [&](const auto &entry) {
             return entry.second.guid == guid;
+        });
+    }
+
+    Shared::VersionPolicy::PeerVersion SecurityModule::ServerVersion() {
+        return {Shared::kProtocolVersion, AvatarMP::Version::rel};
+    }
+
+    void SecurityModule::OnClientVersion(MafiaNet::PeerGuid guid, const Shared::VersionPolicy::PeerVersion &version) {
+        const auto refusal = Shared::VersionPolicy::Refusal(ServerVersion(), version);
+        {
+            std::lock_guard lock(_mutex);
+            auto &build = _builds[guid];
+            if (build.refused) {
+                return;
+            }
+            const bool first = !build.told;
+            build.told       = version;
+            build.refused    = refusal.has_value();
+            if (!build.joined) {
+                build.seenAt = Clock::now();
+            }
+            if (first && !refusal) {
+                Framework::Logging::GetLogger("Security")->info("Connection {} runs {}", static_cast<uint64_t>(guid), Shared::VersionPolicy::Describe(version));
+            }
+        }
+        if (refusal) {
+            RefuseBuild(guid, *refusal);
+        }
+    }
+
+    void SecurityModule::CheckClientBuilds(Clock::time_point now) {
+        const auto grace = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(Shared::VersionPolicy::kHelloGraceSeconds));
+        std::vector<MafiaNet::PeerGuid> silent;
+        {
+            std::lock_guard lock(_mutex);
+            for (auto it = _builds.begin(); it != _builds.end();) {
+                auto &build = it->second;
+                if (build.joined && !build.told && !build.refused && now - build.seenAt > grace) {
+                    build.refused = true;
+                    silent.push_back(it->first);
+                }
+                // A version told by a connection that never joined (it left while loading): forgotten.
+                if (!build.joined && now - build.seenAt > std::chrono::minutes(10)) {
+                    it = _builds.erase(it);
+                    continue;
+                }
+                ++it;
+            }
+        }
+        const auto reason = Shared::VersionPolicy::Refusal(ServerVersion(), std::nullopt);
+        for (const auto guid : silent) {
+            RefuseBuild(guid, reason.value_or("Your AvatarMP version does not match the server's."));
+        }
+    }
+
+    void SecurityModule::RefuseBuild(MafiaNet::PeerGuid guid, const std::string &reason) {
+        Framework::Logging::GetLogger("Security")->warn("Connection {} refused: {}", static_cast<uint64_t>(guid), reason);
+        _server.PostToTick([this, guid, reason]() {
+            if (auto *net = _server.GetNetworkingEngine()->GetNetworkServer()) {
+                net->KickPlayer(MafiaNet::ToGuid(guid), Framework::Networking::DisconnectionReason::KICKED_CUSTOM, reason);
+            }
         });
     }
 

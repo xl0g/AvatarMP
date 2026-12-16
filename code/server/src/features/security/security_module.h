@@ -3,6 +3,8 @@
 #include "health_authority.h"
 #include "security_policy.h"
 
+#include "shared/version_policy.h"
+
 #include <mafianet/types.h>
 
 #include <array>
@@ -11,6 +13,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,8 +28,9 @@ namespace Framework::Networking::Replication {
 namespace AvatarMP::Features::Security {
     // Who may do what (server.json "admins" and "editors", by the proven accountId, never the
     // nickname), how much each connection may send (a token bucket per client -> server message kind,
-    // a kick on sustained abuse), and the server's own moves of a player (teleports, heals) that the
-    // movement and health checks of ServerPlayer let through.
+    // a kick on sustained abuse), which client builds may play (the version gate: a client of another
+    // AvatarMP protocol is kicked with a message to update), and the server's own moves of a player
+    // (teleports, heals) that the movement and health checks of ServerPlayer let through.
     //
     // Threads: any. The state is behind one mutex, never held across a call into the world or the
     // network; config values are re-read on the tick thread (Update) into atomics.
@@ -46,6 +50,12 @@ namespace AvatarMP::Features::Security {
         // Packet thread.
         void OnPlayerConnect(uint64_t avatarId, MafiaNet::PeerGuid guid, const std::string &accountId, const std::string &nickname);
         void OnPlayerDisconnect(MafiaNet::PeerGuid guid);
+        // Packet thread: the client told its build (Shared::RPC::ClientVersion), before or after it
+        // joined. Another protocol is kicked at once; a joined client that tells nothing within
+        // VersionPolicy::kHelloGraceSeconds is kicked by Update (it predates the check).
+        void OnClientVersion(MafiaNet::PeerGuid guid, const Shared::VersionPolicy::PeerVersion &version);
+        // This server's own build, as the version gate compares it.
+        static Shared::VersionPolicy::PeerVersion ServerVersion();
 
         // The proven account of an avatar ("" when unknown: the bot, replays).
         std::string AccountOf(uint64_t avatarId) const;
@@ -95,6 +105,12 @@ namespace AvatarMP::Features::Security {
             AbuseWindow abuse;
             bool kicked              = false;
         };
+        struct ClientBuild {
+            std::optional<Shared::VersionPolicy::PeerVersion> told;
+            std::chrono::steady_clock::time_point seenAt {};
+            bool joined  = false;
+            bool refused = false;
+        };
         struct Account {
             MafiaNet::PeerGuid guid = MafiaNet::UNASSIGNED_PEER_GUID;
             std::string accountId;
@@ -103,12 +119,16 @@ namespace AvatarMP::Features::Security {
         // Under _mutex: counts a dropped message, logs, and says whether to kick.
         bool Dropped(MafiaNet::PeerGuid guid, Connection &connection, Budget budget, const char *why);
         void Kick(MafiaNet::PeerGuid guid, const std::string &reason);
+        void RefuseBuild(MafiaNet::PeerGuid guid, const std::string &reason);
+        // Tick thread, from Update: joined clients past the grace without a version, kicked.
+        void CheckClientBuilds(std::chrono::steady_clock::time_point now);
         bool Listed(const char *key, const std::string &accountId) const;
 
         Server &_server;
         mutable std::mutex _mutex;
         std::map<MafiaNet::PeerGuid, Connection> _connections;
         std::map<uint64_t, Account> _accounts; // by avatar id
+        std::map<MafiaNet::PeerGuid, ClientBuild> _builds;
         std::map<uint64_t, std::chrono::steady_clock::time_point> _teleportGrants, _healGrants;
 
         std::atomic<CheckMode> _movementMode {CheckMode::Log};
