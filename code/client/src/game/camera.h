@@ -7,6 +7,11 @@ namespace AvatarMP::Game {
     // Projects a world position (y up) to pixels on a `width` x `height` screen with the game's
     // world-to-clip matrix. False when the point is behind the camera or no matrix is known yet.
     // `depth` is the distance along the camera's forward axis.
+    // Test switch (retarget switch camlag0..camlag3 on): overlay projections with the camera of that many
+    // drawn frames back (0: the camera the game holds now, the old way).
+    void SetCameraLag(int frames);
+    // Test switch (retarget switch camspin<deg/s> on|off): the portrait camera orbits by itself.
+    void SetCameraSpin(float degreesPerSecond);
     bool WorldToScreen(const float position[3], float width, float height, float &x, float &y, float &depth);
 
     // The game's world-to-view and projection matrices (row-major, row vectors, D3D clip space:

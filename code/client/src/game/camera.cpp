@@ -11,6 +11,7 @@
 
 #include <MinHook.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -57,6 +58,16 @@ namespace AvatarMP::Game {
                 return false;
             }
         }
+        // Overlay projections: one view-projection per drawn frame, kept a few frames (SetCameraLag).
+        std::atomic<uint32_t> gDrawFresh {0}, gDrawStale {0};
+        ULONGLONG gStatsAt = 0;
+        constexpr int kRing = 4;
+        float gRing[kRing][16] {};
+        int gRingAt = 0, gRingCount = 0;
+        long long gLastProjection = 0;
+        std::atomic<int> gCameraLag {0};
+        std::atomic<float> gCameraSpin {0.0f}; // degrees per second
+
         // --- Portrait camera ---
 
         constexpr uintptr_t kUpdateClientViewRva = 0x3680CA0;
@@ -145,6 +156,13 @@ namespace AvatarMP::Game {
                 if (!gPortrait.on) {
                     return;
                 }
+                // Test: the portrait camera turning by itself (SetCameraSpin), to watch overlays follow a turning camera.
+                static ULONGLONG spunAt = 0;
+                const ULONGLONG now     = GetTickCount64();
+                if (const float spin = gCameraSpin.load(std::memory_order_relaxed); spin != 0.0f && spunAt) {
+                    gPortrait.orbit = std::remainder(gPortrait.orbit + spin * 0.0174533f * static_cast<float>(now - spunAt) / 1000.0f, 6.2831853f);
+                }
+                spunAt = now;
                 p = gPortrait;
             }
             LocalPlayerState local;
@@ -294,6 +312,16 @@ namespace AvatarMP::Game {
         }
     }
 
+    void SetCameraLag(int frames) {
+        gCameraLag = std::clamp(frames, 0, 3);
+        Core::Trace("camera: projections use the camera %d frame(s) back", gCameraLag.load());
+    }
+
+    void SetCameraSpin(float degreesPerSecond) {
+        gCameraSpin = degreesPerSecond;
+        Core::Trace("camera: portrait spin %.0f deg/s", degreesPerSecond);
+    }
+
     bool InitCamera() {
         const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         const uintptr_t fn   = FindPattern("48 8B C4 48 89 58 08 48 89 70 10 57 48 81 EC A0 00 00 00 0F 29 70 E8 48 8B F1 0F 29 78 D8 48 8D");
@@ -329,15 +357,41 @@ namespace AvatarMP::Game {
         if (!gClientView) {
             return false;
         }
-        float fresh[16];
-        if (CopyMatrix(fresh)) {
-            std::memcpy(gMatrix, fresh, sizeof(gMatrix));
-            gHasMatrix = true;
+        // One matrix per drawn frame (the overlay's projections of a frame come within microseconds;
+        // a gap over 4 ms starts the next frame), kept for a few frames: the image being presented may
+        // have been rendered with the camera of an earlier frame than the one the game holds now.
+        {
+            LARGE_INTEGER now, freq;
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&freq);
+            if (now.QuadPart - gLastProjection > freq.QuadPart / 250 || !gHasMatrix) {
+                float fresh[16];
+                if (CopyMatrix(fresh)) {
+                    std::memcpy(gMatrix, fresh, sizeof(gMatrix));
+                    gHasMatrix = true;
+                    ++gDrawFresh;
+                }
+                else {
+                    ++gDrawStale;
+                }
+                if (gHasMatrix) {
+                    gRingAt = (gRingAt + 1) % kRing;
+                    std::memcpy(gRing[gRingAt], gMatrix, sizeof(gMatrix));
+                    gRingCount = std::min(gRingCount + 1, kRing);
+                }
+            }
+            gLastProjection = now.QuadPart;
         }
         if (!gHasMatrix) {
             return false;
         }
-        const float *m = gMatrix;
+        const int lag  = std::min(gCameraLag.load(std::memory_order_relaxed), gRingCount - 1);
+        const float *m = gRing[(gRingAt + kRing - std::max(lag, 0)) % kRing];
+        if (const ULONGLONG now = GetTickCount64(); now - gStatsAt >= 5000) {
+            gStatsAt = now;
+            Core::Trace("camera: in 5 s, %u frames read the view fresh, %u kept an older one (view dirty); projections use the camera %d frame(s) back",
+                gDrawFresh.exchange(0), gDrawStale.exchange(0), gCameraLag.load());
+        }
         const float px = position[0], py = position[1], pz = position[2];
         const float cx = px * m[0] + py * m[4] + pz * m[8] + m[12];
         const float cy = px * m[1] + py * m[5] + pz * m[9] + m[13];

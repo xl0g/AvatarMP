@@ -1158,6 +1158,27 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 Game::SetPortraitCamera(on, d, h, x, l, o);
                 Out("  portrait camera %s", on ? "on" : "off");
             }
+            else if (cmd == "boneproj") {
+                // boneproj <agent> [bone]: an agent's bone in the world and where the overlay projects it
+                // (screen 1920x1080 units), as the nametags do (test: does either jump between frames).
+                uint64_t agent = 0;
+                if (words.size() < 2 || !eval(1, &agent)) {
+                    Out("error: boneproj <agent> [bone]");
+                }
+                else {
+                    float w[16] {};
+                    const char *bone = words.size() > 2 ? words[2].c_str() : "C_head";
+                    if (!Game::AgentBoneWorld(static_cast<uintptr_t>(agent), bone, w)) {
+                        Out("  no bone");
+                    }
+                    else {
+                        float x = 0, y = 0, depth = 0;
+                        const float at[3] {w[12], w[13] + 0.5f, w[14]};
+                        const bool on = Game::WorldToScreen(at, 1920.0f, 1080.0f, x, y, depth);
+                        Out("  %.3f %.3f %.3f screen %.1f %.1f %d", w[12], w[13], w[14], x, y, on ? 1 : 0);
+                    }
+                }
+            }
             else if (cmd == "lookat") {
                 // lookat <x y z> [distance height yaw] | lookat off: the camera on a world point (game/camera.h).
                 if (words.size() >= 4) {

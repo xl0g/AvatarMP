@@ -1,6 +1,7 @@
 #include <utils/safe_win32.h>
 
 #include "retarget.h"
+#include "camera.h"
 
 #include "human_camera.h"
 #include "human_look.h"
@@ -2705,6 +2706,12 @@ namespace AvatarMP::Game {
     void SetRetargetSwitch(const char *name, bool on) {
         if (std::strcmp(name, "server") == 0) {
             gServerFollow = on;
+        }
+        else if (std::strncmp(name, "camspin", 7) == 0) {
+            SetCameraSpin(on ? static_cast<float>(std::atof(name + 7)) : 0.0f);
+        }
+        else if (std::strncmp(name, "camlag", 6) == 0) {
+            SetCameraLag(on ? std::atoi(name + 6) : 0);
         }
         else if (std::strcmp(name, "formpilot") == 0) {
             gFormPilot = on;

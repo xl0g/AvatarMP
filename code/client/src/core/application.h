@@ -127,7 +127,7 @@ namespace AvatarMP::Core {
             glm::vec3 position;
             float healthPercent = -1.0f; // none when negative
             uint64_t owner      = 0;     // their peer GUID: the voice speaker id
-            bool onHead         = false; // position is above the drawn body's head bone (else the stream's feet)
+            bool onBody         = false; // position is the drawn body's root (else the stream's)
         };
         ULONGLONG _nametagTraceAt = 0;
         std::vector<Nametag> _nametags;
