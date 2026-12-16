@@ -19,7 +19,7 @@ namespace AvatarMP::Features::ScriptApi {
     //   Players  all, get, byAccount, byName, getName, getPosition, getHeading, getHealth, isAlive,
     //            teleport, heal, revive, respawn, kill, damage, setHealth, giveWeapon, giveAmmo, giveItems,
     //            setTeam, getTeam, inTeam, setForm, getForm (docs/design/forms.md)
-    //   World    spawnProp, removeProp, moveProp, getProp, attachProp/detachProp (carried by a player),
+    //   World    spawnProp, removeProp, moveProp, getProp,
     //            setTime, setWeather, setPopulation
     //   Zones    sphere, box, remove, contains, players
     //   UI       notify, centerMessage, showText, hideText, timer, marker, removeMarker, scoreboard,

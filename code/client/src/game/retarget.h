@@ -47,7 +47,7 @@ namespace AvatarMP::Game {
     void SetFormFollowLift(float metres);
     // Main thread: a client agent's bone in the world, a row-vector 4x4 (rows 0-2 its axes, row 3 its
     // position, absolute); the agent's root when `bone` is empty or not in its skeleton. Our own Na'vi
-    // stands for the human we play (SetRetargetFollow). False when it is not read (World.attachProp).
+    // stands for the human we play (SetRetargetFollow). False when it is not read.
     bool AgentBoneWorld(uintptr_t agent, const char *bone, float world[16]);
     // A client agent's drawn height (metres, highest bone minus lowest; 0 when its pose is not read).
     float DrawnHeight(uintptr_t agent);

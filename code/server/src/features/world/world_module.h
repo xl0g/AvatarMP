@@ -10,8 +10,6 @@
 
 #include <mafianet/types.h>
 
-#include "shared/features/world/world_prop_entity.h"
-
 namespace AvatarMP {
     class Server;
 }
@@ -58,12 +56,6 @@ namespace AvatarMP::Features::World {
         uint64_t SpawnScriptedProp(const std::string &name, const float position[3], float heading, float scale);
         bool RemoveScriptedProp(uint64_t id);
         bool MoveScriptedProp(uint64_t id, const float position[3], float heading);
-        // Tick thread, World.attachProp/detachProp: the prop carried by a player (each client places it on the
-        // carrier's bone), or put down at that place (attach.target 0). Both a new revision. Follow keeps a
-        // carried prop's entity on its carrier, for streaming (no revision: the clients place it themselves).
-        bool AttachScriptedProp(uint64_t id, const Shared::Entities::PropAttachment &attach);
-        bool DetachScriptedProp(uint64_t id, const float position[3], float heading);
-        bool FollowScriptedProp(uint64_t id, const float position[3]);
         // Tick thread: called once each time a server NPC dies (its entity id).
         std::function<void(uint64_t)> onNpcDied;
 

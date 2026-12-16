@@ -5,13 +5,9 @@
 #include "core/checks.h"
 #include "core/crash.h"
 #include "core/trace.h"
-#include "game/local_player.h"
-#include "game/player_clone.h"
 #include "game/pvp.h"
-#include "game/retarget.h"
 #include "game/weapons.h"
 
-#include "shared/features/player/player_entity.h"
 #include "shared/features/world/world_npc_entity.h"
 #include "shared/features/world/world_prop_entity.h"
 
@@ -21,7 +17,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <networking/replication/client_entities.h>
 
 namespace AvatarMP::Features::World {
@@ -36,59 +31,6 @@ namespace AvatarMP::Features::World {
             QueryPerformanceCounter(&c);
             return static_cast<double>(c.QuadPart) / static_cast<double>(f.QuadPart);
         }
-
-        // A carried prop (World.attachProp) made again where its carrier's bone has it: when it moved this far
-        // or turned this much (largest change of a rotation row entry), at most this often. The game knows no
-        // move for a spawned prop (docs/design/scripting_api.md 3): each placement is a despawn and a spawn.
-        constexpr float kCarriedStep    = 0.15f;
-        constexpr float kCarriedTurn    = 0.10f;
-        constexpr uint64_t kCarriedMs   = 100;
-
-        // Main thread: where the carrier's game character has the prop this frame (row-vector rotation rows
-        // times the scale, and position), from the bone and the offset in its axes. False when the carrier's
-        // character is not drawn here.
-        bool PlaceCarried(const Shared::Entities::PropAttachment &attach, uint64_t localId, float scale, float position[3], float rows[9]) {
-            uintptr_t agent = 0;
-            if (attach.target == localId) {
-                Game::LocalPlayerState local;
-                agent = Game::ReadLocalPlayer(local) ? local.entity : 0;
-            }
-            else {
-                uint64_t age = 0;
-                agent        = Game::ReplicaOfPlayer(attach.target, &age);
-                agent        = age < 1000 ? agent : 0;
-            }
-            char bone[Shared::Entities::PropAttachment::kMaxBone + 1] {};
-            std::memcpy(bone, attach.bone, Shared::Entities::PropAttachment::kMaxBone);
-            float world[16] {};
-            if (!agent || !Game::AgentBoneWorld(agent, bone, world)) {
-                return false;
-            }
-            // The offset in the bone's axes: rows O (its rotation) and its translation, times the bone's world.
-            glm::quat q(attach.rotation[3], attach.rotation[0], attach.rotation[1], attach.rotation[2]);
-            q                 = glm::length(q) > 0.5f ? glm::normalize(q) : glm::identity<glm::quat>();
-            const glm::mat3 o = glm::mat3_cast(q);
-            // Bone axes, unit and square (a spawn matrix must not be skewed).
-            glm::vec3 ax(world[0], world[1], world[2]), ay(world[4], world[5], world[6]);
-            if (glm::length(ax) < 1e-4f || glm::length(ay) < 1e-4f) {
-                return false;
-            }
-            ax           = glm::normalize(ax);
-            ay           = glm::normalize(ay - ax * glm::dot(ax, ay));
-            const glm::vec3 az = glm::cross(ax, ay);
-            const glm::vec3 axes[3] {ax, ay, az};
-            for (int k = 0; k < 3; ++k) {
-                position[k] = world[12 + k] + attach.offset[0] * axes[0][k] + attach.offset[1] * axes[1][k] + attach.offset[2] * axes[2][k];
-            }
-            for (int i = 0; i < 3; ++i) {
-                // Row i of O (glm's column i holds where axis i goes) in the bone's axes.
-                const glm::vec3 row = o[i][0] * axes[0] + o[i][1] * axes[1] + o[i][2] * axes[2];
-                for (int j = 0; j < 3; ++j) {
-                    rows[i * 3 + j] = row[j] * scale;
-                }
-            }
-            return std::isfinite(position[0]) && std::isfinite(position[1]) && std::isfinite(position[2]);
-        }
     } // namespace
 
     void WorldService::Sync() {
@@ -101,13 +43,6 @@ namespace AvatarMP::Features::World {
         }
         if (auto *replication = Framework::CoreModules::GetReplication()) {
             const Framework::Networking::Replication::ClientEntities entities(*replication);
-            // Our own avatar's id (a prop we carry is placed on our own character).
-            uint64_t localId = 0;
-            entities.ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
-                if (!localId && entity->ownerGUID == replication->GetMyGUID() && dynamic_cast<Shared::Entities::PlayerEntity *>(entity)) {
-                    localId = entity->GetNetworkID();
-                }
-            });
             entities.ForEachEntity([&](Framework::Networking::Replication::NetworkEntity *entity) {
                 if (auto *prop = dynamic_cast<Shared::Entities::WorldPropEntity *>(entity)) {
                     if (!prop->name.empty()) {
@@ -131,10 +66,6 @@ namespace AvatarMP::Features::World {
                         w.position[0] = prop->position.x;
                         w.position[1] = prop->position.y;
                         w.position[2] = prop->position.z;
-                        w.carried     = prop->attach.target != 0;
-                        if (w.carried) {
-                            PlaceCarried(prop->attach, localId, prop->scale, w.position, w.rows);
-                        }
                     }
                     return;
                 }
@@ -248,30 +179,6 @@ namespace AvatarMP::Features::World {
                     made.madeAt = ms;
                 }
             }
-        }
-        // Carried props made again on their carrier's bone when it moved (kCarried*), at most one a tick.
-        for (auto &[id, made] : _spawnedProps) {
-            const auto w = wanted.find(id);
-            if (w == wanted.end() || !w->second.carried || w->second.revision != made.revision || !(made.uid[0] || made.uid[1]) || ms - made.madeAt < kCarriedMs || id == preview.id) {
-                continue;
-            }
-            const float dx = made.position[0] - w->second.position[0], dy = made.position[1] - w->second.position[1], dz = made.position[2] - w->second.position[2];
-            float turned   = 0.0f;
-            for (int i = 0; i < 9; ++i) {
-                turned = std::max(turned, std::abs(made.rows[i] - w->second.rows[i]));
-            }
-            if (dx * dx + dy * dy + dz * dz < kCarriedStep * kCarriedStep && turned < kCarriedTurn) {
-                continue;
-            }
-            Core::Crumb("server prop carried", id);
-            Game::DespawnProp(made.uid);
-            made.uid[0] = made.uid[1] = 0;
-            Game::SpawnPropRows(w->second.name, w->second.position, w->second.rows, made.uid);
-            std::copy(std::begin(w->second.position), std::end(w->second.position), std::begin(made.position));
-            std::copy(std::begin(w->second.rows), std::end(w->second.rows), std::begin(made.rows));
-            made.madeAt  = ms;
-            made.triedAt = ms;
-            break;
         }
         for (auto it = _spawnedProps.begin(); it != _spawnedProps.end();) {
             const auto w = wanted.find(it->first);

@@ -70,17 +70,6 @@ namespace AvatarMP::Features::ScriptApi {
         // Props: script id -> entity id (0 until made on the tick thread), like World.spawnNpc.
         std::atomic<uint64_t> gNextProp {1};
         std::map<uint64_t, uint64_t> gPropEntity;
-        // Props carried by a player (World.attachProp): script id -> carrier, under gMutex, used on the tick
-        // thread. Put down where the carrier was last seen when they die, leave, or detachProp says so.
-        struct Carried {
-            uint64_t player = 0;
-            glm::vec3 last {};       // the carrier's last position
-            float heading = 0.0f;    // and heading
-            glm::vec3 followed {};   // where the entity was last put (streaming)
-            float lift = 0.0f;       // fallback height of the bone above the carrier's feet
-            glm::vec3 offset {};
-        };
-        std::map<uint64_t, Carried> gCarried;
 
         // --- Script values ---
 
@@ -822,7 +811,6 @@ namespace AvatarMP::Features::ScriptApi {
                     gWorld->RemoveScriptedProp(it->second);
                 }
                 gPropEntity.erase(it);
-                gCarried.erase(prop);
             });
             args.GetReturnValue().Set(true);
         }
@@ -852,7 +840,7 @@ namespace AvatarMP::Features::ScriptApi {
             args.GetReturnValue().Set(true);
         }
 
-        // World.getProp(prop) -> {name, position, heading, scale, attachedTo} or null (unknown or not made yet).
+        // World.getProp(prop) -> {name, position, heading, scale} or null (unknown or not made yet).
         void GetProp(const v8::FunctionCallbackInfo<v8::Value> &args) {
             v8::Isolate *isolate = args.GetIsolate();
             args.GetReturnValue().SetNull();
@@ -870,12 +858,6 @@ namespace AvatarMP::Features::ScriptApi {
             std::string name;
             glm::vec3 position {};
             float heading = 0.0f, scale = 1.0f;
-            uint64_t carrier = 0;
-            {
-                std::lock_guard lock(gMutex);
-                const auto carried = gCarried.find(prop);
-                carrier            = carried != gCarried.end() ? carried->second.player : 0;
-            }
             {
                 const auto entityRef = replication->GetWorld().Read<Shared::Entities::WorldPropEntity>(entity);
                 if (!entityRef) {
@@ -892,153 +874,7 @@ namespace AvatarMP::Features::ScriptApi {
             out->Set(context, Str(isolate, "position"), Vec(isolate, position.x, position.y, position.z)).Check();
             out->Set(context, Str(isolate, "heading"), v8::Number::New(isolate, heading)).Check();
             out->Set(context, Str(isolate, "scale"), v8::Number::New(isolate, scale)).Check();
-            out->Set(context, Str(isolate, "attachedTo"), carrier ? Wrap(isolate, carrier) : v8::Null(isolate).As<v8::Value>()).Check();
             args.GetReturnValue().Set(out);
-        }
-
-        // A quaternion [x, y, z, w] or {x, y, z, w}, normalised.
-        bool Quaternion(v8::Isolate *isolate, v8::Local<v8::Value> value, float out[4]) {
-            auto context = isolate->GetCurrentContext();
-            static constexpr const char *kNames[4] {"x", "y", "z", "w"};
-            float length = 0.0f;
-            for (int i = 0; i < 4; ++i) {
-                v8::Local<v8::Value> v;
-                const bool got = value->IsArray() ? value.As<v8::Array>()->Get(context, i).ToLocal(&v)
-                               : value->IsObject() ? value.As<v8::Object>()->Get(context, Str(isolate, kNames[i])).ToLocal(&v)
-                                                   : false;
-                double d = 0.0;
-                if (!got || !Number(isolate, v, d)) {
-                    return false;
-                }
-                out[i] = static_cast<float>(d);
-                length += out[i] * out[i];
-            }
-            length = std::sqrt(length);
-            if (length < 1e-4f) {
-                return false;
-            }
-            for (int i = 0; i < 4; ++i) {
-                out[i] /= length;
-            }
-            return true;
-        }
-
-        // Tick thread, under gMutex: the carried prop put down there (its entity a new revision, not carried).
-        void PutDown(uint64_t prop, const glm::vec3 &at, float heading) {
-            const auto entity = gPropEntity.find(prop);
-            if (entity != gPropEntity.end() && entity->second) {
-                const float position[3] {at.x, at.y, at.z};
-                gWorld->DetachScriptedProp(entity->second, position, heading);
-            }
-            gCarried.erase(prop);
-        }
-
-        // World.attachProp(prop, player, bone?, offset?): the prop carried by that player, each game placing
-        // its copy on the player's character at that bone (a skeleton bone name such as "C_spine_04"; the
-        // character's root when empty or not in its skeleton). offset: [x, y, z] or {position: [x, y, z],
-        // rotation: [x, y, z, w]}, in the bone's axes. Put down where the player is when they die or leave.
-        void AttachProp(const v8::FunctionCallbackInfo<v8::Value> &args) {
-            v8::Isolate *isolate = args.GetIsolate();
-            Shared::Entities::PropAttachment attach;
-            const char *usage = "World.attachProp: expected (prop, player, bone?, [x, y, z] | {position, rotation}?)";
-            if (args.Length() < 2) {
-                Throw(isolate, usage);
-                return;
-            }
-            if (args.Length() > 2 && !args[2]->IsNullOrUndefined()) {
-                if (!args[2]->IsString()) {
-                    Throw(isolate, usage);
-                    return;
-                }
-                const std::string bone = Text(isolate, args[2]);
-                if (bone.size() > Shared::Entities::PropAttachment::kMaxBone) {
-                    Throw(isolate, "World.attachProp: bone name too long");
-                    return;
-                }
-                std::memcpy(attach.bone, bone.data(), bone.size());
-            }
-            if (args.Length() > 3 && !args[3]->IsNullOrUndefined()) {
-                const auto offset = args[3];
-                bool ok           = true;
-                if (offset->IsArray()) {
-                    ok = Position(isolate, offset, attach.offset);
-                }
-                else if (offset->IsObject()) {
-                    auto context = isolate->GetCurrentContext();
-                    v8::Local<v8::Value> position, rotation;
-                    if (offset.As<v8::Object>()->Get(context, Str(isolate, "position")).ToLocal(&position) && !position->IsUndefined()) {
-                        ok = Position(isolate, position, attach.offset);
-                    }
-                    if (ok && offset.As<v8::Object>()->Get(context, Str(isolate, "rotation")).ToLocal(&rotation) && !rotation->IsUndefined()) {
-                        ok = Quaternion(isolate, rotation, attach.rotation);
-                    }
-                }
-                else {
-                    ok = false;
-                }
-                if (!ok || std::fabs(attach.offset[0]) > 10.0f || std::fabs(attach.offset[1]) > 10.0f || std::fabs(attach.offset[2]) > 10.0f) {
-                    Throw(isolate, "World.attachProp: offset must be [x, y, z] (within 10 m) or {position: [x, y, z], rotation: [x, y, z, w]}");
-                    return;
-                }
-            }
-            const uint64_t prop   = PropOf(isolate, args);
-            const uint64_t player = IdOf(isolate, args[1]);
-            const auto carrier    = ReadPlayer(player);
-            if (!prop || !carrier || !gServer || !gWorld) {
-                args.GetReturnValue().Set(false);
-                return;
-            }
-            attach.target = player;
-            gServer->PostToTick([prop, attach] {
-                const auto carrier = ReadPlayer(attach.target);
-                std::lock_guard lock(gMutex);
-                const auto entity = gPropEntity.find(prop);
-                if (!carrier || entity == gPropEntity.end() || !entity->second || !gWorld->AttachScriptedProp(entity->second, attach)) {
-                    return; // the carrier left, or the prop is gone or was refused
-                }
-                Carried &carried = gCarried[prop];
-                carried.player   = attach.target;
-                carried.last     = carrier->position;
-                carried.heading  = carrier->heading;
-                carried.followed = glm::vec3(1.0e9f);
-                carried.lift     = attach.bone[0] ? 1.2f : 0.0f;
-                carried.offset   = glm::vec3(attach.offset[0], attach.offset[1], attach.offset[2]);
-            });
-            args.GetReturnValue().Set(true);
-        }
-
-        // World.detachProp(prop, [x, y, z]?, heading?): put down there, else where its carrier is.
-        void DetachProp(const v8::FunctionCallbackInfo<v8::Value> &args) {
-            v8::Isolate *isolate = args.GetIsolate();
-            float at[3] {};
-            double heading = 0.0;
-            const bool placed = args.Length() > 1 && !args[1]->IsNullOrUndefined();
-            if ((placed && !Position(isolate, args[1], at)) || (args.Length() > 2 && !args[2]->IsNullOrUndefined() && !Number(isolate, args[2], heading))) {
-                Throw(isolate, "World.detachProp: expected (prop, [x, y, z]?, heading?)");
-                return;
-            }
-            const bool turned   = args.Length() > 2 && !args[2]->IsNullOrUndefined();
-            const uint64_t prop = PropOf(isolate, args);
-            if (!prop || !gServer || !gWorld) {
-                args.GetReturnValue().Set(false);
-                return;
-            }
-            {
-                std::lock_guard lock(gMutex);
-                if (!gCarried.count(prop)) {
-                    args.GetReturnValue().Set(false);
-                    return;
-                }
-            }
-            gServer->PostToTick([prop, placed, turned, h = static_cast<float>(heading), x = at[0], y = at[1], z = at[2]] {
-                std::lock_guard lock(gMutex);
-                const auto carried = gCarried.find(prop);
-                if (carried == gCarried.end()) {
-                    return;
-                }
-                PutDown(prop, placed ? glm::vec3(x, y, z) : carried->second.last, turned ? h : carried->second.heading);
-            });
-            args.GetReturnValue().Set(true);
         }
 
         // World.setTime(hour | null), World.setWeather(state), World.setPopulation(args): the admin
@@ -1283,8 +1119,6 @@ namespace AvatarMP::Features::ScriptApi {
         Set(isolate, world, "removeProp", RemoveProp);
         Set(isolate, world, "moveProp", MoveProp);
         Set(isolate, world, "getProp", GetProp);
-        Set(isolate, world, "attachProp", AttachProp);
-        Set(isolate, world, "detachProp", DetachProp);
         Set(isolate, world, "setTime", SetTime);
         Set(isolate, world, "setWeather", SetWeather);
         Set(isolate, world, "setPopulation", SetPopulation);
@@ -1339,10 +1173,7 @@ namespace AvatarMP::Features::ScriptApi {
             }
         }
         const auto players = ReadPlayers();
-        // Deaths and spawns, from the health each player's game reports; deaths told after the carried
-        // props are put down (a script reading World.getProp in playerDeath finds where it fell).
-        std::vector<std::vector<Arg>> deaths;
-        std::set<uint64_t> died;
+        // Deaths and spawns, from the health each player's game reports.
         for (const auto &player : players) {
             if (player.maxHealth <= 0.0f || player.health < 0.0f) {
                 continue; // not known yet
@@ -1370,43 +1201,7 @@ namespace AvatarMP::Features::ScriptApi {
                 }
                 gLastHit.erase(player.id);
             }
-            died.insert(player.id);
-            deaths.push_back({PlayerArg(player.id), PlayerArg(hit.attacker), StringArg(hit.weapon)});
-        }
-        // Carried props: put down where a carrier died, else their entity kept on the carrier (streaming;
-        // each game places its copy on the carrier's bone itself).
-        {
-            std::lock_guard lock(gMutex);
-            std::vector<uint64_t> drop;
-            for (auto &[prop, carried] : gCarried) {
-                const auto player = std::find_if(players.begin(), players.end(), [&](const PlayerState &p) {
-                    return p.id == carried.player;
-                });
-                if (player == players.end()) {
-                    continue; // left: OnPlayerDisconnect puts it down
-                }
-                carried.last    = player->position;
-                carried.heading = player->heading;
-                if (died.count(player->id)) {
-                    drop.push_back(prop);
-                    continue;
-                }
-                const float c = std::cos(carried.heading), s = std::sin(carried.heading);
-                const glm::vec3 at = carried.last + glm::vec3(carried.offset.x * c + carried.offset.z * s, carried.lift + carried.offset.y, -carried.offset.x * s + carried.offset.z * c);
-                const auto entity  = gPropEntity.find(prop);
-                if (glm::length(at - carried.followed) > 0.25f && entity != gPropEntity.end() && entity->second) {
-                    const float position[3] {at.x, at.y, at.z};
-                    gWorld->FollowScriptedProp(entity->second, position);
-                    carried.followed = at;
-                }
-            }
-            for (const uint64_t prop : drop) {
-                const Carried carried = gCarried[prop];
-                PutDown(prop, carried.last, carried.heading);
-            }
-        }
-        for (auto &args : deaths) {
-            Emit("playerDeath", std::move(args));
+            Emit("playerDeath", {PlayerArg(player.id), PlayerArg(hit.attacker), StringArg(hit.weapon)});
         }
         // Zones, 5 times a second.
         if (now - gZonesAt < std::chrono::milliseconds(200)) {
@@ -1445,23 +1240,6 @@ namespace AvatarMP::Features::ScriptApi {
     }
 
     void OnPlayerDisconnect(uint64_t playerId) {
-        if (gServer) {
-            // The props they carried, put down where they were last seen (on the tick thread, as every
-            // change of the world).
-            gServer->PostToTick([playerId] {
-                std::lock_guard lock(gMutex);
-                std::vector<uint64_t> drop;
-                for (const auto &[prop, carried] : gCarried) {
-                    if (carried.player == playerId) {
-                        drop.push_back(prop);
-                    }
-                }
-                for (const uint64_t prop : drop) {
-                    const Carried carried = gCarried[prop];
-                    PutDown(prop, carried.last, carried.heading);
-                }
-            });
-        }
         std::lock_guard lock(gMutex);
         gTeams.erase(playerId);
         gLastHit.erase(playerId);

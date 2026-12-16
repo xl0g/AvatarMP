@@ -534,55 +534,6 @@ namespace AvatarMP::Features::World {
         return true;
     }
 
-    bool WorldModule::AttachScriptedProp(uint64_t id, const Shared::Entities::PropAttachment &attach) {
-        auto *replication = Replication(_server);
-        std::lock_guard lock(_mutex);
-        const auto it = _props.find(id);
-        if (!replication || it == _props.end() || !it->second.scripted) {
-            return false;
-        }
-        auto prop = replication->GetWorld().Write<Shared::Entities::WorldPropEntity>(id);
-        if (!prop) {
-            return false;
-        }
-        prop->attach = attach;
-        ++prop->revision;
-        return true;
-    }
-
-    bool WorldModule::DetachScriptedProp(uint64_t id, const float position[3], float heading) {
-        auto *replication = Replication(_server);
-        {
-            std::lock_guard lock(_mutex);
-            const auto it = _props.find(id);
-            if (!replication || it == _props.end() || !it->second.scripted) {
-                return false;
-            }
-            auto prop = replication->GetWorld().Write<Shared::Entities::WorldPropEntity>(id);
-            if (!prop) {
-                return false;
-            }
-            prop->attach = Shared::Entities::PropAttachment {};
-        }
-        return MoveScriptedProp(id, position, heading); // the new revision: put down there
-    }
-
-    bool WorldModule::FollowScriptedProp(uint64_t id, const float position[3]) {
-        auto *replication = Replication(_server);
-        std::lock_guard lock(_mutex);
-        const auto it = _props.find(id);
-        if (!replication || it == _props.end() || !it->second.scripted) {
-            return false;
-        }
-        auto prop = replication->GetWorld().Write<Shared::Entities::WorldPropEntity>(id);
-        if (!prop || !prop->attach.target) {
-            return false;
-        }
-        std::copy(position, position + 3, std::begin(it->second.position));
-        prop->position = glm::vec3(position[0], position[1], position[2]);
-        return true;
-    }
-
     void WorldModule::OnPlayerConnect(MafiaNet::PeerGuid guid) {
         auto *net = _server.GetNetworkingEngine()->GetNetworkServer();
         if (!net) {

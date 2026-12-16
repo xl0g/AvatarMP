@@ -91,9 +91,6 @@ namespace AvatarMP::Features::World {
             float rotation[4] {0.0f, 0.0f, 0.0f, 1.0f};
             float rows[9] {};      // rotation times scale, as SpawnPropRows takes them
             uint16_t revision = 0;
-            // Carried by a player (World.attachProp): position and rows are where its carrier's bone has it
-            // this frame (the server's follow when the carrier's character is not drawn here).
-            bool carried = false;
         };
         struct PropPreview {
             uint64_t id = 0;
