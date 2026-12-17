@@ -22,7 +22,13 @@ deduced, not proven. Nothing here was run in the game. Scope: the Human.play hum
   (start, turn, stop: `MotionEventType`, named state requests). Our retarget overwrites only the 98 shared
   bones' rotations after the graph; the NPC's **post-processing (IK, look-at, aim), its 27 twist/bend bones,
   its weapon tree (9 bones kept as its own) and the bones it does not share** still come from that churning
-  state, and any plan segment that drives the root moves the agent **after** our placement (§3).
+  state (§3.1).
+- **One writer moves the human after our placement, and it is fed by those plans** [code]: the replica's
+  plan-segment applier (`0x143B01540` → `0x151897DF0`, built into the client NPC controller by `0x143999140`)
+  copies each segment's `DriveTranslation` / `DriveRotation` into the CharState flags `cso+0x3B8` /
+  `cso+0x3B9`; while they are set, slot 16 moves and turns the CharState by the NPC's **own** root motion
+  after `RetargetAfterUpdate`, and the game evaluates and draws the human there for that frame; our next
+  `RetargetBeforeUpdate` puts it back. Plans restarted every server tick make these frames recur (§3.2).
 - **The cleanest fix is to take the NPC brain out of the loop**: the full retarget already gives the human
   the Na'vi's locomotion, so the move orders only add noise. Place the server agent on the drawn Na'vi every
   tick (the existing `retarget switch server on` path, `RetargetServerTick` → `PlaceAgent`), give no move
@@ -126,14 +132,27 @@ late. The order of execution is set by the task graph, not by this list [code: n
 - Slot 16's root-motion branch (§1, 2.4) moves the CharState by the graph's root motion **after**
   `RetargetAfterUpdate`, when `cso+0x3B8` or `cso+0x3B9` is set; the pass-0 evaluation then uses that
   moved transform, so the human is drawn off the Na'vi for that frame, and our next `RetargetBeforeUpdate`
-  puts it back: a one-frame jump. Writers of the flags found: `0x143AEB7F0` [`0x143AEB810`] (vtable
-  `0x146295C20` slot 8: an attach/motion-warp state; state 1 sets both flags and `MotionWarpTargetPosition`
-  `+0x2784`, `MotionWarpTargetHeading` `+0x27AC`, `+0x21AC`, `DisplacementV` `+0x2414` in the NPC
-  variables), `0x143E51DB0` [`0x143E51DD0`] (`+0x3B9 = 1`, `+0x3B8 = +0x39 && !+0x38`), cleared by
-  `0x143A06100` (vtable `0x1462951A0` slot 1), and local-player controller states (`0x1440EE570`,
-  `0x1440F7700`, ...). Whether a **locomotion plan** segment (the motion record's `DriveTranslation`
-  `+0x88` / `DriveRotation` `+0x89`, human_animation.md 1.1) sets them on our replica was not found
-  statically [open: §4 check 2].
+  puts it back: a one-frame jump (and turn).
+  - In slot 16 [code]: `cur = CharState transform`; `new = 0x142F8CA00(instance, cur, ...)` (a synchronous
+    evaluation that extracts the graph's root motion; our `GraphEvalHook` runs inside it too); rotation rows
+    taken from `new` if `cso+0x3B9`, translation if `cso+0x3B8`; `0x14295D670(cso, ...)`; the ground stick then
+    runs only if translation is not driven or the instance lacks feature `0x15` (`0x1418057C0` [`0x1418057A0`]). The pass-0 evaluation that follows draws from that transform.
+  - **The plan-segment applier sets the flags** [code]: vtable `0x1462951A0` (two slots), installed at
+    `0x1439992E0` inside `0x143999140`, the constructor of the client NPC controller's locomotion part
+    (`P+0x5A0`). Slot 0 `0x143B01540` (`jmp 0x151897DF0`, protected region, readable in the dump) takes a
+    motion record (human_animation.md 1.1): looks its `AnimationHandle` up (`0x141D171F0`), queues the clip's
+    name with `RequestAnimState` `0x143D85E00`, writes the record into the NPC variables (`DisplacementH/V`
+    `+0x23F4/+0x2414`, `DisplacementAngle` `+0x23D4`, `EntrySpeed/ExitSpeed` `+0x2314/+0x2334`,
+    `TurnAngle` `+0x334`, `IdealSpeed` `+0x2354`, `MotionWarpTargetPosition` `+0x2784`,
+    `MotionWarpTargetHeading` `+0x27AC`, `AnimationDuration` `+0x2374`, `VariantID` `+0x1344`,
+    `IsCrouching` `+0x292C`, ...), then **`cso+0x3B8 = record+0x88` (DriveTranslation) and `cso+0x3B9 =
+    record+0x89` (DriveRotation)** (`0x151898000` / `0x151898016`; `cso = *(applier+0x18)`). Slot 1
+    `0x143A06100` clears both flags (segment end).
+  - Other writers of the flags (not on our path): `0x143AEB7F0` [`0x143AEB810`] (vtable `0x146295C20`
+    slot 8, an attach/motion-warp state that also places the entity on a bone of another entity),
+    `0x143E51DB0` [`0x143E51DD0`], local-player controller states (`0x1440EE570`, `0x1440F7700`, ...).
+  - Which locomotion segments carry the flags (starts, stops, turns, motion-warped moves are the usual ones)
+    is data; check 2 of §4 counts the frames live.
 - The ground stick (slot 45) is skipped for the followed human; the network applier and slot 15 run before
   our placement; slot 18 only copies the CharState we wrote [code].
 
@@ -159,7 +178,7 @@ them, human_leg_defect.md).
    eye and by numbers: (a) as now; (b) `retarget switch server on` plus no move orders for the human
    (needs the switch of §5 step 1, or for a first look `s` console: release the human's order and stop
    `UpdateHumanPlayer` from giving new ones). Expect (b) smooth if §3.1 is the cause.
-2. **Root-motion branch frames**: every frame log `cso = *(P+0x580)`, bytes `cso+0x3B8`, `cso+0x3B9`, and
+2. **Root-motion branch frames** (the decisive one): every frame log `cso = *(P+0x580)`, bytes `cso+0x3B8`, `cso+0x3B9`, and
    the distance between the human's CharState position (`0x1428E8040(cso)`) at the end of slot 16
    (after `0x142F89AA0`; a hook on slot 18's entry `0x143B19590` filtered on the human sees it) and the
    position we placed. Non-zero flags or a distance > 1 cm in some frames = §3.2 is live; correlate with
@@ -182,6 +201,12 @@ them, human_leg_defect.md).
    keeps the server agent off the nav-mesh snap (play_as_human.md 11.9) and cancels nothing.
 2. Client: keep `RetargetBeforeUpdate`/`AfterUpdate` placement; keep the ground-snap skip. With no plan on
    the replica the follower has nothing to drive and slot 15 writes the measured speed (§1).
+   Guard, independent of step 1 and cheap: at the end of `RetargetAfterUpdate` for the followed human, clear
+   `cso+0x3B8` and `cso+0x3B9` (`cso = *(P+0x580)`, two new fields in `C_CharacterState` with their offset
+   asserts), so slot 16's root-motion branch never runs for it. A new segment sets them again on the next
+   update; the network applier then writes the server translation in slot 15, before our placement, which
+   overrides it. Lost for the human: nothing visible (its root motion is the NPC's, not the Na'vi's).
+   Do not call `0x143A06100` for this: it takes the applier object, not the CharState.
 3. Decide `MovementSpeed`: keep it at 0 (graph idle, nothing of its locomotion under the retarget) unless
    check 1 shows planted feet or IK artefacts; then hold it at the Na'vi's speed instead (and the
    direction variables to straight ahead), never let it free-run.
@@ -203,3 +228,14 @@ flips by 360 degrees at ±180, which would turn the NPC's leg blend (strafe/turn
 and only after it moved (a movement direction exists). Check: read those variables (`NpcVariableAddress`)
 on the followed human at headings 170 and -170 after a run, and with the placed mode of §5 (no plan, no
 movement direction from the server) see whether the blade still appears.
+
+A second lead with the same signature [code for the writes, inferred for the effect]: the segment applier
+(§3.2) leaves world-space values in the NPC variables when a segment ends — `MotionWarpTargetHeading`
+`+0x27AC` (a world yaw), `MotionWarpTargetPosition` `+0x2784`, `TurnAngle` `+0x334`, `DisplacementAngle`
+`+0x23D4` — and nothing rewrites them until the next segment. They exist only after the human has moved
+(a fresh NPC never got a segment: clean, as observed), they are the server human's (not the Na'vi's), and a
+graph node comparing a stale world yaw with the entity heading we impose flips at ±180 if it does not wrap.
+Check: on the followed human after a run and stop, read those four values at the blade heading (180) and at
+90; then write `+0x27AC` = the entity heading (in the unit the value is stored in: compare it with the heading first) and `+0x2784` = the entity position
+(console `wf`, re-read the address first) and see whether the blade goes. With §5's placed mode no
+segment ever writes them.
