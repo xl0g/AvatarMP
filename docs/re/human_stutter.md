@@ -210,7 +210,10 @@ them, human_leg_defect.md).
    asserts), so slot 16's root-motion branch never runs for it. A new segment sets them again on the next
    update; the network applier then writes the server translation in slot 15, before our placement, which
    overrides it. Lost for the human: nothing visible (its root motion is the NPC's, not the Na'vi's).
-   Do not call `0x143A06100` for this: it takes the applier object, not the CharState.
+   Do not call `0x143A06100` for this: it takes the applier object, not the CharState. Risk, not checked
+   statically: other readers of the two flags (the follower deciding a segment is done, the replica's
+   network smoothing) would see them cleared; check 2 first, then try the guard alone and watch the
+   replica's plan progress (`MotionEventType` sequence) for a stuck segment.
 3. Decide `MovementSpeed`: keep it at 0 (graph idle, nothing of its locomotion under the retarget) unless
    check 1 shows planted feet or IK artefacts; then hold it at the Na'vi's speed instead (and the
    direction variables to straight ahead), never let it free-run.
