@@ -50,16 +50,16 @@ agent exists):
 |---|---|
 | `+0xF8` | rig string (engine string), copied into the visual descriptor `desc+0x00` |
 | `+0x1A8` u8 | fixed visual: only the rig, no NPC graph |
-| `+0x1A9` u8 | rig from the character entry (`0x142A68F60(charEntry)`) instead of `+0xF8` |
+| `+0x1A9` u8 | rig from the character entry (`0x142A68F80` = `charEntry+0x260`, the type's rig, play_as_human.md §10.2) instead of `+0xF8` |
 | `+0x290` u8 | keep the descriptor's rig |
 | **`+0x108`** | **NPC graph path** (engine string); empty = no draw |
 | **`+0x118`** | **criteria distribution**, 16 floats (§1.4) |
-| `+0x158` | read by the ghost loader next to the draw (old `0x1441E5F30`), not followed |
+| `+0x158` | read by the ghost loader next to the draw (`0x1441E5F10`), not followed |
 | `+0x1A0` | metrics set name, `metrics_human` / `metrics_navi` [live, play_as_human.md] |
 | `+0x378` | config name (kConfigName in server_world.cpp) |
 
 `charEntry+0x10` and `+0x20` (two strings) are added to the dresser when non-empty (`0x1436F0850`).
-Then `0x1437796D0(npcGraph, distribution, npcClass, &desc.parts, &hairCaps, seed)` [old `0x1437796F0`]
+Then `0x1437796D0(npcGraph, distribution, npcClass, &desc.parts, &ids, seed)` [old `0x1437796F0`]
 draws the parts into `desc+0x18` (an engine-string array: what ends up at `clientAgent+0xAE8`) and a
 second list of 16-byte ids (hair caps from the hair-cap map, type-9 picks, §1.3) given to the dresser
 (`0x144186B90`), kept at `clientAgent+0xAF8` (count `+0xB00`) and re-applied by `BuildVisual`.
@@ -84,7 +84,7 @@ seed ? seed : 0x14324A7D0()                  random seed
 
 `0x141E27020(tree, path)`: find-or-insert `path` in the map at `tree+0x50` (`0x141AE0C30`; lock
 `tree+0x60`); if new, open the file with `0x1432169C0(doc, path)` [old `0x1432169A0`] = stream ctor +
-**`LoadFile(stream, path, 1)` `0x1432E7430`** + document parse (`0x143286DF0`): a **synchronous read
+**`LoadFile(stream, path, 1)` `0x1432E7430`** + document parse (`0x143286E10`): a **synchronous read
 through the archive manager**, the same API `assets save` uses (asset_streaming.md §2b). The document
 has two readers (keyed text-like and indexed binary, chosen by the first byte); which one these files
 use is not known **[live check]**. Keys read (strings in the dump):
