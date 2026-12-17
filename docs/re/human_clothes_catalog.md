@@ -266,6 +266,13 @@ from 22 up), `92, 98`, `cus_102..108_dlc2`. Their folders hold separate meshes f
 (`cus_03_gear/_hair/_head`, `cus_12_gear/_hair/_head`, `cus_87_head` + `res_cus_87_gear(_gasmask)`,
 `cus_101_head` + `cus_101_upperbody`, ...).
 
+Skeleton fit **[file: bone names of the Hunter exports]**: every bone of the generic parts
+(`g_rst_upperbody_02a/05b`, `g_rda_tro_upperbody_02_m`) and of `res_cus_86/96/100_gear`, `cus_85_gears`,
+`cus_88_body`, `cus_101_upperbody` is in the generic human body+head skeleton (`hmn_body_01_m` +
+`hmn_head_cau_m_01`); `cus_03/09/12/13/18_gear` add 10-25 % bones of their own (dangling pieces), and
+`cus_09_gear` is known to draw on `human_resistance_male` (live). So the named humans' gear is built for
+the same body as the generic parts **[inferred]**.
+
 Named configs to walk: `rda_human_villain(_b)` (Mercer **[inferred from the name]**),
 `rda_human_general`, `human_rda_harding`, `human_resistance_albacortez`, `human_resistance_louisdeluca`,
 `rda_character_osano`, `rda_character_weisler`, `rda_character_sami_tapteacher`, `rda_human_bukowski`,
