@@ -19,6 +19,8 @@
 //                                  view): look = height aimed at, orbit = radians around them; again to move it
 //   Hud.setVisible(on) / Hud.isVisible()  the game's whole HUD: compass, bars, tutorials, notifications
 //   Hud.setPiece(name, enabled)           one piece of it ("Compass", "Tutorials", "QuestTracker"...)
+//   Hud.setNotification(type, enabled)    one kind of popup ("RecipeUnlocked", "SkillPointIncrease", "ItemReceived"...);
+//                                         setVisible(false) turns off those the HUD flag does not cover
 // What a server does with them (character creation, identities, saving) is the resource's: see
 // resources/roleplay.
 namespace AvatarMP::Core::ScriptNatives {

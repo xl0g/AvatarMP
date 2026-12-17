@@ -5,6 +5,7 @@
 #include "entity_states.h"
 #include "inventory_watch.h"
 #include "relay_probe.h"
+#include "notifications.h"
 #include "retarget.h"
 #include "guest_movement.h"
 
@@ -3625,6 +3626,8 @@ namespace AvatarMP::Game {
             Core::Trace("hud: stack flag checks %s", ok ? "hooked" : "NOT hooked");
         }
         gHideHud = hidden;
+        // The popups the HUD's flag does not cover (recipes, skill points, items): their own settings.
+        SetNotificationsHiddenWithHud(hidden);
     }
     void RequestQuestDump() {
         gQuestDump = true;

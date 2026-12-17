@@ -31,6 +31,7 @@
 #include "game/local_player.h"
 #include "game/clothes_catalog.h"
 #include "game/emotes.h"
+#include "game/notifications.h"
 #include "sdk/agent.h"
 #include "sdk/guard.h"
 #include "sdk/patterns.h"
@@ -800,6 +801,7 @@ namespace AvatarMP::Core::LiveConsole {
   keep [<n> <expr>]           values kept across game module reloads (game/keep_store.h)
   emotes [state [agent] | play <n> [loop] | stop]   the game's emote list; an agent's emote; the local player plays one
   clothes [start]             every human NPC outfit, from the game's own look graphs: AvatarMP/human_catalog.json
+  notify [<name|event:N|log:N> on|off]   the game's notification types (docs/re/hud_popups.md 5); on = the game's own
   markers [agent]             map references per type (3 Player, 10 Player Waypoint, 17 Custom Marker); an agent's blip
   visual <agent>              its visual rebuild: request, job and its state, swap pending, visual (docs/re/visual_swap.md)
   trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
@@ -1228,6 +1230,19 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
             else if (cmd == "clothes") {
                 // clothes start | clothes [status]: the human outfit catalog (game/clothes_catalog.h).
                 Out("  %s", words.size() > 1 && words[1] == "start" ? Game::StartClothesCatalog().c_str() : Game::ClothesCatalogStatus().c_str());
+            }
+            else if (cmd == "notify") {
+                // notify | notify <type> on|off (game/notifications.h)
+                if (words.size() > 2) {
+                    if (!Game::SetNotificationEnabled(words[1], words[2] == "on")) {
+                        error = "no notification type '" + words[1] + "' (RecipeUnlocked, SkillPointIncrease, ItemReceived, event:N, log:N...)";
+                        return fail();
+                    }
+                    Out("  %s %s (applied within a quarter second)", words[1].c_str(), words[2] == "on" ? "given back to the game" : "off");
+                }
+                for (const auto &l : Game::NotificationsInfo()) {
+                    Out("  %s", l.c_str());
+                }
             }
             else if (cmd == "markers") {
                 // markers [agent]: the client world's map references per type, and an agent's "Player"

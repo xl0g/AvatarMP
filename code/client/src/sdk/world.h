@@ -1,6 +1,7 @@
 #pragma once
 
 #include "map_reference.h"
+#include "notifications.h"
 #include "spawn.h"
 #include "types.h"
 
@@ -40,6 +41,9 @@ namespace AvatarMP::SDK {
         C_MapReferenceManager *GetMapReferences() const {
             return m_pMapReferences;
         }
+        C_NotificationManager *GetNotifications() const {
+            return m_pNotifications;
+        }
 
       private:
         void *m_pVftable;                 // 0x00 - 0x08
@@ -48,11 +52,14 @@ namespace AvatarMP::SDK {
         C_MapReferenceManager *m_pMapReferences; // 0x200 - 0x208 client (docs/re/map_markers.md 1)
         std::byte m_opaque0208[0x120];    // 0x208 - 0x328
         C_SpawnManager *m_pSpawnManager;  // 0x328 - 0x330 server
+        std::byte m_opaque0330[0x2C8];    // 0x330 - 0x5F8
+        C_NotificationManager *m_pNotifications; // 0x5F8 - 0x600 client (docs/re/hud_popups.md 1.1)
 
         static void AssertLayout() {
             static_assert(offsetof(C_World, m_pAreaManager) == 0x1F8);
             static_assert(offsetof(C_World, m_pMapReferences) == 0x200);
             static_assert(offsetof(C_World, m_pSpawnManager) == 0x328);
+            static_assert(offsetof(C_World, m_pNotifications) == 0x5F8);
         }
     };
 } // namespace AvatarMP::SDK

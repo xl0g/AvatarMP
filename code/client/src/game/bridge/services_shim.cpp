@@ -13,6 +13,7 @@
 #include "core/test_switches.h"
 #include "core/trace.h"
 #include "game/clothes_catalog.h"
+#include "game/notifications.h"
 #include "game/session_guard.h"
 #include "game/toggles.h"
 #include "game/server_world.h"
@@ -177,6 +178,7 @@ namespace AvatarMP::Game {
         CustomizationFrame();
         MapTeleportFrame();
         ClothesCatalogFrame();
+        NotificationsFrame();
     }
 } // namespace AvatarMP::Game
 

@@ -44,7 +44,7 @@ Example: `resources/examples/deathmatch-lite` (not started by default, see its h
 |---|---|
 | `Events.emitServer`, `Events.on(...)` (server's `player.emit`), `chatSend` | exists (Framework) |
 | `Web.createView/...` (CEF pages), `Key.bind(key, "down"/"up", fn)`, `Chat`, `Nametags`, `Fonts` | exists (Framework) |
-| `Character` (look, catalog, item colours, `setForm(name \| null, {flying, scale}?)` / `getForm()`: play an NPC config, docs/design/forms.md; `getEmotes()`, `playEmote(name \| n, {loop}?)`, `stopEmote()`: the game's emotes, docs/re/emotes.md), `Human` (play as a human), `Camera.portrait`, `Hud.setVisible/setPiece`, `Inventory` (harvest capture, sync), `WorldMap.teleportToMarker()`, `Native.call` | exists |
+| `Character` (look, catalog, item colours, `setForm(name \| null, {flying, scale}?)` / `getForm()`: play an NPC config, docs/design/forms.md; `getEmotes()`, `playEmote(name \| n, {loop}?)`, `stopEmote()`: the game's emotes, docs/re/emotes.md), `Human` (play as a human), `Camera.portrait`, `Hud.setVisible/setPiece/setNotification` (setVisible(false) also turns off the recipe, skill point and item popups, docs/re/hud_popups.md), `Inventory` (harvest capture, sync), `WorldMap.teleportToMarker()`, `Native.call` | exists |
 
 ## 2. Players (server: `Players`)
 

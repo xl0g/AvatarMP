@@ -44,6 +44,7 @@ set(AVATARMP_GAME_FILES
     src/game/state_probe.cpp
     src/game/emotes.cpp
     src/game/clothes_catalog.cpp
+    src/game/notifications.cpp
 )
 add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})
 target_include_directories(AvatarMPGame PRIVATE src

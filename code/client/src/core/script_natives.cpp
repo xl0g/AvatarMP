@@ -7,6 +7,7 @@
 #include "game/appearance.h"
 #include "game/customization.h"
 #include "game/emotes.h"
+#include "game/notifications.h"
 #include "game/camera.h"
 #include "game/hud.h"
 #include "game/inventory_watch.h"
@@ -391,6 +392,19 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(Game::SetHudPiece(*name, args[1]->BooleanValue(isolate)));
         }
 
+        // Hud.setNotification(type, enabled) -> false for an unknown type: one kind of the game's popups
+        // off ("RecipeUnlocked", "SkillPointIncrease", "ItemReceived"..., docs/re/hud_popups.md 5), or given
+        // back to the game's own setting. Hud.setVisible(false) already turns off the ones it does not cover.
+        void HudSetNotification(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            if (args.Length() < 2 || !args[0]->IsString()) {
+                args.GetReturnValue().Set(false);
+                return;
+            }
+            const v8::String::Utf8Value name(isolate, args[0]);
+            args.GetReturnValue().Set(*name && Game::SetNotificationEnabled(*name, args[1]->BooleanValue(isolate)));
+        }
+
         // --- Inventory (game/inventory_watch.h) ---
 
         // Inventory.captureHarvest(on): what harvesting gives reported to scripts (Inventory.takeHarvests);
@@ -479,7 +493,7 @@ namespace AvatarMP::Core::ScriptNatives {
             {"getEmotes", Guarded<GetEmotes>}, {"playEmote", Guarded<PlayEmote>}, {"stopEmote", Guarded<StopEmote>}});
         Object(isolate, context, "Human", {{"getParts", Guarded<GetParts>}, {"play", Guarded<Play>}, {"stop", Guarded<Stop>}, {"isPlaying", Guarded<IsPlaying>}});
         Object(isolate, context, "Camera", {{"portrait", Guarded<Portrait>}});
-        Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});
+        Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}, {"setNotification", Guarded<HudSetNotification>}});
         Object(isolate, context, "Inventory", {{"captureHarvest", Guarded<CaptureHarvest>}, {"takeHarvests", Guarded<TakeHarvests>}, {"call", Guarded<InventoryCallNative>}});
         Object(isolate, context, "WorldMap", {{"teleportToMarker", Guarded<TeleportToMarker>}});
         Object(isolate, context, "Native", {{"call", Guarded<NativeCall>}});
