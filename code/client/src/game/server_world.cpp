@@ -2364,6 +2364,7 @@ namespace AvatarMP::Game {
         constexpr float kHumanLead       = 0.5f; // s ahead of the Na'vi
         constexpr float kHumanMaxSpeed   = 6.5f;
         constexpr float kHumanTeleportAt = 8.0f;
+        std::atomic<bool> gHumanPlaced {false}; // SetHumanPlaced
 
         struct HumanPlayer {
             std::atomic_bool wanted {false};
@@ -2970,6 +2971,23 @@ namespace AvatarMP::Game {
                 return;
             }
             const float distance = Horizontal(human, navi);
+            if (gHumanPlaced.load()) {
+                // Placed: on the Na'vi, facing as it faces, every tick; its body is drawn from the retarget
+                // anyway. No order is left running (each one restarted its plan).
+                if (gHuman.action || gHuman.target) {
+                    DropHumanOrder();
+                }
+                float heading = 0.0f;
+                SDK::Try([&] { heading = SDK::C_Agent::From(me)->GetHeading(); });
+                PlaceAgent(agent, navi, heading);
+                DisableFollowerPhantoms(agent);
+                static double placedTracedAt = 0.0;
+                if (now - placedTracedAt >= 5.0) {
+                    placedTracedAt = now;
+                    Core::Trace("human: placed on the Na'vi (was %.2f m away), no orders", distance);
+                }
+                return;
+            }
             {
                 static double tracedAt = 0.0;
                 if (now - tracedAt >= 1.0) {
@@ -3392,6 +3410,11 @@ namespace AvatarMP::Game {
             return;
         }
         CallDespawn(manager, group);
+    }
+
+    void SetHumanPlaced(bool on) {
+        gHumanPlaced = on;
+        Core::Trace("human: placed mode %s", on ? "on" : "off");
     }
 
     bool PlaceAgent(uintptr_t agent, const float position[3], float heading) {

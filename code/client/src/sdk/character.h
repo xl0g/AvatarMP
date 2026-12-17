@@ -104,6 +104,15 @@ namespace AvatarMP::SDK {
         int32_t GetStance() const {
             return m_nStance;
         }
+        // Set from the NPC's motion plan segments (docs/re/human_stutter.md 2): while set, the agent's
+        // update moves/turns it by its own root motion after any placement.
+        bool DrivesRootMotion() const {
+            return m_bDriveTranslation || m_bDriveRotation;
+        }
+        void ClearRootMotionDrive() {
+            m_bDriveTranslation = false;
+            m_bDriveRotation    = false;
+        }
         void SetStance(int32_t stance) {
             m_nStance = stance;
         }
@@ -126,7 +135,10 @@ namespace AvatarMP::SDK {
         uintptr_t m_pVariableHolder;          // 0xD8 - 0xE0 animation variables at *(+0x10) TODO: type
         std::byte m_opaque00E0[0x18];         // 0xE0 - 0xF8
         int32_t m_nStance;                    // 0xF8 - 0xFC 2 crouched
-        std::byte m_opaque00FC[0x3FC];        // 0xFC - 0x4F8
+        std::byte m_opaque00FC[0x2BC];        // 0xFC - 0x3B8
+        bool m_bDriveTranslation;             // 0x3B8 - 0x3B9 the NPC's root motion moves it (plan segment)
+        bool m_bDriveRotation;                // 0x3B9 - 0x3BA the NPC's root motion turns it
+        std::byte m_opaque03BA[0x13E];        // 0x3BA - 0x4F8
         C_Pose *m_pPose;                      // 0x4F8 - 0x500 the drawn pose
         std::byte m_opaque0500[0x8];          // 0x500 - 0x508
         uintptr_t m_pAnimationManager;        // 0x508 - 0x510 NPC animation variables (+0x18) TODO: type
@@ -138,6 +150,8 @@ namespace AvatarMP::SDK {
             static_assert(offsetof(C_CharacterState, m_pGroundRide) == 0x50);
             static_assert(offsetof(C_CharacterState, m_pVariableHolder) == 0xD8);
             static_assert(offsetof(C_CharacterState, m_nStance) == 0xF8);
+            static_assert(offsetof(C_CharacterState, m_bDriveTranslation) == 0x3B8);
+            static_assert(offsetof(C_CharacterState, m_bDriveRotation) == 0x3B9);
             static_assert(offsetof(C_CharacterState, m_pPose) == 0x4F8);
             static_assert(offsetof(C_CharacterState, m_pAnimationManager) == 0x508);
         }

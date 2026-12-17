@@ -4,6 +4,7 @@
 #include "types.h"
 
 namespace AvatarMP::SDK {
+    class C_CharacterState;
     // agent+0x388: the agent's controller. Server agents: the movement component / path follower
     // (while a move request runs it puts the agent back on its own pose, +0x248 position, +0x254
     // heading, every tick: docs/re/player_state.md 0, docs/re/locomotion.md). Client agents: the
@@ -28,6 +29,9 @@ namespace AvatarMP::SDK {
         uintptr_t GetPhysics() const {
             return m_pPhysics;
         }
+        C_CharacterState *GetCharState() const {
+            return m_pCharState;
+        }
         // vf+0xC8 (server): places the agent at once.
         void Teleport(const float *position, float heading) {
             Call<void(uintptr_t, const float *, float)>(VirtualAt(this, 0xC8), AddressOf(this), position, heading);
@@ -47,7 +51,8 @@ namespace AvatarMP::SDK {
         std::byte m_opaque01C8[0x80];    // 0x1C8 - 0x248
         Vec3 m_followerPosition;         // 0x248 - 0x254 server
         float m_fFollowerHeading;        // 0x254 - 0x258 server
-        std::byte m_opaque0258[0x330];   // 0x258 - 0x588
+        std::byte m_opaque0258[0x328];   // 0x258 - 0x580
+        C_CharacterState *m_pCharState;  // 0x580 - 0x588 client NPC controller (docs/re/human_stutter.md 1)
         uintptr_t m_pPhysics;            // 0x588 - 0x590 client TODO: type
 
         static void AssertLayout() {
@@ -55,6 +60,7 @@ namespace AvatarMP::SDK {
             static_assert(offsetof(C_AgentController, m_pContext) == 0x1C0);
             static_assert(offsetof(C_AgentController, m_followerPosition) == 0x248);
             static_assert(offsetof(C_AgentController, m_fFollowerHeading) == 0x254);
+            static_assert(offsetof(C_AgentController, m_pCharState) == 0x580);
             static_assert(offsetof(C_AgentController, m_pPhysics) == 0x588);
         }
     };

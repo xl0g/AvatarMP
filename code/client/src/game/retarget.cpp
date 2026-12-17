@@ -1009,6 +1009,10 @@ namespace AvatarMP::Game {
         std::atomic<bool> gHideSourceWeapon {false}; // the Na'vi's carried weapon sent away while followed
         std::atomic<int> gWeaponBoneTest {-1};
         std::atomic<bool> gServerFollow {false};     // retarget server on|off: the human's server agent placed on us
+        // retarget switch driveflags: the followed human's root-motion drive flags cleared after our
+        // placement, so its own plan segments never move it off the Na'vi for a frame (human_stutter.md 2).
+        std::atomic<bool> gClearDriveFlags {false};
+        std::atomic<uint32_t> gDriveFlagFrames {0}, gDriveCheckedFrames {0};
         std::atomic<bool> gHoldAim {true};          // retarget aim on|off: the NPC's aim/look vectors held ahead
 
         constexpr uintptr_t kInstancePose   = 0x11F0;
@@ -2731,6 +2735,12 @@ namespace AvatarMP::Game {
         if (std::strcmp(name, "server") == 0) {
             gServerFollow = on;
         }
+        else if (std::strcmp(name, "driveflags") == 0) {
+            gClearDriveFlags = on;
+        }
+        else if (std::strcmp(name, "humanplaced") == 0) {
+            SetHumanPlaced(on);
+        }
         else if (std::strncmp(name, "camspin", 7) == 0) {
             SetCameraSpin(on ? static_cast<float>(std::atof(name + 7)) : 0.0f);
         }
@@ -3222,6 +3232,48 @@ namespace AvatarMP::Game {
         Core::Trace("retarget: test %s (target %p, source %p, scale %.2f)", target ? "on" : "off", reinterpret_cast<void *>(target), reinterpret_cast<void *>(source), gScale);
     }
 
+    namespace {
+        // The human's character state as its client controller holds it (*(controller+0x580)).
+        SDK::C_CharacterState *HumanCharState(uintptr_t agent) {
+            SDK::C_CharacterState *state = nullptr;
+            SDK::Try([&] {
+                if (SDK::C_AgentController *controller = SDK::C_Agent::From(agent)->GetController()) {
+                    state = controller->GetCharState();
+                }
+            });
+            return state;
+        }
+
+        void GuardRootMotion(uintptr_t agent) {
+            SDK::C_CharacterState *state = HumanCharState(agent);
+            if (!state) {
+                return;
+            }
+            bool driving = false;
+            SDK::Try([&] {
+                driving = state->DrivesRootMotion();
+                if (driving && gClearDriveFlags.load(std::memory_order_relaxed)) {
+                    state->ClearRootMotionDrive();
+                }
+            });
+            ++gDriveCheckedFrames;
+            if (driving) {
+                ++gDriveFlagFrames;
+            }
+            // The human updates on a different worker thread every frame: one of them traces.
+            static std::atomic<ULONGLONG> tracedAt {0};
+            const ULONGLONG now = GetTickCount64();
+            ULONGLONG was       = tracedAt.load();
+            if (now - was >= 5000 && tracedAt.compare_exchange_strong(was, now)) {
+                const uint32_t frames = gDriveCheckedFrames.exchange(0), set = gDriveFlagFrames.exchange(0);
+                bool same = false;
+                SDK::Try([&] { same = SDK::C_Agent::From(agent)->GetCharacterState() == state; });
+                Core::Trace("human: root-motion drive set in %u of %u frames in 5 s (%s; controller state %s the agent's)", set, frames,
+                    gClearDriveFlags.load() ? "cleared" : "left", same ? "is" : "is NOT");
+            }
+        }
+    } // namespace
+
     void RetargetBeforeUpdate(uintptr_t agent) {
         if (!agent) {
             return;
@@ -3278,6 +3330,9 @@ namespace AvatarMP::Game {
                     ShowAttached(agent);
                 }
             }
+        }
+        if (agent == gFollowTarget.load() && !gFormFollow.load(std::memory_order_relaxed)) {
+            GuardRootMotion(agent);
         }
         if (agent == gEvalTargetAgent.load(std::memory_order_relaxed) || agent == gEvalSourceAgent.load(std::memory_order_relaxed)) {
             std::lock_guard evalLock(gEvalMutex);
