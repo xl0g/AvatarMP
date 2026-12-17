@@ -17,7 +17,7 @@ deduced, not proven. Nothing here was run in the game. Scope: the Human.play hum
 - **What does change in steps** is what the human's own NPC brain does under our retarget, driven by its
   server agent: one move order re-planned **every server tick** (`CallRetarget` sets the resubmit flag each
   tick, `server_world.cpp` `UpdateHumanPlayer`), teleports at 8 m that cancel the plan, the order dropped and
-  pushed again when it stalls, and its graph told every frame that it stands (`MovementSpeed` held at 0,
+  pushed again when it stalls, about one teleport a second while running (§2), and its graph told every frame that it stands (`MovementSpeed` held at 0,
   `HoldAimAhead`) while it is carried at 7-13 m/s. Each new plan restarts the replica's motion segments
   (start, turn, stop: `MotionEventType`, named state requests). Our retarget overwrites only the 98 shared
   bones' rotations after the graph; the NPC's **post-processing (IK, look-at, aim), its 27 twist/bend bones,
@@ -43,8 +43,9 @@ Client NPC controller `P = *(agent+0x388)` (vtable `0x1462952B8`), all on one wo
 1. **Slot 15** `0x143AEA650` [`0x143AEA670`]: `NPCLocoVars::Update` `0x143B987D0` writes the graph's
    variables (`MovementSpeed` = plan follower speed, else measured speed; `MotionEventType`, directions;
    creature_animation.md 2). The network transform applier (`P+0x8D0`, slot 16 of vtable `0x1462951B8`,
-   `0x143B82650`) writes the CharState from the server snapshot at snapshot rate, translation unless
-   `cso+0x3B8`, rotation unless `cso+0x3B9`, and `P+0xA38` = received y (replica_height_snap.md 1).
+   `0x143B82650`) writes the CharState from the server snapshot, translation unless `cso+0x3B8`, rotation
+   unless `cso+0x3B9`, and `P+0xA38` = received y [code]; it runs before our placement (its x/z never showed
+   after it, replica_height_snap.md 3) [inferred: its caller was not found].
 2. **Slot 16** `0x143AE9EC0` [`0x143AE9EE0`]:
    1. our `RetargetBeforeUpdate` → `PlaceEntity` (Entity::SetPosition `0x142E02550`, SetHeading `0x1409D7A60`,
       CharState::SetTransform `0x14295D5F0`), `HoldAimAhead` (AimVector, LookAtVector ahead, `MovementSpeed = 0`);
@@ -98,10 +99,13 @@ late. The order of execution is set by the task graph, not by this list [code: n
   (26 windows compared). No animation-LOD skipping of the human.
 - **The game's frame rate itself swings** between ~10 and ~60 fps in that session (the `camera: in 5 s`
   counts). At 15 fps everything stutters, the Na'vi too; judge the human only at 50+ fps.
-- **The server human never keeps up** [trace, 12-16]: 2-8 m behind at 7-13 m/s (human cap 6.5 m/s,
-  `kHumanMaxSpeed`), "8.x m behind: teleported" every few seconds, in one burst 7 teleports in 0.7 s
-  (20:40:42-43), the order pointer changing from tick to tick, and the Na'vi standing while the human is
-  still 3.5 m away with no order.
+- **The server human never keeps up, and is teleported about once a second while running** [trace, every
+  session since line 1400000, 12-11 to 12-17, i.e. the current design]: while the Na'vi runs (> 3 m/s), the
+  server human is a median 4.4 m behind (90th percentile 7.9 m, max 51 m; human cap `kHumanMaxSpeed` 6.5 m/s
+  against a Na'vi at 7-13 m/s); 715 "m behind: teleported" lines against 238 once-a-second samples taken
+  while running; in the last run (00:02:20-00:02:30) 12 teleports in 10 s. Each one cancels the plan
+  (`CallTeleport`) and a new order is pushed on the next tick. The order pointer also changes from one
+  1-second sample to the next, and the Na'vi stands while the human is still 3.5 m away without an order.
 
 ## 3. What makes the drawn human step
 
@@ -230,9 +234,10 @@ on the followed human at headings 170 and -170 after a run, and with the placed 
 movement direction from the server) see whether the blade still appears.
 
 A second lead with the same signature [code for the writes, inferred for the effect]: the segment applier
-(§3.2) leaves world-space values in the NPC variables when a segment ends — `MotionWarpTargetHeading`
-`+0x27AC` (a world yaw), `MotionWarpTargetPosition` `+0x2784`, `TurnAngle` `+0x334`, `DisplacementAngle`
-`+0x23D4` — and nothing rewrites them until the next segment. They exist only after the human has moved
+(§3.2) writes `MotionWarpTargetHeading` `+0x27AC` (by its name a world yaw [inferred]),
+`MotionWarpTargetPosition` `+0x2784`, `TurnAngle` `+0x334`, `DisplacementAngle` `+0x23D4` into the NPC
+variables, and no per-frame writer of them is known (`NPCLocoVars::Update` does not write them,
+creature_animation.md 2), so they stay after the segment ends [inferred]. They exist only after the human has moved
 (a fresh NPC never got a segment: clean, as observed), they are the server human's (not the Na'vi's), and a
 graph node comparing a stale world yaw with the entity heading we impose flips at ±180 if it does not wrap.
 Check: on the followed human after a run and stop, read those four values at the blade heading (180) and at
