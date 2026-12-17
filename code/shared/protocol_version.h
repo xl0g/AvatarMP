@@ -13,5 +13,6 @@ namespace AvatarMP::Shared {
     //
     // 1  the clients before this number existed: they send no version at all.
     // 2  one movement stream on the owner's clock (ff5fb6b), animation on its own channels (3f34f3c).
-    constexpr uint32_t kProtocolVersion = 2;
+    // 3  PlayerEntity::emote, the game emote a player plays.
+    constexpr uint32_t kProtocolVersion = 3;
 } // namespace AvatarMP::Shared

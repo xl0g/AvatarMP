@@ -1197,14 +1197,20 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     }
                 }
                 else if (sub == "play" && words.size() > 2) {
+                    // emotes play <number | name...> [loop]: a name as the list shows it (case, spaces and
+                    // punctuation ignored), or its image's file name.
+                    const bool loop = words.size() > 3 && words.back() == "loop";
+                    std::string wanted;
+                    for (size_t i = 2; i < words.size() - (loop ? 1 : 0); ++i) {
+                        wanted += words[i];
+                    }
                     const auto list = Game::ListEmotes();
-                    const size_t n  = std::strtoul(words[2].c_str(), nullptr, 10);
-                    if (n >= list.size() || !Eval("local", &local, &error) || !local) {
-                        error = n >= list.size() ? "no emote " + words[2] + " (emotes: the list)" : "no local player";
+                    const int n     = Game::FindEmote(list, wanted);
+                    if (n < 0 || !Eval("local", &local, &error) || !local) {
+                        error = n < 0 ? "no emote '" + wanted + "' (emotes: the list)" : "no local player";
                         return fail();
                     }
-                    const bool loop = words.size() > 3 && words[3] == "loop";
-                    Out("  %s: %s", list[n].name.c_str(), Game::PlayLocalEmote(static_cast<uintptr_t>(local), list[n].guid, loop) ? "asked" : "could not");
+                    Out("  %d %s: %s", n, list[n].name.c_str(), Game::PlayLocalEmote(static_cast<uintptr_t>(local), list[n].guid, loop) ? "asked" : "could not");
                 }
                 else if (sub == "stop") {
                     if (!Eval("local", &local, &error) || !local) {

@@ -697,6 +697,45 @@ namespace AvatarMP::Features::ScriptApi {
             args.GetReturnValue().Set(true);
         }
 
+        // Players.playEmote(player, emote, {loop}?) (docs/re/emotes.md): the player's character plays one of
+        // the game's emotes, by its name or number in their game's list (Character.getEmotes, the console's
+        // emotes); the game's own rules stop it (moving, a hit). Every other game shows it. False when the
+        // name cannot be one or the player has no game. Players.stopEmote(player) stops it.
+        void PlayEmote(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            std::string word;
+            if (args.Length() > 1 && args[1]->IsNumber()) {
+                word = std::to_string(static_cast<long long>(args[1].As<v8::Number>()->Value()));
+            }
+            else if (args.Length() > 1 && args[1]->IsString()) {
+                word = Text(isolate, args[1]);
+            }
+            const auto player = Target(args, "Players.playEmote");
+            if (word.empty() || word.size() > 63 || !std::all_of(word.begin(), word.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '_' || c == '\'' || c == '-'; }) || !player || !HasGame(*player)) {
+                args.GetReturnValue().Set(false);
+                return;
+            }
+            auto context = isolate->GetCurrentContext();
+            auto list    = v8::Array::New(isolate, 2);
+            list->Set(context, 0, v8::String::NewFromUtf8(isolate, word.c_str()).ToLocalChecked()).Check();
+            list->Set(context, 1, args.Length() > 2 && args[2]->IsObject() ? args[2] : v8::Object::New(isolate).As<v8::Value>()).Check();
+            SendCommand(*player, "emote", Stringify(isolate, list));
+            args.GetReturnValue().Set(true);
+        }
+        void StopEmote(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            const auto player    = Target(args, "Players.stopEmote");
+            if (!player || !HasGame(*player)) {
+                args.GetReturnValue().Set(false);
+                return;
+            }
+            auto context = isolate->GetCurrentContext();
+            auto list    = v8::Array::New(isolate, 1);
+            list->Set(context, 0, v8::Null(isolate)).Check();
+            SendCommand(*player, "emote", Stringify(isolate, list));
+            args.GetReturnValue().Set(true);
+        }
+
         // Players.getForm(player) -> the NPC config they play (as their game reports it), or null for the Na'vi.
         void GetForm(const v8::FunctionCallbackInfo<v8::Value> &args) {
             args.GetReturnValue().SetNull();
@@ -1114,6 +1153,8 @@ namespace AvatarMP::Features::ScriptApi {
         Set(isolate, players, "getTeam", GetTeam);
         Set(isolate, players, "inTeam", InTeam);
         Set(isolate, players, "setForm", SetForm);
+        Set(isolate, players, "playEmote", PlayEmote);
+        Set(isolate, players, "stopEmote", StopEmote);
         Set(isolate, players, "getForm", GetForm);
 
         auto world = Global(isolate, global, "World");

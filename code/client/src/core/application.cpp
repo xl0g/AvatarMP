@@ -54,6 +54,7 @@
 #include "game/local_player.h"
 #include "game/customization.h"
 #include "game/human_camera.h"
+#include "game/emotes.h"
 #include "game/forms.h"
 #include "game/puppet_animation.h"
 #include "game/state_probe.h"
@@ -782,6 +783,7 @@ namespace AvatarMP::Core {
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerWeapon>> weapons;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerMount>> mounts;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerForm>> forms;
+        std::vector<std::pair<uint64_t, Shared::Entities::PlayerEmote>> emotes;
         std::vector<std::pair<uint64_t, Shared::Entities::PlayerHumanLook>> humanLooks;
         std::vector<std::pair<uint64_t, float>> healths;
         static ULONGLONG lastReport = 0;
@@ -859,6 +861,10 @@ namespace AvatarMP::Core {
                     if (const auto humanLook = Game::GetLocalHumanLook(); !(player->humanLook == humanLook)) {
                         player->humanLook = humanLook;
                     }
+                    // The game emote we play (game/emotes.h): the others play it on our character.
+                    if (const auto emote = Game::GetLocalEmote(); !(player->emote == emote)) {
+                        player->emote = emote;
+                    }
                     if (const float health = Game::GetLocalHealth(); std::abs(health - player->health) > 0.5f) {
                         player->health = health;
                     }
@@ -933,6 +939,7 @@ namespace AvatarMP::Core {
             weapons.emplace_back(pose.playerId, player->weapon);
             mounts.emplace_back(pose.playerId, player->mount);
             forms.emplace_back(pose.playerId, player->form);
+            emotes.emplace_back(pose.playerId, player->emote);
             if (player->humanLook.count) {
                 humanLooks.emplace_back(pose.playerId, player->humanLook);
             }
@@ -1028,6 +1035,7 @@ namespace AvatarMP::Core {
             Game::SetNativeWeapons(std::move(weapons));
             Game::SetNativeMounts(std::move(mounts));
             Game::SetNativeForms(std::move(forms), std::move(humanLooks));
+            Game::SetNativeEmotes(std::move(emotes));
             Game::SetNativeHealths(std::move(healths));
         }
         else {

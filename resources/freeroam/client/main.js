@@ -22,3 +22,20 @@ Events.on("chatSend", (text) => {
     Events.emitServer("freeroam:form", words[1] || "");
     return false;
 });
+
+// /e: the game's emotes; /e <name | number> [loop]: play one (the server decides, Players.playEmote;
+// moving stops it); /e stop.
+Events.on("chatSend", (text) => {
+    if (typeof text !== "string") return;
+    const words = text.trim().split(/\s+/);
+    if (words[0] !== "/e") return;
+    if (words.length === 1) {
+        const emotes = typeof Character === "object" && typeof Character.getEmotes === "function" ? Character.getEmotes() : [];
+        const names = emotes.map((e) => `${e.n} ${e.name || e.image}`);
+        console.log("[FREEROAM] emotes: " + names.join(", "));
+        UI.notify(emotes.length ? "Emotes: " + names.slice(0, 40).join(", ") + (names.length > 40 ? " ..." : "") : "No emotes loaded yet.", { duration: 12 });
+        return false;
+    }
+    Events.emitServer("freeroam:emote", words.slice(1).join(" "));
+    return false;
+});

@@ -44,7 +44,7 @@ Example: `resources/examples/deathmatch-lite` (not started by default, see its h
 |---|---|
 | `Events.emitServer`, `Events.on(...)` (server's `player.emit`), `chatSend` | exists (Framework) |
 | `Web.createView/...` (CEF pages), `Key.bind(key, "down"/"up", fn)`, `Chat`, `Nametags`, `Fonts` | exists (Framework) |
-| `Character` (look, catalog, item colours, `setForm(name \| null, {flying, scale}?)` / `getForm()`: play an NPC config, docs/design/forms.md), `Human` (play as a human), `Camera.portrait`, `Hud.setVisible/setPiece`, `Inventory` (harvest capture, sync), `WorldMap.teleportToMarker()`, `Native.call` | exists |
+| `Character` (look, catalog, item colours, `setForm(name \| null, {flying, scale}?)` / `getForm()`: play an NPC config, docs/design/forms.md; `getEmotes()`, `playEmote(name \| n, {loop}?)`, `stopEmote()`: the game's emotes, docs/re/emotes.md), `Human` (play as a human), `Camera.portrait`, `Hud.setVisible/setPiece`, `Inventory` (harvest capture, sync), `WorldMap.teleportToMarker()`, `Native.call` | exists |
 
 ## 2. Players (server: `Players`)
 
@@ -71,6 +71,7 @@ Example: `resources/examples/deathmatch-lite` (not started by default, see its h
 | `Players.setInvincible(p, on)` | easy | refuse the `Damage` forwarding server-side for that victim (features/combat) |
 | `Players.getWeapon(p)` | easy | the replicated `PlayerWeapon` (type GUID; a name needs the catalog on the server) |
 | `Players.setForm(p, name \| null, {flying, scale}?)`, `Players.getForm(p)` | exists, *new* | `ScriptCommand "form"`: the player's game plays that NPC config (creature, AMP suit, aircraft, human; short names `amp`, `hexapede`, `banshee`, `samson`...) instead of the Na'vi; the form comes back replicated (`PlayerEntity::form`) and every game shows it. docs/design/forms.md |
+| `Players.playEmote(p, name \| n, {loop}?)`, `Players.stopEmote(p)` | *new*, not yet checked in game | `ScriptCommand "emote"`: the player's character plays one of the game's emotes (its name or number in `Character.getEmotes`); the game's own rules stop it (moving, a hit). The emote comes back replicated (`PlayerEntity::emote`) and every game plays it on that player's character. docs/re/emotes.md |
 | `Players.setModel/look` | exists in part | the `roleplay` resource's looks (`SetLook` RPC); server-side setter: easy |
 
 ## 3. Entities (server: `World`)

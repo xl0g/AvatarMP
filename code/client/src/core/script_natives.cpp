@@ -1,10 +1,12 @@
 #include "script_natives.h"
 
 #include "application.h"
+#include "live_console.h"
 #include "trace.h"
 
 #include "game/appearance.h"
 #include "game/customization.h"
+#include "game/emotes.h"
 #include "game/camera.h"
 #include "game/hud.h"
 #include "game/inventory_watch.h"
@@ -19,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <string>
 
@@ -256,6 +259,64 @@ namespace AvatarMP::Core::ScriptNatives {
             args.GetReturnValue().Set(v8::String::NewFromUtf8(args.GetIsolate(), config.c_str()).ToLocalChecked());
         }
 
+        // --- Emotes (game/emotes.h, docs/re/emotes.md) ---
+
+        // An emote name or number made safe for a console line: letters, digits, spaces, _ ' -; or empty.
+        std::string EmoteWord(v8::Isolate *isolate, v8::Local<v8::Value> value) {
+            std::string text;
+            if (value->IsNumber()) {
+                text = std::to_string(static_cast<long long>(value.As<v8::Number>()->Value()));
+            }
+            else if (value->IsString()) {
+                const v8::String::Utf8Value utf8(isolate, value);
+                text = *utf8 ? *utf8 : "";
+            }
+            if (text.empty() || text.size() > 63 || !std::all_of(text.begin(), text.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '_' || c == '\'' || c == '-'; })) {
+                return {};
+            }
+            return text;
+        }
+
+        // Character.getEmotes() -> [{n, name, image, category}]: the game's emotes, in its order.
+        void GetEmotes(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate = args.GetIsolate();
+            auto context         = isolate->GetCurrentContext();
+            const auto list      = Game::ListEmotes();
+            auto out             = v8::Array::New(isolate, static_cast<int>(list.size()));
+            for (size_t i = 0; i < list.size(); ++i) {
+                auto item = v8::Object::New(isolate);
+                item->Set(context, v8::String::NewFromUtf8Literal(isolate, "n"), v8::Integer::New(isolate, static_cast<int>(i))).Check();
+                item->Set(context, v8::String::NewFromUtf8Literal(isolate, "name"), v8::String::NewFromUtf8(isolate, list[i].name.c_str()).ToLocalChecked()).Check();
+                item->Set(context, v8::String::NewFromUtf8Literal(isolate, "image"), v8::String::NewFromUtf8(isolate, list[i].image.c_str()).ToLocalChecked()).Check();
+                item->Set(context, v8::String::NewFromUtf8Literal(isolate, "category"), v8::Integer::NewFromUnsigned(isolate, list[i].category)).Check();
+                out->Set(context, static_cast<uint32_t>(i), item).Check();
+            }
+            args.GetReturnValue().Set(out);
+        }
+
+        // Character.playEmote(name | n, {loop}?) -> false for a name that cannot be one: the character plays
+        // that emote (its number or name in getEmotes); the game's own rules stop it (moving, a hit...).
+        // Every other player sees it (PlayerEntity::emote).
+        void PlayEmote(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            v8::Isolate *isolate   = args.GetIsolate();
+            const std::string word = args.Length() > 0 ? EmoteWord(isolate, args[0]) : std::string();
+            if (word.empty()) {
+                args.GetReturnValue().Set(false);
+                return;
+            }
+            const auto options = args.Length() > 1 && args[1]->IsObject() ? ToJson(isolate, args[1]) : nlohmann::json::object();
+            const auto loop    = options.find("loop");
+            // On the main thread, as the console's emotes play.
+            Core::LiveConsole::Submit("emotes play " + word + (loop != options.end() && loop->is_boolean() && loop->get<bool>() ? " loop" : ""));
+            args.GetReturnValue().Set(true);
+        }
+
+        // Character.stopEmote()
+        void StopEmote(const v8::FunctionCallbackInfo<v8::Value> &args) {
+            Core::LiveConsole::Submit("emotes stop");
+            args.GetReturnValue().Set(true);
+        }
+
         // --- Human ---
 
         void GetParts(const v8::FunctionCallbackInfo<v8::Value> &args) {
@@ -414,7 +475,8 @@ namespace AvatarMP::Core::ScriptNatives {
 
     void Register(v8::Isolate *isolate, v8::Local<v8::Context> context) {
         Object(isolate, context, "Character", {{"isReady", Guarded<IsReady>}, {"getCatalog", Guarded<GetCatalog>}, {"getLook", Guarded<GetLook>}, {"setLook", Guarded<SetLook>},
-            {"getItemColors", Guarded<GetItemColors>}, {"setItemColors", Guarded<SetItemColors>}, {"setForm", Guarded<SetForm>}, {"getForm", Guarded<GetForm>}});
+            {"getItemColors", Guarded<GetItemColors>}, {"setItemColors", Guarded<SetItemColors>}, {"setForm", Guarded<SetForm>}, {"getForm", Guarded<GetForm>},
+            {"getEmotes", Guarded<GetEmotes>}, {"playEmote", Guarded<PlayEmote>}, {"stopEmote", Guarded<StopEmote>}});
         Object(isolate, context, "Human", {{"getParts", Guarded<GetParts>}, {"play", Guarded<Play>}, {"stop", Guarded<Stop>}, {"isPlaying", Guarded<IsPlaying>}});
         Object(isolate, context, "Camera", {{"portrait", Guarded<Portrait>}});
         Object(isolate, context, "Hud", {{"setVisible", Guarded<HudSetVisible>}, {"isVisible", Guarded<HudIsVisible>}, {"setPiece", Guarded<HudSetPiece>}});

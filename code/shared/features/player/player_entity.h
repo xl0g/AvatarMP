@@ -70,6 +70,7 @@ namespace AvatarMP::Shared::Entities {
         float maxHealth = 0.0f;
         PlayerForm form; // what the player plays instead of their Na'vi (empty: the Na'vi)
         PlayerHumanLook humanLook; // the clothes of their Human.play human (empty: none played)
+        PlayerEmote emote; // the game emote they play (none: not emoting)
 
         void SerializeFields(Replication::FieldSerializer &fields) override {
             fields.Field(crouched);
@@ -84,6 +85,7 @@ namespace AvatarMP::Shared::Entities {
             fields.Field(maxHealth);
             fields.Field(form); // owner-written, 72 bytes, sent when it changes (docs/design/forms.md 4)
             fields.Field(humanLook); // owner-written, 388 bytes, sent when it changes (forms.md 13)
+            fields.Field(emote); // owner-written, 24 bytes, sent when it changes (docs/re/emotes.md)
         }
 
         // The movement sample (see MovementSample) and when it was taken, on this peer's network clock

@@ -379,6 +379,27 @@ namespace AvatarMP::Features::ScriptUi {
                 Core::Trace("script ui: %s (server)", line.c_str());
                 return;
             }
+            if (op == "emote") {
+                // Players.playEmote / stopEmote (docs/re/emotes.md): [name | n | null, {loop}?], as the console's
+                // emotes play / stop on the main thread.
+                std::string line = "emotes stop";
+                if (!args.empty() && (args[0].is_string() || args[0].is_number_integer())) {
+                    const std::string word = args[0].is_string() ? args[0].get<std::string>() : std::to_string(args[0].get<long long>());
+                    if (word.empty() || word.size() > 63 || !std::all_of(word.begin(), word.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '_' || c == '\'' || c == '-'; })) {
+                        Core::Trace("script ui: emote: '%s' refused", word.c_str());
+                        return;
+                    }
+                    line = "emotes play " + word;
+                    if (args.size() > 1 && args[1].is_object()) {
+                        if (const auto it = args[1].find("loop"); it != args[1].end() && it->is_boolean() && it->get<bool>()) {
+                            line += " loop";
+                        }
+                    }
+                }
+                Core::LiveConsole::Submit(line);
+                Core::Trace("script ui: %s (server)", line.c_str());
+                return;
+            }
             if (op.rfind("ui.", 0) == 0) {
                 std::lock_guard lock(gMutex);
                 Do(op, args);

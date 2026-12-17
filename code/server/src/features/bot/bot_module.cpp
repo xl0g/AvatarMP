@@ -224,6 +224,10 @@ namespace AvatarMP::Features::Bot {
             if (!(bot->humanLook == humanLook)) {
                 bot->humanLook = humanLook;
             }
+            // Its emotes too (one game sees an emote on another player's character).
+            if (!(bot->emote == anchor->emote)) {
+                bot->emote = anchor->emote;
+            }
         }
         // Its twin (test): the same character 1.5 m to its side, changing with it.
         if (!_botTwin) {

@@ -14,6 +14,25 @@ const FORM_ALIASES = {
     deluca: "human_resistance_louisdeluca",
 };
 
+// /e <name | number> [loop] and /e stop (the client lists them with /e alone).
+Events.onClient("freeroam:emote", (player, data) => {
+    const words = String(data || "").trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return;
+    if (words.length === 1 && words[0].toLowerCase() === "stop") {
+        Players.stopEmote(player);
+        return;
+    }
+    const loop = words.length > 1 && words[words.length - 1].toLowerCase() === "loop";
+    const name = (loop ? words.slice(0, -1) : words).join(" ");
+    if (!/^[A-Za-z0-9 _'-]{1,63}$/.test(name)) {
+        Chat.sendToPlayer(player, "Not an emote name.");
+        return;
+    }
+    if (!Players.playEmote(player, name, { loop })) {
+        Chat.sendToPlayer(player, `Could not play ${name}.`);
+    }
+});
+
 Events.onClient("freeroam:form", (player, data) => {
     const word = String(data || "").trim().toLowerCase();
     if (!word) {

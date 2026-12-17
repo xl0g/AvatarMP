@@ -179,4 +179,22 @@ namespace AvatarMP::Shared::Entities {
             return out;
         }
     };
+
+    // The game emote a player's character plays (docs/re/emotes.md): the emote's GUID in the game's
+    // emote database (null: none), whether the owner loops it, and a counter that changes with each
+    // start (the same emote played again is a new start). Owner-written; every other game plays it on
+    // that player's character (game/emotes.h), and its own game checks the GUID against its database.
+    struct PlayerEmote {
+        uint64_t low  = 0;
+        uint64_t high = 0;
+        uint8_t loop  = 0;
+        uint8_t start = 0;
+        uint8_t reserved[6] {};
+
+        bool Playing() const {
+            return low || high;
+        }
+        bool operator==(const PlayerEmote &) const = default;
+    };
+    static_assert(sizeof(PlayerEmote) == 24);
 } // namespace AvatarMP::Shared::Entities
