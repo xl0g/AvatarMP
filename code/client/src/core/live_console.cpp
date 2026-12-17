@@ -31,6 +31,7 @@
 #include "game/local_player.h"
 #include "game/clothes_catalog.h"
 #include "game/emotes.h"
+#include "game/map_blips.h"
 #include "game/notifications.h"
 #include "sdk/agent.h"
 #include "sdk/guard.h"
@@ -802,6 +803,7 @@ namespace AvatarMP::Core::LiveConsole {
   emotes [state [agent] | play <n> [loop] | stop]   the game's emote list; an agent's emote; the local player plays one
   clothes [start]             every human NPC outfit, from the game's own look graphs: AvatarMP/human_catalog.json
   notify [<name|event:N|log:N> on|off]   the game's notification types (docs/re/hud_popups.md 5); on = the game's own
+  blips [player | custom <icon> <color> | off]   the other players on the world map and compass (test)
   markers [agent]             map references per type (3 Player, 10 Player Waypoint, 17 Custom Marker); an agent's blip
   visual <agent>              its visual rebuild: request, job and its state, swap pending, visual (docs/re/visual_swap.md)
   trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
@@ -1241,6 +1243,18 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     Out("  %s %s (applied within a quarter second)", words[1].c_str(), words[2] == "on" ? "given back to the game" : "off");
                 }
                 for (const auto &l : Game::NotificationsInfo()) {
+                    Out("  %s", l.c_str());
+                }
+            }
+            else if (cmd == "blips") {
+                // blips | blips player | blips custom <icon> <color> | blips off (game/map_blips.h)
+                if (words.size() > 1) {
+                    const int icon  = words.size() > 2 ? std::atoi(words[2].c_str()) : 0;
+                    const int color = words.size() > 3 ? std::atoi(words[3].c_str()) : 0;
+                    Out("  %s", Game::SetMapBlips(words[1], icon, color).c_str());
+                }
+                std::istringstream lines(Game::MapBlipsInfo());
+                for (std::string l; std::getline(lines, l);) {
                     Out("  %s", l.c_str());
                 }
             }

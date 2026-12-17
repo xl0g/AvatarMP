@@ -195,3 +195,12 @@ AVATARMP_VTABLE(VisualJob_Vtable, 0x6195470)  // agent+0xA80
 AVATARMP_CODE(LookTree_Init, 0x1AC1B80, "? ? ? ? ? 2A 0F E9 ? ? ? ? 41 CA 00 A2")     // (tree): VMP thunk
 AVATARMP_CODE(LookTree_Load, 0x1E27020, "48 89 4C 24 08 55 53 56 57 48 8D AC 24 98 FD FF FF")     // (tree, const char *path): reads every graph it reaches
 AVATARMP_CODE(LookTree_Destroy, 0x1AD83B0, "? ? ? ? ? 7C 0F")  // (tree): VMP thunk
+
+// --- Map blips (game/map_blips.cpp, docs/re/map_markers.md 4, 8) ---
+AVATARMP_CODE(MapRefManager_Register, 0x39E2CC0, "48 89 5C 24 10 48 89 6C 24 18 56 48 83 EC 20 49 8B F0")    // (manager, C_ObjectHandle **out, ref)
+AVATARMP_CODE(MapRefManager_Remove, 0x3B53D80, "? ? ? ? ? EF 32 C7 E9 ? ? ? ? 52 FC C2 E9 0D")      // (manager, C_ObjectHandle **): queues the removal; the manager deletes the ref
+AVATARMP_CODE(MapRef_SetPosition, 0x1F67E50, "F3 0F 10 51 60 4C 8B CA F3 0F 10 41 64 48 8B D1")        // (ref, const float pos[3], bool notify)
+AVATARMP_CODE(AttachedMapRef_CtorFromIds, 0x3995210, "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 41 56") // (ref 0xB8, const u8 block[0x108]): "Player", ids from block+0 / +0xF8
+AVATARMP_CODE(CustomMarkerMapRef_Ctor, 0x3994730, "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 41 56")   // (ref 0x98, const float pos[3], icon, color, bool persist)
+AVATARMP_CODE(Game_New, 0x7C270, "33 D2 E9 ? ? ? ? CC CC CC CC CC CC CC CC CC")                    // (size): the game's operator new
+AVATARMP_CODE(Handle_Release, 0x32611B0, "40 53 48 83 EC 20 8B 41 08 48 8D 51 08 48 8B D9")            // (C_ObjectHandle *)

@@ -14,6 +14,7 @@ namespace AvatarMP::Game::Keep {
         HumanGroup0,       // server_world.cpp: the spawn group of the human we play as (removed by
         HumanGroup1,       // the next module if this one is reloaded meanwhile)
         ColorOriginals,    // customization.cpp: the game's colours of the item types we changed (process heap)
+        MapBlips,          // map_blips.cpp: our map references, removed by the next module (process heap)
         Count
     };
     uint64_t Get(Slot slot);
