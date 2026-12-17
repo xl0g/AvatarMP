@@ -113,8 +113,17 @@ record (`*(agent+0x7A8)`) by `0x1410E0230` (`0x142A7BB40(record, handler, record
 
 | Message type (global) | Handler | Does |
 |---|---|---|
-| `*0x1499A1030` | `0x141084580(h, msg, payload)` | `payload+0x30` mode 0: `0x142A6EBC0` check, then **`QueueRespawn(agent, {0}, 0)`**; mode 2: the respawn entity by GUID (`payload+0x48`) or `+0x2C/+0x90`, its transform → `QueueRespawn(agent, {2, pos, heading}, entity)`. Then a reply message on the record (address not ported). |
-| `*0x1499A1060` | `0x141084300` | **`RequestRespawn(agent)`** `0x140D684B0` at once (game spawn point), plus a world-area fix-up. Sent by a client node whose Execute is `0x143C57CC0` (vtable `0x1462FB038`, slot 12; name not resolved): `local agent → pd → send`. |
+| `*0x1499A1030` | `0x141084580(h, msg, payload)` | `payload+0x30` mode 0: `0x142A6EBC0` check, then **`QueueRespawn(agent, {0}, 0)`**; mode 2: the respawn entity by GUID (`payload+0x48`) or `+0x2C/+0x90`, its transform → `QueueRespawn(agent, {2, pos, heading}, entity)`. |
+| `*0x1499A1060` | `0x141084300` | **`RequestRespawn(agent)`** `0x140D684B0` at once (game spawn point), plus a world-area fix-up. Sent by **`LocalQuestManager:RequestRestartOfQuestFromMenu`** ("Quest/Local Quest Manager/Request Restart of Quest (from menu)", Execute `0x143C57CC0`, vtable `0x1462FB038`): the failed-quest restart, not the death screen. |
+
+Both handlers answer with a reply message of type `*0x1499A0FD8`: a status object set to **2 on entry
+and to 1 only when `QueueRespawn` / `RequestRespawn` returned true**, then sent on the record
+(`*(agent+0x7A8)`, GUID `+0x2F8/+0x300`) **[code for the status, inferred that 2 = refused for the
+client]**. So a refused `QueueRespawn` already produces the game's own "refused" answer.
+
+The checks `0x142A6EBC0(pd, &err, &mode)` and `0x142A71B80` both end in `0x1427BED40(ctx, &err,
+&mode, flag)` (old `0x1427BED20`): the game's "may respawn here" rules, shared by client and server
+**[code for the calls, contents not read]**.
 
 ### 2.3 QueueRespawn and its executor in `PlayerAgent::Update` [code]
 
@@ -174,10 +183,14 @@ needs an entity: coordinates of our own cannot be given there.
 character outright (no pool, no down) **[inferred]**: one way to reach the §1.2 fallback.
 
 ### 3.3 Group respawn [code for the loop, inferred for the effect]
-Respawn begin (agent vf `+0x178`, `0x140D29F00`) calls `0x141315910(*(world+0x380), agent, pos)`:
-for each entry flagged `+0x44`, every *other* member's agent gets `RequestRespawn` (`0x140D684B0`),
-which respawns it at the game's spawn point, alive or not. If our characters of other players share
-our group (pvp.cpp: they share our party), a local respawn may respawn them too. Check live (E6).
+Respawn begin (agent vf `+0x178`, `0x140D29F00`; the loop is also the stand-alone `0x141315910`)
+walks `*(world+0x380)`: in one mode (`*(x+8) == 1`) it releases the entries whose volume holds the
+new position; otherwise, for each entry flagged `+0x44`, it clears the flag, releases the entry from
+the area manager (`0x14132F5F0(*(world+0x1F8), entity, 0)`: the same manager whose pending lists stall
+controller state 2, `teleport_controller.md` §5) and gives **every other member agent `RequestRespawn`**
+(`0x140D684B0`), which moves it to the game's spawn point, alive or not. If our characters of other
+players are members of such an entry (pvp.cpp: they share our party), a local respawn may respawn
+them too. Check live (E6).
 
 ---
 
@@ -204,18 +217,59 @@ The death UI's own request still reaches our server and would respawn the player
   for this life (new `PlayerAction` kind, sent at death or by `Players.setSpawn`), turn a mode-0
   order into `{2, X, heading}` with `point = nullptr`. The UI's request completes the normal way, so
   the client's "request in progress" (`pd+0x19`) and the death screen behave as in solo.
-- **(b) Refuse and wait.** Return false from the hook (and from `RequestRespawn` `0x140D684B0` for
-  the immediate message) while the server holds the player dead; send "respawn requested" to the
-  server (a script event); respawn later with §4.2. Risk: the client UI may wait for an answer that
-  never comes (`pd+0x19` stays 1) **[inferred]**: check E7 first.
+- **(b) Refuse and wait.** Return false from the hook while the server holds the player dead; the
+  handler then answers the game's own "refused" status (§2.2), so the client is told, not left
+  waiting **[inferred: whether the death screen offers the request again, and `pd+0x19`, are E7]**.
+  Send "respawn requested" to the server (a script event, e.g. `playerRequestRespawn`); respawn later
+  with §4.2. The quest-restart message (`*0x1499A1060`) goes through `RequestRespawn`, not
+  `QueueRespawn`: leave it alone (story menus are not used in our sessions) or hook `RequestRespawn`
+  `0x140D684B0` too.
 
-Our own call must pass the hook (a thread-local "ours" flag around the call).
+Our own call goes to the hook's trampoline (`QueueRespawn_original`), so it is never rewritten.
+`QueueRespawn` has exactly two callers, both in the request handler `0x141084580` (call sites
+`0x1410847E3`, `0x1410849C5`) **[code]**: the hook sees the death screen's requests and nothing else.
 
 ### 4.4 Teleports that are not respawns
-`PlayerAction::Teleport` and the world-entry spawn point should use a kind-1 controller request
-(`tp->vf[0x28]`, `TeleportRequest` of `world.md` §2b with `+0x28 = 1`, `+0x3C = 1`), as
-`Script:AgentTeleport` does, so a `/tp` no longer heals, refills, resets colours or posts the
-"respawned" event **[inferred from OnRespawned, check E5]**.
+`PlayerAction::Teleport` and the world-entry spawn point (`player_clone.cpp`, the `gActions` loop)
+should call the existing `Game::RequestTeleport(agent, pos, heading, false)` (`game/teleport.cpp`:
+kind 1, override, as `Script:AgentTeleport`), already used by the map teleport, instead of
+`StartRespawn`. Then a `/tp` no longer heals, refills, re-colours or posts the "respawned" event
+**[inferred from OnRespawned, check E5]**; `StartRespawn`/`QueueRespawn` stay for `Revive` and
+`Players.respawn` only.
+
+### 4.5 SDK notes
+- Add to `sdk/addresses.inl`: `Agent_QueueRespawn` (PATTERN `80 B9 AC 09 00 00 00 74 03 32 C0 C3 8B 02
+  0F 10 42 04`, RVA `0xD65840`; `sigmaker` finds `80 B9 AC 09 00 00 00 74` unique) and `Agent_RespawnAt`
+  (`4C 8B DC 49 89 5B 08 49 89 73 10 57 48 81 EC 80 00 00 00 F3`, RVA `0xD68380`), which
+  `player_clone.cpp` still resolves with its own `FindPattern` and `gBase + 0xD68380` check.
+- The pending fields `+0x978..+0x9AC`, `+0x9E0` (death-report guard, a byte) and `+0x9E1` belong to the
+  **server** player agent (vtable `0x145975C38`). `C_Agent` declares `m_pRenderHolder` at `0x9E0`
+  ("server and client agents share the layout"): that holds for the client agent only. Model the
+  respawn fields in a server player-agent class (or mark them server-only) rather than in `C_Agent`.
+
+### 4.6 Implementation plan
+1. Registry: `Agent_QueueRespawn`, `Agent_RespawnAt` (§4.5); `StartRespawn` through `SDK::Call`.
+2. Teleports: `PlayerAction::Teleport` and the world-entry spawn point → `Game::RequestTeleport`
+   (kind 1). `Revive` (dead) and `Players.respawn` (dead) keep the respawn.
+3. Respawn order on our own agent, server thread: `QueueRespawn_original(agent, {2, X, h}, nullptr)`;
+   if it returns false (one already pending), log it and retry next tick (never stack a `RespawnAt`
+   behind it: the controller would replay a second teleport).
+4. Respawn ownership, server rule `respawn: "game" | "server"` (server.json `mod`, sent in
+   `GameRules`). `"server"`: hook `QueueRespawn`; with a respawn point given by the server for this
+   life (new `PlayerAction` kind `SetRespawnPoint`), rewrite the death screen's mode-0 order into mode
+   2 at that point (§4.3 a); without one, refuse it and send a new client → server RPC
+   `RespawnRequested`, raised to scripts as `playerRequestRespawn(player)`; the default handler
+   respawns at the server spawn point (`/setspawn`).
+5. Script API: `Players.setRespawnPoint(p, [x, y, z], heading?)`; `Players.respawn` unchanged for
+   scripts (it becomes "server" ownership's answer).
+6. Health authority (`docs/design/health.md`): under `"server"`, a rise after a death only through a
+   server heal/revive: drop the "game's respawn after 2 s" acceptance, which closes the fake-death hole
+   that document lists.
+7. Regression: a `respawn.repeat` check and test-session phase (must-pass): kill + respawn at X ten
+   times; observer side, the bot's game sees our replica fall and stand at X each time; health = max;
+   no exception. The existing remote down/revive cycle keeps its own phase.
+8. Remote characters stay as they are (down, never dead). After E6, if group respawn touches them,
+   skip `RequestRespawn` for our characters (hook `0x140D684B0`, return false for `IsOurCharacter`).
 
 ---
 
@@ -248,7 +302,7 @@ Our own call must pass the hook (a thread-local "ours" flag around the call).
 | group respawn | `0x141315910` | |
 | revive + respawn (pd) | `0x141083FA0` | caller unknown |
 | client "Request Spawn" node Execute | `0x1438BF4A0` | sends `*0x1499A1030` |
-| client immediate-respawn node Execute | `0x143C57CC0` | vtable `0x1462FB038`, sends `*0x1499A1060` |
+| `LocalQuestManager:RequestRestartOfQuestFromMenu` Execute | `0x143C57CC0` | vtable `0x1462FB038`, sends `*0x1499A1060` |
 | client "respawn request in progress" | `0x1438B5D60` | `clientPd+0x19` |
 | client local player agent | `0x1435A1690` | |
 | `Agent:DeathTime` Execute | `0x143756E40` | `agent+0x468` |
