@@ -1,5 +1,6 @@
 #pragma once
 
+#include "map_reference.h"
 #include "spawn.h"
 #include "types.h"
 
@@ -36,16 +37,21 @@ namespace AvatarMP::SDK {
         C_SpawnManager *GetSpawnManager() const {
             return m_pSpawnManager;
         }
+        C_MapReferenceManager *GetMapReferences() const {
+            return m_pMapReferences;
+        }
 
       private:
         void *m_pVftable;                 // 0x00 - 0x08
         std::byte m_opaque0008[0x1F0];    // 0x08 - 0x1F8
         C_AreaManager *m_pAreaManager;    // 0x1F8 - 0x200
-        std::byte m_opaque0200[0x128];    // 0x200 - 0x328
+        C_MapReferenceManager *m_pMapReferences; // 0x200 - 0x208 client (docs/re/map_markers.md 1)
+        std::byte m_opaque0208[0x120];    // 0x208 - 0x328
         C_SpawnManager *m_pSpawnManager;  // 0x328 - 0x330 server
 
         static void AssertLayout() {
             static_assert(offsetof(C_World, m_pAreaManager) == 0x1F8);
+            static_assert(offsetof(C_World, m_pMapReferences) == 0x200);
             static_assert(offsetof(C_World, m_pSpawnManager) == 0x328);
         }
     };

@@ -29,6 +29,11 @@
 #include "game/paint_pose.h"
 #include "game/appearance.h"
 #include "game/local_player.h"
+#include "game/emotes.h"
+#include "sdk/agent.h"
+#include "sdk/guard.h"
+#include "sdk/patterns.h"
+#include "sdk/world.h"
 
 #include <algorithm>
 #include <array>
@@ -792,6 +797,9 @@ namespace AvatarMP::Core::LiveConsole {
   s prop <name> | s unprop     a prop 3 m in front of us (the game's prop system), the last one away
   summon [0|1] | dismount     our own character on a mount of ours (ikran 0, direhorse 1), or off it
   keep [<n> <expr>]           values kept across game module reloads (game/keep_store.h)
+  emotes [state [agent] | play <n> [loop] | stop]   the game's emote list; an agent's emote; the local player plays one
+  markers [agent]             map references per type (3 Player, 10 Player Waypoint, 17 Custom Marker); an agent's blip
+  visual <agent>              its visual rebuild: request, job and its state, swap pending, visual (docs/re/visual_swap.md)
   trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
   sync stats [seconds]        observer-side sync of every remote player (lag, rms, speed cv, stalls, snaps; docs/design/sync.md)
   wait <ms>   loop <n> <ms> <command>   run <name> (AvatarMP/console/<name>.txt)   echo <text>
@@ -1157,6 +1165,151 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                 const float o = words.size() > 6 ? static_cast<float>(std::atof(words[6].c_str())) : 0.0f;
                 Game::SetPortraitCamera(on, d, h, x, l, o);
                 Out("  portrait camera %s", on ? "on" : "off");
+            }
+            else if (cmd == "emotes") {
+                // emotes | emotes state [agent] | emotes play <n> [loop] | emotes stop (docs/re/emotes.md 9)
+                auto guidText = [](const SDK::Guid &g) {
+                    char text[40];
+                    std::snprintf(text, sizeof(text), "%016llX%016llX", static_cast<unsigned long long>(g.high), static_cast<unsigned long long>(g.low));
+                    return std::string(text);
+                };
+                const std::string sub = words.size() > 1 ? words[1] : "list";
+                uint64_t local        = 0;
+                if (sub == "list") {
+                    const auto list = Game::ListEmotes();
+                    Out("  %zu emotes: n guid category animation camera kinds | name | image", list.size());
+                    for (size_t i = 0; i < list.size(); ++i) {
+                        const auto &e = list[i];
+                        Out("  %3zu %s %u %u %d %u,%u,%u | %s | %s", i, guidText(e.guid).c_str(), e.category, e.animationType, e.camera ? 1 : 0, e.kinds[0], e.kinds[1], e.kinds[2], e.name.c_str(), e.image.c_str());
+                    }
+                }
+                else if (sub == "state") {
+                    uint64_t agent = 0;
+                    if (words.size() > 2 ? !eval(2, &agent) : !Eval("local", &agent, &error)) {
+                        return fail();
+                    }
+                    const auto state = Game::ReadEmoteState(static_cast<uintptr_t>(agent));
+                    if (!state.found) {
+                        Out("  no emote component (not a player agent, or another class)");
+                    }
+                    else {
+                        Out("  %s class, %s, current %s%s, owned %u", state.local ? "local" : "remote", state.playing ? "playing" : "idle", guidText(state.current).c_str(), state.looping ? " (loop)" : "", state.owned);
+                    }
+                }
+                else if (sub == "play" && words.size() > 2) {
+                    const auto list = Game::ListEmotes();
+                    const size_t n  = std::strtoul(words[2].c_str(), nullptr, 10);
+                    if (n >= list.size() || !Eval("local", &local, &error) || !local) {
+                        error = n >= list.size() ? "no emote " + words[2] + " (emotes: the list)" : "no local player";
+                        return fail();
+                    }
+                    const bool loop = words.size() > 3 && words[3] == "loop";
+                    Out("  %s: %s", list[n].name.c_str(), Game::PlayLocalEmote(static_cast<uintptr_t>(local), list[n].guid, loop) ? "asked" : "could not");
+                }
+                else if (sub == "stop") {
+                    if (!Eval("local", &local, &error) || !local) {
+                        return fail();
+                    }
+                    Out("  %s", Game::StopLocalEmote(static_cast<uintptr_t>(local)) ? "stopped" : "could not");
+                }
+                else {
+                    error = "emotes [state [agent] | play <n> [loop] | stop]";
+                    return fail();
+                }
+            }
+            else if (cmd == "markers") {
+                // markers [agent]: the client world's map references per type, and an agent's "Player"
+                // blip (docs/re/map_markers.md 9, checks 1-3). Reads only.
+                uint64_t agent = 0;
+                if (words.size() > 1 ? !eval(1, &agent) : !Eval("local", &agent, &error)) {
+                    return fail();
+                }
+                SDK::C_MapReferenceManager *manager = nullptr;
+                bool ready                          = false;
+                uint32_t counts[SDK::C_MapReferenceManager::kTypes] {};
+                const bool read = SDK::Try([&] {
+                    const uintptr_t world = SDK::C_Agent::From(static_cast<uintptr_t>(agent))->GetWorld();
+                    manager               = world ? SDK::At<SDK::C_World>(world)->GetMapReferences() : nullptr;
+                    if (manager) {
+                        ready = manager->IsReady();
+                        for (int t = 0; t < SDK::C_MapReferenceManager::kTypes; ++t) {
+                            counts[t] = manager->GetList(t).count;
+                        }
+                    }
+                });
+                if (!read || !manager) {
+                    error = "no map reference manager (agent's world)";
+                    return fail();
+                }
+                std::string line;
+                for (int t = 0; t < SDK::C_MapReferenceManager::kTypes; ++t) {
+                    line += " " + std::to_string(t) + ":" + std::to_string(counts[t]);
+                }
+                Out("  manager %p, ready %d; per type%s", static_cast<void *>(manager), ready ? 1 : 0, line.c_str());
+                int32_t kind = 0;
+                bool isLocal = false;
+                SDK::Guid id {};
+                uintptr_t blip = 0, vtable = 0, attached = 0;
+                SDK::Vec3 at {}, pos {};
+                SDK::Try([&] {
+                    const auto *a = SDK::C_Agent::From(static_cast<uintptr_t>(agent));
+                    kind          = a->GetKind();
+                    isLocal       = a->IsLocal();
+                    id            = a->GetPlayerId();
+                    pos           = a->GetPosition();
+                    if (const SDK::C_ObjectHandle *h = a->GetMapMarker()) {
+                        blip = h->GetObject();
+                    }
+                    if (blip) {
+                        vtable                       = SDK::VtableOf(blip);
+                        const auto *reference        = SDK::At<SDK::C_MapReference>(blip);
+                        at                           = reference->GetPosition();
+                        const SDK::C_ObjectHandle *h = reference->GetAttachedAgent();
+                        attached                     = h ? h->GetObject() : 0;
+                    }
+                });
+                Out("  agent kind %d, local %d, player id %016llX%016llX, at %.2f %.2f %.2f", kind, isLocal ? 1 : 0, static_cast<unsigned long long>(id.high), static_cast<unsigned long long>(id.low), pos.x, pos.y, pos.z);
+                if (!blip) {
+                    Out("  no Player blip");
+                }
+                else {
+                    Out("  blip %p (%s), at %.2f %.2f %.2f (%.2f m off), attached agent %p", reinterpret_cast<void *>(blip), vtable == SDK::Addresses().MapRef_PlayerVtable ? "Player" : "another class", at.x, at.y, at.z,
+                        std::sqrt((at.x - pos.x) * (at.x - pos.x) + (at.y - pos.y) * (at.y - pos.y) + (at.z - pos.z) * (at.z - pos.z)), reinterpret_cast<void *>(attached));
+                }
+            }
+            else if (cmd == "visual") {
+                // visual <agent>: its visual rebuild (docs/re/visual_swap.md 6): request, job, swap pending,
+                // the visual. Reads only; `loop 60 50 visual local` while changing the Na'vi's top.
+                uint64_t agent = 0;
+                if (!eval(1, &agent)) {
+                    return fail();
+                }
+                int32_t request = 0;
+                SDK::C_VisualJob *job = nullptr;
+                uintptr_t jobVtable = 0, visual = 0;
+                uint8_t pending = 0, state = 0, keep = 0;
+                if (!SDK::Try([&] {
+                        const auto *a = SDK::C_Agent::From(static_cast<uintptr_t>(agent));
+                        request       = a->GetVisualRequest();
+                        job           = a->GetVisualJob();
+                        pending       = a->GetModelSwapPending();
+                        visual        = a->GetGenderTrace9D0();
+                        if (job) {
+                            jobVtable = SDK::VtableOf(SDK::AddressOf(job));
+                            state     = job->GetState();
+                            keep      = job->KeepsAnimation() ? 1 : 0;
+                        }
+                    })) {
+                    error = "unreadable agent";
+                    return fail();
+                }
+                if (job) {
+                    Out("  request %d, job %p (%s, state %u, keep animation %u), swap pending %u, visual %p", request, static_cast<void *>(job), jobVtable == SDK::Addresses().VisualJob_Vtable ? "VisualJob" : "another class", state, keep, pending,
+                        reinterpret_cast<void *>(visual));
+                }
+                else {
+                    Out("  request %d, no job, swap pending %u, visual %p", request, pending, reinterpret_cast<void *>(visual));
+                }
             }
             else if (cmd == "boneproj") {
                 // boneproj <agent> [bone]: an agent's bone in the world and where the overlay projects it

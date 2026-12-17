@@ -3,13 +3,16 @@
 #include "call.h"
 #include "character.h"
 #include "components.h"
+#include "emote.h"
 #include "entity.h"
+#include "map_reference.h"
 #include "mount.h"
 #include "movement.h"
 #include "npc.h"
 #include "replication.h"
 #include "teleport.h"
 #include "types.h"
+#include "visual.h"
 
 namespace AvatarMP::SDK {
     // A character agent. Server agents (`c0`, the in-process server's) and client agents (`r0`
@@ -96,6 +99,30 @@ namespace AvatarMP::SDK {
         C_Dresser *GetDresser() const {
             return m_pDresser;
         }
+        int32_t GetKind() const {
+            return m_nKind;
+        }
+        const Guid &GetPlayerId() const {
+            return m_playerId;
+        }
+        bool IsLocal() const {
+            return m_bLocal != 0;
+        }
+        C_ObjectHandle *GetMapMarker() const {
+            return m_pMapMarker;
+        }
+        C_ObjectHandle *GetMapWaypoint() const {
+            return m_pMapWaypoint;
+        }
+        C_VisualJob *GetVisualJob() const {
+            return m_pVisualJob;
+        }
+        int32_t GetVisualRequest() const {
+            return m_nVisualRequest;
+        }
+        C_EmoteComponent *GetEmotes() const {
+            return m_pEmotes;
+        }
         EngineArray<EngineString> &GetLookList() {
             return m_lookList;
         }
@@ -177,7 +204,11 @@ namespace AvatarMP::SDK {
         C_Faction *m_pFaction;                           // 0x488 - 0x490
         std::byte m_opaque0490[0x49];                    // 0x490 - 0x4D9
         uint8_t m_bAllowFriendlyDamage;                  // 0x4D9 - 0x4DA
-        std::byte m_opaque04DA[0x1AE];                   // 0x4DA - 0x688
+        std::byte m_opaque04DA[0x3A];                    // 0x4DA - 0x514
+        int32_t m_nKind;                                 // 0x514 - 0x518 client: 2 player, 1 NPC
+        std::byte m_opaque0518[0x30];                    // 0x518 - 0x548
+        Guid m_playerId;                                 // 0x548 - 0x558 client: player id (map references)
+        std::byte m_opaque0558[0x130];                   // 0x558 - 0x688
         C_PlayerExtension *m_pPlayerExtension;           // 0x688 - 0x690
         C_Npc *m_pNpc;                                   // 0x690 - 0x698 server
         std::byte m_opaque0698[0x10];                    // 0x698 - 0x6A8
@@ -194,22 +225,31 @@ namespace AvatarMP::SDK {
         uint64_t m_n9D0;                                 // 0x9D0 - 0x9D8 TODO: meaning (traced by the gender swap)
         uint64_t m_n9D8;                                 // 0x9D8 - 0x9E0 TODO: meaning (traced by the gender swap)
         C_RenderHolder *m_pRenderHolder;                 // 0x9E0 - 0x9E8
-        std::byte m_opaque09E8[0xA0];                    // 0x9E8 - 0xA88
+        std::byte m_opaque09E8[0x98];                    // 0x9E8 - 0xA80
+        C_VisualJob *m_pVisualJob;                       // 0xA80 - 0xA88 client: the visual rebuild in flight (docs/re/visual_swap.md)
         C_Dresser *m_pDresser;                           // 0xA88 - 0xA90 client
         std::byte m_opaque0A90[0x58];                    // 0xA90 - 0xAE8
         EngineArray<EngineString> m_lookList;            // 0xAE8 - 0xAF8 modular look graph names
         std::byte m_opaque0AF8[0x50];                    // 0xAF8 - 0xB48
         C_ReplicationLink *m_pReplicationLink;           // 0xB48 - 0xB50
-        std::byte m_opaque0B50[0x78];                    // 0xB50 - 0xBC8
+        std::byte m_opaque0B50[0x18];                    // 0xB50 - 0xB68
+        C_ObjectHandle *m_pMapMarker;                    // 0xB68 - 0xB70 client: its "Player" map reference
+        C_ObjectHandle *m_pMapDeathMarker;               // 0xB70 - 0xB78 client
+        C_ObjectHandle *m_pMapWaypoint;                  // 0xB78 - 0xB80 client
+        std::byte m_opaque0B80[0x48];                    // 0xB80 - 0xBC8
         C_BlockReceiver *m_pReceiver;                    // 0xBC8 - 0xBD0 client
         std::byte m_opaque0BD0[0x7C];                    // 0xBD0 - 0xC4C
         float m_fC4C;                                    // 0xC4C - 0xC50 client TODO: meaning (-1 with the visibility flags)
-        std::byte m_opaque0C50[0x9A];                    // 0xC50 - 0xCEA
+        std::byte m_opaque0C50[0x99];                    // 0xC50 - 0xCE9
+        uint8_t m_bLocal;                                // 0xCE9 - 0xCEA client: the local player
         uint8_t m_bModelSwapPending;                     // 0xCEA - 0xCEB
         std::byte m_opaque0CEB[0x1];                     // 0xCEB - 0xCEC
         uint8_t m_bVisible;                              // 0xCEC - 0xCED client
         uint8_t m_bVisibleSet;                           // 0xCED - 0xCEE client
-        std::byte m_opaque0CEE[0x2];                     // 0xCEE - 0xCF0
+        std::byte m_opaque0CEE[0x96];                    // 0xCEE - 0xD84
+        int32_t m_nVisualRequest;                        // 0xD84 - 0xD88 client: 1 parts changed, 2 full rebuild
+        std::byte m_opaque0D88[0xE0];                    // 0xD88 - 0xE68
+        C_EmoteComponent *m_pEmotes;                     // 0xE68 - 0xE70 player agents (docs/re/emotes.md 2)
 
         static void AssertLayout() {
             static_assert(offsetof(C_Agent, m_pEntity) == 0x28);
@@ -246,7 +286,15 @@ namespace AvatarMP::SDK {
             static_assert(offsetof(C_Agent, m_bModelSwapPending) == 0xCEA);
             static_assert(offsetof(C_Agent, m_bVisible) == 0xCEC);
             static_assert(offsetof(C_Agent, m_bVisibleSet) == 0xCED);
+            static_assert(offsetof(C_Agent, m_nKind) == 0x514);
+            static_assert(offsetof(C_Agent, m_playerId) == 0x548);
+            static_assert(offsetof(C_Agent, m_pVisualJob) == 0xA80);
+            static_assert(offsetof(C_Agent, m_pMapMarker) == 0xB68);
+            static_assert(offsetof(C_Agent, m_pMapWaypoint) == 0xB78);
+            static_assert(offsetof(C_Agent, m_bLocal) == 0xCE9);
+            static_assert(offsetof(C_Agent, m_nVisualRequest) == 0xD84);
+            static_assert(offsetof(C_Agent, m_pEmotes) == 0xE68);
         }
     };
-    static_assert(sizeof(C_Agent) == 0xCF0); // the known prefix
+    static_assert(sizeof(C_Agent) == 0xE70); // the known prefix
 } // namespace AvatarMP::SDK

@@ -174,3 +174,19 @@ AVATARMP_CODE(Mount_DismountRequest, 0xB3E550, "40 53 48 83 EC 20 48 8B D9 48 8B
 AVATARMP_CODE(Mount_AssignOwned, 0xA8F830, "40 53 55 41 56 48 83 EC 40 4C 8B F2")        // (mc, record)
 AVATARMP_CODE(Mount_ReleaseSlot, 0xBD5DA0, "40 56 57 41 56 48 83 EC 30 48 8B F9 4C 8B F2") // (mc, &slot)
 AVATARMP_CODE(Mount_IsMounted, 0x28F7CF0, "48 8B 41 18 48 39 05")                         // (mc)
+
+// --- Emotes (game/emotes.cpp, docs/re/emotes.md) ---
+AVATARMP_VTABLE(LocalEmotes_Vtable, 0x65333B8)   // agent+0xE68 of the local player
+AVATARMP_VTABLE(RemoteEmotes_Vtable, 0x6300260)  // agent+0xE68 of a remote player's replica
+AVATARMP_CODE(Emote_PlayLocal, 0x4444480, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B 02")    // (component, const Guid *, bool loop): the wheel's play (queue, loop, camera, cancel)
+AVATARMP_CODE(Emote_StopLocal, 0x445F4C0, "83 79 18 00 75 0A 48 83 B9 88 00 00 00 00 74 12")    // (component, bool onlyEndLoop)
+AVATARMP_CODE(Emote_Play, 0x3E7F2F0, "48 89 5C 24 08 56 57 41 56 48 83 EC 50 48 83 3A 00")         // (component, const Guid *) -> bool: EmoteBase::Play
+AVATARMP_CODE(Emote_Stop, 0x3E7FF30, "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 40 65 48 8B 04 25 58 00 00 00")         // (component, bool force): EmoteBase::Stop
+
+// --- Map references (docs/re/map_markers.md) ---
+AVATARMP_VTABLE(MapRef_PlayerVtable, 0x6266888)          // type 3 "Player" (AttachedMapReference)
+AVATARMP_VTABLE(MapRef_PlayerWaypointVtable, 0x610A298)  // type 10 "Player Waypoint"
+AVATARMP_VTABLE(MapRef_CustomMarkerVtable, 0x6266FC0)    // type 17 "Custom Marker"
+
+// --- Visual swap (docs/re/visual_swap.md) ---
+AVATARMP_VTABLE(VisualJob_Vtable, 0x6195470)  // agent+0xA80

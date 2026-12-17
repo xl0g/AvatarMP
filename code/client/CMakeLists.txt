@@ -42,6 +42,7 @@ set(AVATARMP_GAME_FILES
     src/game/script_calls.cpp
     src/game/paint_pose.cpp
     src/game/state_probe.cpp
+    src/game/emotes.cpp
 )
 add_library(AvatarMPGame SHARED ${AVATARMP_GAME_FILES})
 target_include_directories(AvatarMPGame PRIVATE src
