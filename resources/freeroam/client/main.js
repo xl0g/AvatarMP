@@ -12,3 +12,13 @@ Events.on("chatSend", (text) => {
     }
     return false;
 });
+
+// /form <npc config | alias>: play that NPC of the game instead of the Na'vi (the server decides,
+// Players.setForm); /form off: back to the Na'vi.
+Events.on("chatSend", (text) => {
+    if (typeof text !== "string") return;
+    const words = text.trim().split(/\s+/);
+    if (words[0] !== "/form") return;
+    Events.emitServer("freeroam:form", words[1] || "");
+    return false;
+});
