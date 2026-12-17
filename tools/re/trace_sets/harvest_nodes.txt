@@ -1,0 +1,9 @@
+# Harvest nodes (docs/re/harvest_nodes.md). Server thread.
+1412C2F60 HarvestPoint_Decide      # rcx point (+0x58 spawner uid, +0x5C index, +0x60 config), rdx res
+141308CB0 OS_SpawnProp             # rcx OS, rdx info, r8 &point->xf, r9 uid
+1412B80A0 OS_PersistSpawn          # rcx OS, rdx &pos, r8 spawner uid, r9 uid
+14132A920 OS_DespawnPoint          # rcx OS, rdx point
+1414C43E0 PropSys_Despawn          # rcx propSys, rdx req {propUid[2], owner, layer}
+14154FFB0 HarvestInteraction_Set   # rcx system, rdx ref, r8b on
+142796190 RemoveHarvestPoint_Exec
+140F53CD0 PlayerHarvest_Grant      # rcx harvComp, rdx HarvestResult
