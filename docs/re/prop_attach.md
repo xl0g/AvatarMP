@@ -157,24 +157,33 @@ The world service already has the server uid of each prop it spawns (`SpawnPropR
 `*(prop+0x28)+0x18/+0x20`). On the client: `CW = *(*(*(0x149ADB058)+0x128)+0x28)`, `T = *(CW+0x480)`, scan
 `T+0x08` (`T+0x10` entries of 0x28 bytes) for the uid, take `+0x10`, check its vtable is `0x1460E61F8` and
 `*(prop+0x130) != 0` (loaded and activated; the load is asynchronous, so retry for a few frames).
-Registry entries to add: `ClientProp_Vtable 0x1460E61F8`, `Entity_SetWorldMatrix 0x142E07520`,
-`Pose_BoneWorld 0x143E12C40`, `ClientWorld_PropTable` (offset `0x480`), and a typed `C_ClientProp` /
-`C_RenderEntity` in `sdk/` for the offsets above.
+Registry entries to add (first bytes from the current dump), plus a typed `C_ClientProp` / `C_RenderEntity`
+in `sdk/` for the offsets above and the client world's prop table offset `0x480`:
+
+| Name | Address | First bytes |
+|---|---|---|
+| `ClientProp_Vtable` (VTABLE) | `0x1460E61F8` | |
+| `Entity_SetWorldMatrix` | `0x142E07520` | `48 89 5C 24 08 48 89 7C 24 18 55 48 8B EC 48 81 EC 80 00 00` |
+| `Pose_BoneWorld` | `0x143E12C40` | `F3 0F 10 05 ? ? ? ? 0F BF 41 74 66 0F 6E C8 0F BF 41 76` |
+| `ClientAgent_Update` | `0x143824880` | `48 83 EC 28 48 89 5C 24 38 48 8B D9 48 8B 89 C8 06 00 00 48` |
+| `ClientProp_TransformChanged` | `0x1436714F0` | `48 8B 81 30 01 00 00 48 85 C0 74 0C 48 8D 51 40 48 8B C8 E9` |
+| `Prop_ClientSpawnEvent` | `0x14394C860` | `40 55 53 56 57 41 57 48 8D AC 24 40 FA FF FF 48 81 EC C0 06` |
 
 ### 4.2 Each frame (client)
 
 Hook point: the client agent update `0x143824880` (vtable `0x146193A80` `+0x148`), post-hook, for the
 carrier agents only: the game places the holstered tool on its named bone in that same call, so the prop
 uses the same pose buffer as the body. Fallback: the main thread after the game's update (risk of a
-one-frame offset and of writing while the render side reads, see 5).
+one-frame offset and of writing while the render side reads, 4.4; measured in check 5.5).
 
 1. `pose = *(*(carrier+0x1A8)+0x4F8)`; `bone = Pose_BoneIndex(pose, name)` (cache per carrier); `B =
    Pose_BoneWorld(pose, out, bone)` (absolute; the root when the bone is unknown). For our Na'vi under a
    played human, use the human's agent (as `AgentBoneWorld` does).
 2. `M = O x B` with O the script's offset (rotation, translation in the bone's axes, scale on rows 0-2;
    the rows must stay unskewed).
-3. `prop+0x40..+0x7F = M`; `Entity_SetWorldMatrix(prop, M)` (entity, sector, grid cell, and through `vf+0x100`
-   the render entity).
+3. `Entity_SetWorldMatrix(prop, M)`: entity matrix, position, sector, grid cell, and through `vf+0x100` the
+   render entity. (The platform job writes `prop+0x40..+0x7F = M` first; then a rotation-only change does
+   not reach `vf+0x100`, which is why it also calls `SetEntityMatrix`, step 4.) [code]
 4. `rc = *(prop+0x130)`: `rc+0x86 |= 1`; `SetEntityMatrix(rc, M)` (a no-op when step 3 already set it);
    then the sector as the tool update: `rc+0x1AC..+0x1B0 = prop+0x8C..+0x90`,
    `rc+0x1A0..+0x1A8 = M.t - sector * k`.
