@@ -190,3 +190,8 @@ AVATARMP_VTABLE(MapRef_CustomMarkerVtable, 0x6266FC0)    // type 17 "Custom Mark
 
 // --- Visual swap (docs/re/visual_swap.md) ---
 AVATARMP_VTABLE(VisualJob_Vtable, 0x6195470)  // agent+0xA80
+
+// --- Human outfit catalog (game/clothes_catalog.cpp, docs/re/human_clothes_catalog.md 1.2) ---
+AVATARMP_CODE(LookTree_Init, 0x1AC1B80, "? ? ? ? ? 2A 0F E9 ? ? ? ? 41 CA 00 A2")     // (tree): VMP thunk
+AVATARMP_CODE(LookTree_Load, 0x1E27020, "48 89 4C 24 08 55 53 56 57 48 8D AC 24 98 FD FF FF")     // (tree, const char *path): reads every graph it reaches
+AVATARMP_CODE(LookTree_Destroy, 0x1AD83B0, "? ? ? ? ? 7C 0F")  // (tree): VMP thunk

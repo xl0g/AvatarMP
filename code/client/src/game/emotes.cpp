@@ -10,6 +10,7 @@
 #include "sdk/call.h"
 #include "sdk/guard.h"
 #include "sdk/patterns.h"
+#include "sdk/shared_data.h"
 
 #include <algorithm>
 #include <cctype>

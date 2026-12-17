@@ -102,22 +102,6 @@ namespace AvatarMP::SDK {
         }
     };
 
-    // The realm's shared constant data (*ClientRealm / *ServerRealm; docs/re/npc_activities.md 2a).
-    class C_SharedData {
-      public:
-        C_EmoteDatabase *GetEmotes() const {
-            return m_pEmotes;
-        }
-
-      private:
-        std::byte m_opaque0000[0x368];  // 0x00 - 0x368
-        C_EmoteDatabase *m_pEmotes;     // 0x368 - 0x370
-
-        static void AssertLayout() {
-            static_assert(offsetof(C_SharedData, m_pEmotes) == 0x368);
-        }
-    };
-
     // agent+0xE68: a player agent's emote component (EmoteBase; the local and the remote class share
     // this layout, the local one goes on past it).
     class C_EmoteComponent {

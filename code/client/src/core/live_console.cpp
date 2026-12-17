@@ -29,6 +29,7 @@
 #include "game/paint_pose.h"
 #include "game/appearance.h"
 #include "game/local_player.h"
+#include "game/clothes_catalog.h"
 #include "game/emotes.h"
 #include "sdk/agent.h"
 #include "sdk/guard.h"
@@ -798,6 +799,7 @@ namespace AvatarMP::Core::LiveConsole {
   summon [0|1] | dismount     our own character on a mount of ours (ikran 0, direhorse 1), or off it
   keep [<n> <expr>]           values kept across game module reloads (game/keep_store.h)
   emotes [state [agent] | play <n> [loop] | stop]   the game's emote list; an agent's emote; the local player plays one
+  clothes [start]             every human NPC outfit, from the game's own look graphs: AvatarMP/human_catalog.json
   markers [agent]             map references per type (3 Player, 10 Player Waypoint, 17 Custom Marker); an agent's blip
   visual <agent>              its visual rebuild: request, job and its state, swap pending, visual (docs/re/visual_swap.md)
   trace <set> | untrace       call trace (AvatarMP/trace_sets/<set>.txt) on or off
@@ -1222,6 +1224,10 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     error = "emotes [state [agent] | play <n> [loop] | stop]";
                     return fail();
                 }
+            }
+            else if (cmd == "clothes") {
+                // clothes start | clothes [status]: the human outfit catalog (game/clothes_catalog.h).
+                Out("  %s", words.size() > 1 && words[1] == "start" ? Game::StartClothesCatalog().c_str() : Game::ClothesCatalogStatus().c_str());
             }
             else if (cmd == "markers") {
                 // markers [agent]: the client world's map references per type, and an agent's "Player"
