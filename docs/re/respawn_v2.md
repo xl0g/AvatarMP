@@ -104,9 +104,14 @@ The client shows the death from the replicated health. `Agent:DeathTime` (client
 - landmark / entity: validation `0x142A71B80` / `0x142A71C00`, then the same message with `{mode 2,
   target GUID}`.
 
-`BClient_UIIsRespawnRequestInProgress` (Execute `0x1438B5D60`) returns `*(u8*)(clientPd+0x19)`.
-Whether the UI requests by itself (timer) or waits for the player is in the UI graph data, not in the
-executable: **check live** (§6, E1).
+The send `0x143940310(pd, &mode, &target)` returns at once if `pd+0x19` is set (one request at a
+time), fills the message, hands it to the request helper `0x143847FE0(agent, msg, pd, callback,
+2000 ms)` and sets **`pd+0x19 = 1`**; the callback `0x1438EF7F0` is only `mov byte [rcx+0x19], 0`.
+So the flag is cleared by the server's reply whatever its status (or, presumably, after the 2 s
+timeout the helper is given), and the status is not looked at there **[code for the send and the
+callback, inferred for the timeout]**. `BClient_UIIsRespawnRequestInProgress` (Execute
+`0x1438B5D60`) returns that byte. Whether the UI requests by itself (timer) or waits for the player
+is in the UI graph data, not in the executable: **check live** (§6, E1).
 
 **Server (our in-process game server).** Handlers registered per player agent on its replication
 record (`*(agent+0x7A8)`) by `0x1410E0230` (`0x142A7BB40(record, handler, record+0xA0, record+0xB0)`):
@@ -218,8 +223,10 @@ The death UI's own request still reaches our server and would respawn the player
   order into `{2, X, heading}` with `point = nullptr`. The UI's request completes the normal way, so
   the client's "request in progress" (`pd+0x19`) and the death screen behave as in solo.
 - **(b) Refuse and wait.** Return false from the hook while the server holds the player dead; the
-  handler then answers the game's own "refused" status (§2.2), so the client is told, not left
-  waiting **[inferred: whether the death screen offers the request again, and `pd+0x19`, are E7]**.
+  handler then answers the game's own "refused" status (§2.2), and the client's reply callback clears
+  `pd+0x19` whatever the status, so nothing is left "in progress" **[code]**. Whether the death
+  screen then asks again (a loop of refused requests every few seconds, harmless) or waits for the
+  player is E7.
   Send "respawn requested" to the server (a script event, e.g. `playerRequestRespawn`); respawn later
   with §4.2. The quest-restart message (`*0x1499A1060`) goes through `RequestRespawn`, not
   `QueueRespawn`: leave it alone (story menus are not used in our sessions) or hook `RequestRespawn`
@@ -322,11 +329,14 @@ All on the running game, server thread (`s …`), our agent from `chars` (`p0`).
   gone, standing at X. Call it twice in a row: the second returns false.
 - **E3 — repeatability.** Kill + E2 ten times in a row with the bot connected; the bot's view of us
   (replica on its game) falls and stands each time; no crash; checks clean.
-- **E4 — the race.** Dead, let the UI request (E1 timing) and call E2 just before; see whether the
-  player is teleported twice (tp queue `+0x70` set).
+- **E4 — the race.** Dead, call today's `/revive` (`RespawnAt`) just before the UI's request (E1
+  timing): the player is expected to be teleported twice (the UI's order queued in the controller,
+  `tp+0x70` set, replayed after ours). Then the same with E2 (`QueueRespawn`) first: the UI's order is
+  expected to be refused (`+0x9AC` already set) and only one teleport to happen.
 - **E5 — teleport side effects.** Alive with less than max health, `/tp` somewhere: health after
   (kind 6 heals) and colours; then the same with a kind-1 request.
 - **E6 — group respawn.** With the bot's character present, respawn ourselves; watch the
   character's `tp+0xC8` and position for a jump.
-- **E7 — refusing.** Hook test: make `QueueRespawn` return false once; watch `clientPd+0x19` and the
-  death screen (stuck or retrying) before choosing §4.3 (b).
+- **E7 — refusing.** Hook test: make `QueueRespawn` return false while dead; expect `clientPd+0x19`
+  back to 0 within a frame or two of the reply; note whether the death screen asks again (how often)
+  or waits, before choosing §4.3 (b).
