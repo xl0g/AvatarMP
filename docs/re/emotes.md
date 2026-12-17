@@ -52,7 +52,10 @@ Execute found from the function that resolves the node's pins and calls the comp
 | Get Emote Name / Info / Image / Category | `0x149B6C650` / `0x149B6C770` / `0x149B6C6B0` / `0x149B6C5F0` | `0x143F73010` / `0x143F72D50` / `0x143F72C50` / `0x143F72B50` | database reads (§3) |
 | Set Wheel Slot, Get Owned / Wheel lists, Is Wheel Active | `0x149B6C470`, `0x149B6C4D0`, `0x149B6C590`, `0x149B6C2F0` | — | wheel UI |
 
-Registration of all of them: `0x143F09E10`. `C` = `*(GetLocalPlayerAgent() + 0xE68)` with
+Registration of all of them: `0x143F09E10`. The Execute column of Play / Is Playing / Play Default was
+matched by what the functions do (they sit next to Stop Emote's Execute and call the component), not
+through the descriptor's vtable [inferred]; Stop, Can Play and the database getters came from the
+node vtables (slot 12) [code]. `C` = `*(GetLocalPlayerAgent() + 0xE68)` with
 `GetLocalPlayerAgent` `0x1435A1690` (`*(0x149ADB058) → +0x128 → +0x28 → 0x1438E32E0 → +0x10 →
 +0x28`, the same chain as the live console's `local`) [code].
 
