@@ -45,7 +45,7 @@ it is held down (`HoldDown`, bleed-out timer `hc+0x1D8` pushed back) and revived
 client side (`KillReplica`/`ReviveReplica`). `RespawnAt` is refused for characters
 (`kGameRespawn = false`: it crashed at old `0x140E059A3`, "it notifies a client we do not have").
 
-A character that still reaches state 2 on our server (§3.3 lists how) is **replaced**: `HasDied` →
+A character that still reaches state 2 on our server (§3.2, §3.3: ways it can) is **replaced**: `HasDied` →
 despawn job → the game's own client close (enter 13, `0x14092AE40`) → a new character once its player
 lives again (`player_service.cpp`). Dead characters are no longer parked under the map, which is what
 `respawn.md` §4.2 suspected for the 11-18 pool crash. A replacement still creates a character (the
