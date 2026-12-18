@@ -480,6 +480,24 @@ namespace AvatarMP::Game {
         std::vector<float> gTargetSnapshot;
         std::atomic<bool> gWeaponOnHuman {false}; // retarget weaponhand on|off: the Na'vi's weapon bones on the human's
         float gSourceSnapshotHeading = 0.0f; // the source entity's heading at that moment (agent+0xA0)
+        // The human's pose follows the Na'vi's one frame at a time. Both agents update on worker threads in
+        // any order, so an evaluation found either this frame's snapshot or the last one: the human's pose
+        // stood still for a frame, then jumped two (saccades). With the previous snapshot kept, each
+        // evaluation takes the one after the last it used (switch posebuffer; counted either way).
+        std::vector<float> gSourceSnapshotPrev;
+        float gSourceSnapshotPrevHeading = 0.0f;
+        uint64_t gSourceSnapshotSeq      = 0; // snapshots taken
+        uint64_t gSourceSeqUsed          = 0; // the one the last evaluation used
+        std::atomic<bool> gPoseBuffer {true};
+        // The Na'vi's place with each snapshot, for the human's: read live, it was this frame's or the
+        // last one's by thread order (the human 0 or 1 frame behind, standing still or jumping).
+        float gSourcePlace[3] {}, gSourcePlacePrev[3] {};
+        uint64_t gPlacedSeq   = 0;        // the snapshot the human was last placed from
+        float gHumanPlace[4] {};          // that place (x y z heading), for the human's after-update too
+        bool gHumanPlaceValid = false;
+        uint32_t gPlaceNew = 0, gPlaceRepeated = 0, gPlaceSkipped = 0;
+        uint32_t gPoseNew = 0, gPoseRepeated = 0, gPoseSkipped = 0, gPoseBuffered = 0;
+        ULONGLONG gPoseTracedAt = 0;
         std::vector<float> gSourcePositions; // the source's model-space bone positions, 3 a bone
         // The root markers. The Na'vi's pelvis is a root beside its marker, the human's hangs from
         // its marker; the Na'vi's marker (turns, root motion) is drawn over its whole model, so the
@@ -831,7 +849,35 @@ namespace AvatarMP::Game {
             // The source's drawn pose, relative to its marker, the marker's own rotation in front.
             // The snapshot taken after the source's own update (RetargetAfterUpdate): read here, on the
             // evaluation thread, the matrices were sometimes half written, and a bone jumped for a frame.
-            const std::vector<float> &sourceDrawn = gSourceSnapshot; // both under gEvalMutex: read in place
+            // Both under gEvalMutex: read in place. The one after the last used when two came since (gPoseBuffer).
+            const uint64_t latestSeq = gSourceSnapshotSeq;
+            const bool usePrev       = gPoseBuffer.load(std::memory_order_relaxed) && gSourceSeqUsed != 0 && latestSeq >= gSourceSeqUsed + 2 &&
+                                 gSourceSnapshotPrev.size() == gSourceSnapshot.size();
+            const std::vector<float> &sourceDrawn = usePrev ? gSourceSnapshotPrev : gSourceSnapshot;
+            {
+                const uint64_t used = usePrev ? latestSeq - 1 : latestSeq;
+                if (gSourceSeqUsed != 0) {
+                    if (used == gSourceSeqUsed) {
+                        ++gPoseRepeated;
+                    }
+                    else {
+                        ++gPoseNew;
+                        gPoseSkipped += used > gSourceSeqUsed + 1 ? static_cast<uint32_t>(used - gSourceSeqUsed - 1) : 0;
+                    }
+                }
+                gPoseBuffered += usePrev ? 1 : 0;
+                gSourceSeqUsed = used;
+                const ULONGLONG now = GetTickCount64();
+                if (now - gPoseTracedAt >= 5000) {
+                    if (gPoseTracedAt != 0) {
+                        Core::Trace("retarget: Na'vi pose per evaluation in 5 s: %u new, %u repeated, %u skipped; %u from the kept one; human placed %u new, %u repeated, %u skipped (posebuffer %s)",
+                            gPoseNew, gPoseRepeated, gPoseSkipped, gPoseBuffered, gPlaceNew, gPlaceRepeated, gPlaceSkipped, gPoseBuffer.load() ? "on" : "off");
+                    }
+                    gPoseTracedAt = now;
+                    gPoseNew = gPoseRepeated = gPoseSkipped = gPoseBuffered = 0;
+                    gPlaceNew = gPlaceRepeated = gPlaceSkipped = 0;
+                }
+            }
             if (gEvalSourceMarker < 0 || sourceDrawn.size() / 16 != sourceCount) {
                 static uint32_t refused = 0;
                 if (refused++ % 600 == 0) {
@@ -845,7 +891,8 @@ namespace AvatarMP::Game {
             const float *pm = sourceDrawn.data() + gEvalSourceMarker * 16;
             float entityRows[16] {};
             {
-                const float c = std::cos(gSourceSnapshotHeading), sn = std::sin(gSourceSnapshotHeading);
+                const float heading = usePrev ? gSourceSnapshotPrevHeading : gSourceSnapshotHeading;
+                const float c = std::cos(heading), sn = std::sin(heading);
                 const float rows[16] = {c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, 0, 0, 0, 1};
                 std::memcpy(entityRows, rows, sizeof(rows));
             }
@@ -2386,6 +2433,40 @@ namespace AvatarMP::Game {
                 return false;
             }
         }
+
+        // The Na'vi's place for the human, from the snapshots (gPoseBuffer): before its update, the one
+        // after the place it was last given (chosen); after its update, the same again. False: read live.
+        bool BufferedSourcePlace(float at[3], float *heading, bool choose) {
+            if (!gPoseBuffer.load(std::memory_order_relaxed) || gEvalSourceAgent.load(std::memory_order_relaxed) != gFollowSource.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            std::lock_guard evalLock(gEvalMutex);
+            const uint64_t latest = gSourceSnapshotSeq;
+            if (latest < 2) {
+                return false;
+            }
+            if (choose || !gHumanPlaceValid) {
+                const uint64_t chosen = (gPlacedSeq != 0 && latest >= gPlacedSeq + 2) ? latest - 1 : latest;
+                const float *place    = chosen == latest ? gSourcePlace : gSourcePlacePrev;
+                const float face      = chosen == latest ? gSourceSnapshotHeading : gSourceSnapshotPrevHeading;
+                if (gPlacedSeq != 0) {
+                    if (chosen == gPlacedSeq) {
+                        ++gPlaceRepeated;
+                    }
+                    else {
+                        ++gPlaceNew;
+                        gPlaceSkipped += chosen > gPlacedSeq + 1 ? static_cast<uint32_t>(chosen - gPlacedSeq - 1) : 0;
+                    }
+                }
+                gPlacedSeq = chosen;
+                std::memcpy(gHumanPlace, place, 12);
+                gHumanPlace[3]   = face;
+                gHumanPlaceValid = true;
+            }
+            std::memcpy(at, gHumanPlace, 12);
+            *heading = gHumanPlace[3];
+            return true;
+        }
     } // namespace
 
     bool RetargetFollowing() {
@@ -2734,6 +2815,9 @@ namespace AvatarMP::Game {
     void SetRetargetSwitch(const char *name, bool on) {
         if (std::strcmp(name, "server") == 0) {
             gServerFollow = on;
+        }
+        else if (std::strcmp(name, "posebuffer") == 0) {
+            gPoseBuffer = on;
         }
         else if (std::strcmp(name, "driveflags") == 0) {
             gClearDriveFlags = on;
@@ -3283,7 +3367,7 @@ namespace AvatarMP::Game {
         // stayed at its lagging network position while the body was drawn on ours (play_as_human.md 11.7).
         if (agent == gFollowTarget.load() && !gSideBySide.load() && !(gFormFollow.load(std::memory_order_relaxed) && gFormPilot.load(std::memory_order_relaxed))) {
             float at[3] {}, heading = 0.0f;
-            if (ReadPlace(gFollowSource.load(), at, &heading)) {
+            if (BufferedSourcePlace(at, &heading, true) || ReadPlace(gFollowSource.load(), at, &heading)) {
                 if (gFormFollow.load(std::memory_order_relaxed)) {
                     at[1] += gFormLift.load(std::memory_order_relaxed);
                     if (gFormOwnHeading.load(std::memory_order_relaxed)) {
@@ -3340,7 +3424,11 @@ namespace AvatarMP::Game {
                 CopyDrawn(agent, gTargetSnapshot);
             }
             if (agent && agent == gEvalSourceAgent) {
+                std::swap(gSourceSnapshotPrev, gSourceSnapshot);
+                gSourceSnapshotPrevHeading = gSourceSnapshotHeading;
+                std::memcpy(gSourcePlacePrev, gSourcePlace, sizeof(gSourcePlace));
                 CopyDrawn(agent, gSourceSnapshot);
+                ++gSourceSnapshotSeq;
                 if (gStepLog.load(std::memory_order_relaxed) > 0) {
                     // Diagnostic (retarget switch steplog<frames>): heights per frame, entity against drawn body.
                     gStepLog.fetch_sub(1);
@@ -3358,8 +3446,7 @@ namespace AvatarMP::Game {
                         footY, human[0], human[1], human[2], hPelvis);
                 }
                 ProbeWeaponHand(agent, gSourceInstance);
-                float place[3] {};
-                ReadPlace(agent, place, &gSourceSnapshotHeading);
+                ReadPlace(agent, gSourcePlace, &gSourceSnapshotHeading);
                 // (Moving its weapon bones' drawn matrices onto the human did not move its weapon, 2026-11-28:
                 // the weapon is not drawn from them.)
             }
@@ -3367,7 +3454,8 @@ namespace AvatarMP::Game {
         // The human's replica on the Na'vi's place, every frame (after its own update, before drawing).
         if (agent == gFollowTarget.load()) {
             float at[3] {}, heading = 0.0f;
-            if (!(gFormFollow.load(std::memory_order_relaxed) && gFormPilot.load(std::memory_order_relaxed)) && ReadPlace(gFollowSource.load(), at, &heading)) {
+            if (!(gFormFollow.load(std::memory_order_relaxed) && gFormPilot.load(std::memory_order_relaxed)) &&
+                ((!gSideBySide.load() && BufferedSourcePlace(at, &heading, false)) || ReadPlace(gFollowSource.load(), at, &heading))) {
                 if (gSideBySide.load()) {
                     // 1.5 m to the source's right, to see both poses together.
                     at[0] += 1.5f * std::cos(heading);
