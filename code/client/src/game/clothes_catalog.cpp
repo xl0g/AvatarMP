@@ -78,6 +78,59 @@ namespace AvatarMP::Game {
         };
         std::mutex gMutex;
         Walk gWalk;
+        std::string gOutfitsJson;        // HumanOutfitsJson, from the last walk
+        std::vector<std::string> gParts; // CatalogParts
+        ULONGLONG gAutoTriedAt = 0;      // the first walk, started once the configs are there
+
+        // "blue/graph objects/gear/cus_13_gear.mgraphobject" -> "cus_13_gear".
+        std::string ShortPart(const std::string &path) {
+            const size_t slash = path.find_last_of('/');
+            std::string name   = slash == std::string::npos ? path : path.substr(slash + 1);
+            const size_t dot   = name.find('.');
+            return dot == std::string::npos ? name : name.substr(0, dot);
+        }
+        // Skin tones as the creator names them, by ethnicity criterion bit (kCriteriaNames[0]).
+        constexpr const char *kTones[] {"cau", "sas", "afr", "his", "eas", "mid"};
+
+        // gMutex held: the creator's view of a finished walk.
+        void BuildCreatorData(Walk &walk) {
+            json outfits = json::array();
+            std::set<std::string> parts;
+            for (const Root &root : walk.roots) {
+                const auto graph = walk.graphs.find(root.path);
+                if (!root.rig.empty() || graph == walk.graphs.end() || root.configs.empty()) {
+                    continue; // a rig of its own (the AMP suit pilot): not our human's body
+                }
+                json slots = json::array();
+                for (const Slot &slot : graph->second.slots) {
+                    json variants = json::array();
+                    for (const Variant &v : slot.variants) {
+                        const std::string part = v.path.empty() ? std::string() : ShortPart(v.path);
+                        if (part.empty() || part.find("weapon_codex") != std::string::npos) {
+                            continue; // a weapon prop, or a variant without a graph of its own
+                        }
+                        json tones = json::array();
+                        for (int t = 0; t < 6; ++t) {
+                            if (v.masks[0] & (1u << t)) {
+                                tones.push_back(kTones[t]);
+                            }
+                        }
+                        variants.push_back({{"part", part}, {"eth", std::move(tones)}});
+                        if (part.rfind("human_character", 0) != 0) {
+                            parts.insert(part);
+                        }
+                    }
+                    if (!variants.empty()) {
+                        slots.push_back({{"p", slot.probability}, {"opt", slot.hasEntries}, {"v", std::move(variants)}});
+                    }
+                }
+                if (!slots.empty()) {
+                    outfits.push_back({{"name", root.configs.front()}, {"configs", root.configs}, {"slots", std::move(slots)}});
+                }
+            }
+            gOutfitsJson = json {{"outfits", std::move(outfits)}}.dump();
+            gParts.assign(parts.begin(), parts.end());
+        }
 
         template <size_t N>
         void CopyText(char (&to)[N], const char *from) {
@@ -286,12 +339,14 @@ namespace AvatarMP::Game {
             walk.result  = line;
             walk.running = false;
             walk.done    = true;
+            BuildCreatorData(walk);
             Core::Trace("clothes: %s", line);
         }
     } // namespace
 
-    std::string StartClothesCatalog() {
-        std::lock_guard lock(gMutex);
+    namespace {
+        // gMutex held.
+        std::string StartLocked() {
         if (gWalk.running) {
             return "already walking (clothes status)";
         }
@@ -305,6 +360,22 @@ namespace AvatarMP::Game {
         gWalk.running = true;
         Core::Trace("clothes: %zu human look graphs from %zu configs, one per frame", gWalk.roots.size(), configs);
         return std::to_string(gWalk.roots.size()) + " human look graphs (of " + std::to_string(configs) + " configs), walked one per frame";
+        }
+    } // namespace
+
+    std::string StartClothesCatalog() {
+        std::lock_guard lock(gMutex);
+        return StartLocked();
+    }
+
+    std::string HumanOutfitsJson() {
+        std::lock_guard lock(gMutex);
+        return gOutfitsJson;
+    }
+
+    std::vector<std::string> CatalogParts() {
+        std::lock_guard lock(gMutex);
+        return gParts;
     }
 
     std::string ClothesCatalogStatus() {
@@ -317,6 +388,18 @@ namespace AvatarMP::Game {
 
     void ClothesCatalogFrame() {
         std::lock_guard lock(gMutex);
+        if (!gWalk.running && !gWalk.done) {
+            // The first walk by itself once the NPC configs are loaded (the creator's outfit list).
+            const ULONGLONG now = GetTickCount64();
+            if (now - gAutoTriedAt >= 3000) {
+                gAutoTriedAt = now;
+                size_t configs = 0;
+                if (!HumanRoots(&configs).empty()) {
+                    Core::Trace("clothes: first walk by itself: %s", StartLocked().c_str());
+                }
+            }
+            return;
+        }
         if (!gWalk.running) {
             return;
         }

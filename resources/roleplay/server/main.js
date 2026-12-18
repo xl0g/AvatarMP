@@ -88,7 +88,7 @@ function check(state) {
         // A top fits the skin layer of its own build only (another build's: no hands, or no torso).
         const torso = /^\d{2}$/.test(h.torso) ? h.torso : "01";
         const topBuild = (/^g_rst_upperbody_(\d+)[a-z]/.exec(h.top || "") || [])[1];
-        if (h.top && topBuild !== torso) return { error: "That top does not fit this build." };
+        if (h.top && topBuild && topBuild !== torso) return { error: "That top does not fit this build." };
         human = {
             tone: TONES.includes(h.tone) ? h.tone : "cau",
             torso: /^\d{2}$/.test(h.torso) ? h.torso : "01",

@@ -1,7 +1,10 @@
 #include <utils/safe_win32.h>
 
 #include "human_look.h"
+#include "clothes_catalog.h"
 #include "forms.h"
+#include "keep_store.h"
+#include "local_player.h"
 #include "server_world.h"
 
 #include "core/crash.h"
@@ -239,6 +242,12 @@ namespace AvatarMP::Game {
                 from += got - prefix.size() - 80; // overlap: a name across two chunks
             }
         }
+        // With every part the game's human outfits draw (game/clothes_catalog.h), loaded or not yet. Only
+        // those are taken beyond the resistance's own pieces: other loaded "cus_" graphs are the Na'vi
+        // characters' bodies, and a human given one was never built (invisible, 2026-12-18).
+        const std::vector<std::string> catalogParts = CatalogParts();
+        const std::set<std::string> human(catalogParts.begin(), catalogParts.end());
+        names.insert(catalogParts.begin(), catalogParts.end());
         static const char *const kTones[] = {"afr", "cau", "eas", "his", "mid", "sas"};
         auto starts = [](const std::string &s, const char *p) { return s.rfind(p, 0) == 0; };
         auto ends   = [](const std::string &s, const char *p) {
@@ -257,14 +266,19 @@ namespace AvatarMP::Game {
                 }
                 (toned ? out.skin : out.top).push_back(name);
             }
-            else if (starts(name, "g_rst_lowerbody_")) {
+            else if (starts(name, "g_rst_lowerbody_") || (starts(name, "g_rda_tro_lowerbody_") && human.count(name))) {
                 out.bottom.push_back(name);
             }
-            else if (starts(name, "g_hmn_mask_")) {
+            else if (starts(name, "g_hmn_mask_") || (starts(name, "cus_") && ends(name, "_mask") && human.count(name))) {
                 out.mask.push_back(name);
             }
-            else if (starts(name, "hmn_hair_")) {
+            else if (starts(name, "hmn_hair_") || (starts(name, "cus_") && name.find("_hair") != std::string::npos && human.count(name))) {
                 out.hair.push_back(name);
+            }
+            else if (human.count(name) && (name.find("tro_upperbody_") != std::string::npos || ((starts(name, "cus_") || starts(name, "res_cus_")) && (ends(name, "_gear") || ends(name, "_body"))))) {
+                // RDA uniform tops (worn over build 01's skin by the game's soldiers), and the whole outfits
+                // of the game's named characters: free of the build rule.
+                out.top.push_back(name);
             }
         }
         return out;
@@ -317,8 +331,24 @@ namespace AvatarMP::Game {
 
         void Publish(const std::vector<std::string> &parts) {
             const auto look = Shared::Entities::PlayerHumanLook::FromParts(parts);
-            std::lock_guard lock(gPublishedMutex);
-            gPublished = look;
+            {
+                std::lock_guard lock(gPublishedMutex);
+                gPublished = look;
+            }
+            // Kept for the next module: a reload takes our human down, the next one makes it again.
+            std::string text;
+            for (const auto &part : parts) {
+                text += (text.empty() ? "" : " ") + part;
+            }
+            char *kept = nullptr;
+            if (!text.empty() && (kept = static_cast<char *>(HeapAlloc(GetProcessHeap(), 0, text.size() + 1))) != nullptr) {
+                std::memcpy(kept, text.c_str(), text.size() + 1);
+            }
+            if (void *old = reinterpret_cast<void *>(Keep::Get(Keep::Slot::HumanParts))) {
+                Keep::Set(Keep::Slot::HumanParts, 0);
+                HeapFree(GetProcessHeap(), 0, old);
+            }
+            Keep::Set(Keep::Slot::HumanParts, reinterpret_cast<uint64_t>(kept));
         }
 
         // Every gear name this game's loaded variant tables hold (main thread): a replicated look is
@@ -432,6 +462,40 @@ namespace AvatarMP::Game {
     }
 
     // Back to the Na'vi: the human goes (made again on the next Human.play, ~2.5 s).
+    void RestoreHumanAfterReload() {
+        static bool checked = false;
+        if (checked || gHumanUp) {
+            checked = true;
+            return;
+        }
+        LocalPlayerState local;
+        if (!ReadLocalPlayer(local) || !local.entity) {
+            return; // not in the world yet
+        }
+        checked              = true;
+        const char *kept     = reinterpret_cast<const char *>(Keep::Get(Keep::Slot::HumanParts));
+        std::vector<std::string> parts;
+        std::string word;
+        for (const char *c = kept; c && *c; ++c) {
+            if (*c == ' ') {
+                if (!word.empty()) {
+                    parts.push_back(word);
+                }
+                word.clear();
+            }
+            else {
+                word += *c;
+            }
+        }
+        if (!word.empty()) {
+            parts.push_back(word);
+        }
+        if (!parts.empty()) {
+            Core::Trace("human look: the human played before the module reload made again (%zu parts)", parts.size());
+            PlayHumanWithLook(parts);
+        }
+    }
+
     void StopHumanPlayer() {
         if (!gHumanUp) {
             return;

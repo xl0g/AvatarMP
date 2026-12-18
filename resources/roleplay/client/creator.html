@@ -257,13 +257,15 @@
   // A top fits the skin layer of its own build only: "g_rst_upperbody_02a" goes on build 02. Another
   // build's top left the human without hands (02 + 03a) or without a torso (02 + 01a).
   const topBuild = name => (/^g_rst_upperbody_(\d+)[a-z]/.exec(name) || [])[1] || '';
-  function topsFor(torso) { return ((data && data.human.top) || []).filter(n => topBuild(n) === torso); }
+  // Tops of a build (g_rst_upperbody_02a) fit that build only; RDA uniforms and named characters' outfits fit any.
+  function topsFor(torso) { return ((data && data.human.top) || []).filter(n => !topBuild(n) || topBuild(n) === torso); }
   function fitTop(h) {
-    if (h.top && topBuild(h.top) !== h.torso) { const fits = topsFor(h.torso); h.top = fits.length ? fits[0] : ''; }
+    if (h.top && topBuild(h.top) && topBuild(h.top) !== h.torso) { const fits = topsFor(h.torso); h.top = fits.length ? fits[0] : ''; }
   }
 
   function pretty(part) {
-    const t = part.replace(/^g_rst_|^g_hmn_|^hmn_/, '').replace(/_m$/, '').replace(/_/g, ' ').trim();
+    const t = part.replace(/^g_rst_|^g_rda_|^g_hmn_|^hmn_|^res_/, '').replace(/^tro_/, 'RDA ').replace(/^cus_(\d+)_gear$/, 'Outfit $1').replace(/^cus_(\d+)_/, 'Character $1 ')
+      .replace(/_m$/, '').replace(/_/g, ' ').trim();
     return t.charAt(0).toUpperCase() + t.slice(1);
   }
 

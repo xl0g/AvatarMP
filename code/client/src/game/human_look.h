@@ -45,6 +45,8 @@ namespace AvatarMP::Game {
     // Runs as a live console sequence. StopHumanPlayer: back to the Na'vi.
     void PlayHumanWithLook(const std::vector<std::string> &parts);
     void StopHumanPlayer();
+    // PollFrame: the human played before a module reload, made again once in the world (Keep::Slot::HumanParts).
+    void RestoreHumanAfterReload();
     // A form (game/forms.h) takes over: the human is no longer ours to stop (its follow and NPC are the
     // form's now). True when a human was played.
     bool ReleaseHumanForForm();

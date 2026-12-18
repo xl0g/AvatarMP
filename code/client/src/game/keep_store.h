@@ -15,6 +15,7 @@ namespace AvatarMP::Game::Keep {
         HumanGroup1,       // the next module if this one is reloaded meanwhile)
         ColorOriginals,    // customization.cpp: the game's colours of the item types we changed (process heap)
         MapBlips,          // map_blips.cpp: our map references, removed by the next module (process heap)
+        HumanParts,        // human_look.cpp: the parts of the human we play, made again by the next module (process heap text)
         Count
     };
     uint64_t Get(Slot slot);

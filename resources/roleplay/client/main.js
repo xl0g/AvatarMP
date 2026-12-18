@@ -33,17 +33,24 @@ function whenReady(fn) {
 
 // A top fits the skin layer of its own build only ("g_rst_upperbody_02a" on build 02): another build's
 // top left the human without hands or torso. A saved look from before that rule gets a top that fits.
+// RDA uniform tops go over build 01's skin, as the game's soldiers wear them; a named character's whole
+// outfit (cus_*_gear) is worn alone, its own body and legs.
 const topBuild = (name) => (/^g_rst_upperbody_(\d+)[a-z]/.exec(name || "") || [])[1] || "";
+const isUniform = (name) => /tro_upperbody_/.test(name || "");
+const isOutfit = (name) => /^(res_)?cus_\d+_(gear|body)$/.test(name || "");
 function humanParts(h) {
-    const torso = h.torso || "01";
+    let torso = h.torso || "01";
     let top = h.top || "";
-    if (top && topBuild(top) !== torso) {
+    if (top && topBuild(top) && topBuild(top) !== torso) {
         top = (Human.getParts().top || []).find((t) => topBuild(t) === torso) || "";
     }
+    if (isUniform(top)) torso = "01";
     const parts = [];
     if (h.mask) parts.push(h.mask);
-    parts.push(h.bottom);
-    parts.push(`g_rst_upperbody_${torso}_${h.tone || "cau"}_m`);
+    if (!isOutfit(top)) {
+        parts.push(h.bottom);
+        parts.push(`g_rst_upperbody_${torso}_${h.tone || "cau"}_m`);
+    }
     if (top) parts.push(top);
     if (h.hair) parts.push(h.hair);
     return parts;
