@@ -24,6 +24,12 @@
 
 namespace AvatarMP::Game {
     namespace {
+        std::vector<std::string> gLastBuilt;  // the last look that built (main thread)
+        std::vector<std::string> gTrying;     // the look played last, its attach pending or done
+        std::set<std::string> gUnbuildable;   // parts that never built on our human, left out of the lists
+    } // namespace
+
+    namespace {
         // docs/re/human_looks.md
         constexpr size_t kEngineString       = 0x10;      // char* (heap, flag byte +0xF set) or inline chars
 
@@ -256,6 +262,9 @@ namespace AvatarMP::Game {
         };
         LookCatalog out;
         for (const auto &name : names) {
+            if (gUnbuildable.count(name)) {
+                continue; // never built on our human (HumanLookFailed)
+            }
             if (ends(name, "_f") || name.find("_f_") != std::string::npos) {
                 continue; // female parts: not checked yet
             }
@@ -288,7 +297,7 @@ namespace AvatarMP::Game {
         std::vector<std::string> heads;
         for (const auto &part : CatalogParts()) {
             const bool female = (part.size() > 2 && part.compare(part.size() - 2, 2, "_f") == 0) || part.find("_f_") != std::string::npos;
-            if (!female && (part.rfind("hmn_head_", 0) == 0 || (part.rfind("cus_", 0) == 0 && part.find("_head") != std::string::npos))) {
+            if (!female && !gUnbuildable.count(part) && (part.rfind("hmn_head_", 0) == 0 || (part.rfind("cus_", 0) == 0 && part.find("_head") != std::string::npos))) {
                 heads.push_back(part);
             }
         }
@@ -380,14 +389,18 @@ namespace AvatarMP::Game {
 
         // Once the human's replica is built: the retarget on it (before the follow: the other order
         // records no client agent), the follow, the weapon in its hand, the human-sized capsule.
+        // Not built in 8 s (a look builds in under half a second): some of the game's parts never build
+        // on our human (cus_84_head, cus_100_head, 2026-12-18), and it stayed invisible.
         const char *AttachScript() {
-            return "awaitbuilt human 20000\n"
+            return "awaitbuilt human 8000\n"
                    "let hum_c ca\n"
                    "retarget hum_c local 0.72\n"
                    "s rfollow human me\n"
                    "retarget switch weaponhand on\n"
                    "capsule human on\n"
+                   "humanlook ok\n"
                    "awaitbuilt-else\n"
+                   "humanlook failed\n"
                    "#endawait\n";
         }
     } // namespace
@@ -415,6 +428,7 @@ namespace AvatarMP::Game {
         for (const auto &part : parts) {
             list += " " + part;
         }
+        gTrying = parts;
         // A form played (game/forms.h): its follow, capsule and camera let go, and the NPC made again as the human.
         const bool fromForm = YieldFormToHuman();
         if (gHumanUp && gHumanAttached && list == gHumanParts && !fromForm) {
@@ -437,6 +451,9 @@ namespace AvatarMP::Game {
         gHumanUp       = true;
         gHumanAttached = true;
         gHumanParts    = list;
+        // The attach of a look played before and not built yet goes: this one replaces it at once (it
+        // waited behind the other's wait, the human invisible meanwhile).
+        Core::LiveConsole::ClearQueue();
         Core::LiveConsole::Submit(script + AttachScript());
         Core::Trace("human look: play as a human with%s%s", list.c_str(), respawn ? " (made again)" : "");
     }
@@ -491,6 +508,27 @@ namespace AvatarMP::Game {
     }
 
     // Back to the Na'vi: the human goes (made again on the next Human.play, ~2.5 s).
+    void HumanLookBuilt() {
+        gLastBuilt = gTrying;
+    }
+
+    std::string HumanLookFailed() {
+        std::string dropped;
+        for (const auto &part : gTrying) {
+            if (std::find(gLastBuilt.begin(), gLastBuilt.end(), part) == gLastBuilt.end()) {
+                gUnbuildable.insert(part);
+                dropped += " " + part;
+            }
+        }
+        Core::Trace("human look: not built in time; left out from now on:%s; %s", dropped.empty() ? " (nothing new)" : dropped.c_str(),
+            gLastBuilt.empty() ? "no look built before" : "the last look that built worn again");
+        if (!gLastBuilt.empty() && gLastBuilt != gTrying) {
+            const std::vector<std::string> back = gLastBuilt;
+            PlayHumanWithLook(back);
+        }
+        return "not built:" + dropped;
+    }
+
     void RestoreHumanAfterReload() {
         static bool checked = false;
         if (checked || gHumanUp) {

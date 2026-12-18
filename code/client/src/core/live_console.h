@@ -16,4 +16,7 @@ namespace AvatarMP::Core::LiveConsole {
     // Commands queued as if dropped in a file (one per line): the in-game menus run the same
     // sequences as the tests (e.g. the human creator, docs/re/human_looks.md).
     void Submit(const std::string &script);
+    // Everything queued and not run yet dropped, a pending awaitbuilt with it (game/human_look.cpp: a
+    // new look replaces the attach of the one before).
+    void ClearQueue();
 } // namespace AvatarMP::Core::LiveConsole

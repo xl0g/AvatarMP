@@ -50,6 +50,10 @@ namespace AvatarMP::Game {
     void StopHumanPlayer();
     // PollFrame: the human played before a module reload, made again once in the world (Keep::Slot::HumanParts).
     void RestoreHumanAfterReload();
+    // The attach script's outcome (console humanlook): the look built; or it was not built in time, its
+    // new parts are left out of the lists from now on and the last look that built is worn again.
+    void HumanLookBuilt();
+    std::string HumanLookFailed();
     // A form (game/forms.h) takes over: the human is no longer ours to stop (its follow and NPC are the
     // form's now). True when a human was played.
     bool ReleaseHumanForForm();

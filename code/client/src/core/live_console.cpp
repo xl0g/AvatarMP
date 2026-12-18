@@ -1475,6 +1475,17 @@ expressions: + - * on hex (0x..) and decimal numbers, names, [x] = the qword at 
                     return fail();
                 }
             }
+            else if (cmd == "humanlook") {
+                // humanlook ok | humanlook failed: the attach script's outcome for the look just played
+                // (game/human_look.cpp): kept as the last look that builds, or that look's new parts
+                // dropped from the lists and the last one that built worn again.
+                if (words.size() > 1 && words[1] == "ok") {
+                    Game::HumanLookBuilt();
+                }
+                else if (words.size() > 1 && words[1] == "failed") {
+                    Out("  %s", Game::HumanLookFailed().c_str());
+                }
+            }
             else if (cmd == "awaitbuilt") {
                 // awaitbuilt <agent> <ms>: waits (without blocking) until the client has built that agent's
                 // entity, then let ca as pickguid does. Not in time: the lines up to "#endawait" are
@@ -2693,6 +2704,17 @@ if (words.size() > 3 && words[1] == "lift") {
         (void)now;
 #endif
         Drain(Where::Client);
+    }
+
+    void ClearQueue() {
+        auto &c = TheConsole();
+        {
+            std::lock_guard lock(c.queueMutex);
+            c.queue.clear();
+            c.resumeAt = 0;
+        }
+        std::lock_guard lock(c.varsMutex);
+        c.vars["_await_until"] = 0;
     }
 
     void Submit(const std::string &script) {
