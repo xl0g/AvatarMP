@@ -16,7 +16,7 @@ const FORM_ALIASES = {
 
 // /e <name | number> [loop] and /e stop (the client lists them with /e alone).
 Events.onClient("freeroam:emote", (player, data) => {
-    const words = String(data || "").trim().split(/\s+/).filter(Boolean);
+    const words = String((data && data.text) || "").trim().split(/\s+/).filter(Boolean);
     if (!words.length) return;
     if (words.length === 1 && words[0].toLowerCase() === "stop") {
         Players.stopEmote(player);
@@ -34,7 +34,7 @@ Events.onClient("freeroam:emote", (player, data) => {
 });
 
 Events.onClient("freeroam:form", (player, data) => {
-    const word = String(data || "").trim().toLowerCase();
+    const word = String((data && data.name) || "").trim().toLowerCase();
     if (!word) {
         Chat.sendToPlayer(player, "/form <npc config> or /form off. Short names: " + Object.keys(FORM_ALIASES).join(", "));
         return;

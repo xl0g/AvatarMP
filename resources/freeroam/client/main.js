@@ -19,7 +19,7 @@ Events.on("chatSend", (text) => {
     if (typeof text !== "string") return;
     const words = text.trim().split(/\s+/);
     if (words[0] !== "/form") return;
-    Events.emitServer("freeroam:form", words[1] || "");
+    Events.emitServer("freeroam:form", { name: words[1] || "" }); // an object: the server drops a bare string
     return false;
 });
 
@@ -36,6 +36,6 @@ Events.on("chatSend", (text) => {
         UI.notify(emotes.length ? "Emotes: " + names.slice(0, 40).join(", ") + (names.length > 40 ? " ..." : "") : "No emotes loaded yet.", { duration: 12 });
         return false;
     }
-    Events.emitServer("freeroam:emote", words.slice(1).join(" "));
+    Events.emitServer("freeroam:emote", { text: words.slice(1).join(" ") });
     return false;
 });
