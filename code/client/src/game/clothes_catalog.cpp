@@ -378,6 +378,66 @@ namespace AvatarMP::Game {
         return gParts;
     }
 
+    std::vector<std::string> OutfitPartsFor(const std::string &piece, const std::string &tone) {
+        std::lock_guard lock(gMutex);
+        if (!gWalk.done) {
+            return {};
+        }
+        int toneBit = -1;
+        for (int t = 0; t < 6; ++t) {
+            toneBit = tone == kTones[t] ? t : toneBit;
+        }
+        const auto female = [](const std::string &n) { return n.size() > 2 && (n.compare(n.size() - 2, 2, "_f") == 0 || n.find("_f_") != std::string::npos); };
+        // The outfit with the fewest slots that draws the piece: the named character's own, not a
+        // crowd outfit that lists it among others.
+        const Graph *best = nullptr;
+        for (const Root &root : gWalk.roots) {
+            const auto graph = gWalk.graphs.find(root.path);
+            if (!root.rig.empty() || graph == gWalk.graphs.end()) {
+                continue;
+            }
+            bool draws = false;
+            for (const Slot &slot : graph->second.slots) {
+                for (const Variant &v : slot.variants) {
+                    draws = draws || (!v.path.empty() && ShortPart(v.path) == piece);
+                }
+            }
+            if (draws && (!best || graph->second.slots.size() < best->slots.size())) {
+                best = &graph->second;
+            }
+        }
+        std::vector<std::string> parts;
+        if (!best) {
+            return parts;
+        }
+        for (const Slot &slot : best->slots) {
+            if (slot.probability < 50.0f) {
+                continue; // worn by some of them only
+            }
+            const Variant *pick = nullptr;
+            int score           = -1;
+            for (const Variant &v : slot.variants) {
+                const std::string part = v.path.empty() ? std::string() : ShortPart(v.path);
+                if (part.empty() || part.find("weapon_codex") != std::string::npos || part.find("flashlight") != std::string::npos) {
+                    continue;
+                }
+                // The piece itself first, then a male variant of our tone, then any male, then any.
+                const int s = (part == piece ? 8 : 0) + (!female(part) ? 4 : 0) + (toneBit >= 0 && (v.masks[0] & (1u << toneBit)) ? 2 : 0) + 1;
+                if (s > score) {
+                    score = s;
+                    pick  = &v;
+                }
+            }
+            if (pick) {
+                const std::string part = ShortPart(pick->path);
+                if (std::find(parts.begin(), parts.end(), part) == parts.end()) {
+                    parts.push_back(part);
+                }
+            }
+        }
+        return parts;
+    }
+
     std::string ClothesCatalogStatus() {
         std::lock_guard lock(gMutex);
         if (gWalk.running) {

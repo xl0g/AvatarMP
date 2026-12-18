@@ -322,7 +322,8 @@ namespace AvatarMP::Core::ScriptNatives {
 
         void GetParts(const v8::FunctionCallbackInfo<v8::Value> &args) {
             const auto parts = Game::ScanLookCatalog();
-            args.GetReturnValue().Set(FromJson(args.GetIsolate(), {{"skin", parts.skin}, {"top", parts.top}, {"bottom", parts.bottom}, {"mask", parts.mask}, {"hair", parts.hair}}));
+            args.GetReturnValue().Set(FromJson(args.GetIsolate(),
+                {{"skin", parts.skin}, {"top", parts.top}, {"bottom", parts.bottom}, {"mask", parts.mask}, {"hair", parts.hair}, {"head", Game::LookCatalogHeads()}}));
         }
 
         void Play(const v8::FunctionCallbackInfo<v8::Value> &args) {

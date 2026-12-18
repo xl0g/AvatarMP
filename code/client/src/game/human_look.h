@@ -39,6 +39,9 @@ namespace AvatarMP::Game {
         std::vector<std::string> skin, top, bottom, mask, hair;
     };
     LookCatalog ScanLookCatalog();
+    // The heads the game's human outfits wear (male; hmn_head_*, the named characters' cus_*_head):
+    // for the creator's head choice. Empty before the outfits are walked (game/clothes_catalog.h).
+    std::vector<std::string> LookCatalogHeads();
 
     // Play as a human wearing these parts (short names, ExpandLookParts): any human of ours goes, a
     // new one is spawned with the look and follows us (the retarget, docs/re/play_as_human.md 11).

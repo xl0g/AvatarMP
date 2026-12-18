@@ -11,7 +11,7 @@
 //                                  the Na'vi; null: the Na'vi (docs/design/forms.md). Character.getForm(): its name or null
 //   Character.getEmotes()          the game's emotes: [{n, name, image, category}]
 //   Character.playEmote(name | n, {loop}?)  play one (moving stops it); everyone sees it. Character.stopEmote()
-//   Human.getParts()               the human parts the game has loaded: {skin, top, bottom, mask, hair}
+//   Human.getParts()               the human parts the game has loaded: {skin, top, bottom, mask, hair, head}
 //   Human.play(parts)              play as a human wearing these parts (docs/re/human_looks.md)
 //   Human.stop()                   back to the Na'vi
 //   Human.isPlaying()

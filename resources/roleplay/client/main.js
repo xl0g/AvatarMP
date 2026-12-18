@@ -52,6 +52,7 @@ function humanParts(h) {
         parts.push(`g_rst_upperbody_${torso}_${h.tone || "cau"}_m`);
     }
     if (top) parts.push(top);
+    if (h.head) parts.push(h.head);
     if (h.hair) parts.push(h.hair);
     return parts;
 }
@@ -98,7 +99,7 @@ function stopHuman() {
     playHuman([]);
 }
 
-// Wears a saved character: {species, navi: {male, face, chosen}, human: {tone, torso, top, bottom, mask, hair}}.
+// Wears a saved character: {species, navi: {male, face, chosen}, human: {tone, torso, top, bottom, mask, hair, head}}.
 function wear(character) {
     if (character.species === "human" && character.human && character.human.bottom) {
         playHuman(humanParts(character.human));

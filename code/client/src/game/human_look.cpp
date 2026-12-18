@@ -284,6 +284,17 @@ namespace AvatarMP::Game {
         return out;
     }
 
+    std::vector<std::string> LookCatalogHeads() {
+        std::vector<std::string> heads;
+        for (const auto &part : CatalogParts()) {
+            const bool female = (part.size() > 2 && part.compare(part.size() - 2, 2, "_f") == 0) || part.find("_f_") != std::string::npos;
+            if (!female && (part.rfind("hmn_head_", 0) == 0 || (part.rfind("cus_", 0) == 0 && part.find("_head") != std::string::npos))) {
+                heads.push_back(part);
+            }
+        }
+        return heads;
+    }
+
     namespace {
         bool ReadLookList(uintptr_t clientAgent, uintptr_t *data, uint32_t *count) {
             __try {
@@ -381,7 +392,25 @@ namespace AvatarMP::Game {
         }
     } // namespace
 
-    void PlayHumanWithLook(const std::vector<std::string> &parts) {
+    void PlayHumanWithLook(const std::vector<std::string> &chosen) {
+        // A named character's outfit (cus_13_gear) is clothes only: without a head chosen, the head of
+        // the game's NPC that wears it (none at all otherwise, 2026-12-18). Everything else is as chosen.
+        std::vector<std::string> parts = chosen;
+        const bool hasHead = std::any_of(chosen.begin(), chosen.end(), [](const std::string &p) { return p.find("_head") != std::string::npos; });
+        for (const auto &part : chosen) {
+            const bool named = (part.rfind("cus_", 0) == 0 || part.rfind("res_cus_", 0) == 0) && (part.find("_gear") != std::string::npos || part.find("_body") != std::string::npos);
+            if (!named || hasHead) {
+                continue;
+            }
+            for (const auto &piece : OutfitPartsFor(part, "cau")) {
+                if (piece.find("_head") != std::string::npos) {
+                    Core::Trace("human look: %s worn with its own head %s (none chosen)", part.c_str(), piece.c_str());
+                    parts.push_back(piece);
+                    break;
+                }
+            }
+            break;
+        }
         std::string list;
         for (const auto &part : parts) {
             list += " " + part;

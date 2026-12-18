@@ -264,7 +264,7 @@
   }
 
   function pretty(part) {
-    const t = part.replace(/^g_rst_|^g_rda_|^g_hmn_|^hmn_|^res_/, '').replace(/^tro_/, 'RDA ').replace(/^cus_(\d+)_gear$/, 'Outfit $1').replace(/^cus_(\d+)_/, 'Character $1 ')
+    const t = part.replace(/^g_rst_|^g_rda_|^g_hmn_|^hmn_|^res_/, '').replace(/^head_(\w+?)_m_01$/, 'Head $1').replace(/^head_01_m$/, 'Head').replace(/^tro_/, 'RDA ').replace(/^cus_(\d+)_gear$/, 'Outfit $1').replace(/^cus_(\d+)_/, 'Character $1 ')
       .replace(/_m$/, '').replace(/_/g, ' ').trim();
     return t.charAt(0).toUpperCase() + t.slice(1);
   }
@@ -561,6 +561,11 @@
         tiles(page, (parts.bottom || []).map(n => ({ id: n, text: pretty(n) })), h.bottom, id => { h.bottom = id; render(); }, { wide: true });
       }
       if (s.id === 'head') {
+        // Heads (a client before 2026-12-18 sends none): none keeps the skin's own, or a named outfit's.
+        if ((parts.head || []).length) {
+          group(page, 'Head', parts.head.length + ' heads');
+          tiles(page, parts.head.map(n => ({ id: n, text: pretty(n) })), h.head, id => { h.head = id; render(); }, { none: true, wide: true });
+        }
         group(page, 'Hair');
         tiles(page, (parts.hair || []).map(n => ({ id: n, text: pretty(n) })), h.hair, id => { h.hair = id; render(); }, { none: true, wide: true });
         group(page, 'Mask');
@@ -589,6 +594,7 @@
         add('Skin', (t ? t.name : state.human.tone) + ', build ' + parseInt(state.human.torso, 10));
         add('Top', state.human.top ? pretty(state.human.top) : 'None');
         add('Trousers', pretty(state.human.bottom || ''));
+        add('Head', state.human.head ? pretty(state.human.head) : 'Default');
         add('Hair', state.human.hair ? pretty(state.human.hair) : 'None');
         add('Mask', state.human.mask ? pretty(state.human.mask) : 'None');
       }
@@ -613,6 +619,7 @@
       const tops = topsFor(h.torso);
       h.top = tops.length ? pick(tops) : '';
       if ((p.bottom || []).length) h.bottom = pick(p.bottom);
+      h.head = (p.head || []).length && Math.random() < 0.5 ? pick(p.head) : '';
       h.hair = (p.hair || []).length && Math.random() < 0.85 ? pick(p.hair) : '';
       h.mask = (p.mask || []).length && Math.random() < 0.3 ? pick(p.mask) : '';
     }
@@ -659,7 +666,7 @@
     state = {
       species: json.species || 'navi',
       navi: { male: json.navi.male ? 1 : 0, face: (json.navi.face || []).slice(0, 18), chosen: Object.assign({}, json.navi.chosen || {}) },
-      human: Object.assign({ tone: 'cau', torso: '01', top: '', bottom: '', mask: '', hair: '' }, json.human.chosen || {}),
+      human: Object.assign({ tone: 'cau', torso: '01', top: '', bottom: '', mask: '', hair: '', head: '' }, json.human.chosen || {}),
       identity: Object.assign({ first: '', last: '', age: 24, clan: '' }, json.identity || {}),
       colors: JSON.parse(JSON.stringify(json.colors || {})),
     };

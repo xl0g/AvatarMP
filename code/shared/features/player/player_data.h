@@ -122,7 +122,8 @@ namespace AvatarMP::Shared::Entities {
         bool operator==(const PlayerHumanLook &) const = default;
 
         // A part a look may name: [a-z0-9_], of a kind the creator offers (skin and tops, trousers,
-        // masks, hair). No paths: a look only ever names gear graph objects.
+        // masks, hair, heads, RDA uniforms, the named characters' outfits). No paths: a look only ever
+        // names gear graph objects, and each observer builds it only from names its game knows.
         static bool ValidPart(const char *name, size_t size) {
             if (size == 0 || size > kMaxName) {
                 return false;
@@ -133,7 +134,8 @@ namespace AvatarMP::Shared::Entities {
                     return false;
                 }
             }
-            static constexpr const char *kKinds[] = {"g_rst_upperbody_", "g_rst_lowerbody_", "g_hmn_mask_", "hmn_hair_"};
+            static constexpr const char *kKinds[] = {"g_rst_upperbody_", "g_rst_lowerbody_", "g_hmn_mask_", "hmn_hair_", "hmn_head_", "g_rda_tro_", "g_rda_ash_tro_", "rda_ash_tro_",
+                "cus_", "res_cus_"};
             for (const char *kind : kKinds) {
                 const size_t n = std::strlen(kind);
                 if (size > n && std::strncmp(name, kind, n) == 0) {

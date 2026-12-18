@@ -84,7 +84,7 @@ function check(state) {
     if (species === "human") {
         const h = state.human || {};
         if (!isPart(h.bottom) || !h.bottom) return { error: "Pick trousers first." };
-        if (![h.top, h.mask, h.hair].every((p) => p === undefined || isPart(p))) return { error: "Unknown clothes." };
+        if (![h.top, h.mask, h.hair, h.head].every((p) => p === undefined || isPart(p))) return { error: "Unknown clothes." };
         // A top fits the skin layer of its own build only (another build's: no hands, or no torso).
         const torso = /^\d{2}$/.test(h.torso) ? h.torso : "01";
         const topBuild = (/^g_rst_upperbody_(\d+)[a-z]/.exec(h.top || "") || [])[1];
@@ -96,6 +96,7 @@ function check(state) {
             bottom: h.bottom,
             mask: h.mask || "",
             hair: h.hair || "",
+            head: h.head || "",
         };
     }
     return { character: { species, identity, navi, human } };

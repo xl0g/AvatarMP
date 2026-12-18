@@ -18,4 +18,8 @@ namespace AvatarMP::Game {
     // and every part an outfit can draw (short graph names, as Human.play takes them).
     std::string HumanOutfitsJson();
     std::vector<std::string> CatalogParts();
+    // The whole outfit of the game's human NPC that wears this piece, as the game puts it together
+    // (its graph's slots: clothes, head, hair, mask), the variant of the skin tone where it has one.
+    // Empty: no walked outfit draws that piece.
+    std::vector<std::string> OutfitPartsFor(const std::string &piece, const std::string &tone);
 } // namespace AvatarMP::Game
