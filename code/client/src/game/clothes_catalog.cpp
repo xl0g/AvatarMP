@@ -1,6 +1,8 @@
 #include <utils/safe_win32.h>
 
 #include "clothes_catalog.h"
+#include "player_clone.h"
+#include "local_player.h"
 
 #include "core/project_path.h"
 #include "core/trace.h"
@@ -451,7 +453,10 @@ namespace AvatarMP::Game {
         if (!gWalk.running && !gWalk.done) {
             // The first walk by itself once the NPC configs are loaded (the creator's outfit list).
             const ULONGLONG now = GetTickCount64();
-            if (now - gAutoTriedAt >= 3000) {
+            // In the world only: the configs are there during the load already, and trees walked then
+            // faulted in the game's loader (caught, those roots lost, 2026-12-18).
+            LocalPlayerState local;
+            if (now - gAutoTriedAt >= 3000 && IsLocalInWorld() && ReadLocalPlayer(local) && local.entity) {
                 gAutoTriedAt = now;
                 size_t configs = 0;
                 if (!HumanRoots(&configs).empty()) {

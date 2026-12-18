@@ -3442,8 +3442,25 @@ namespace AvatarMP::Game {
                                             ? std::min(gSourceSnapshot[gEvalSourceFeet[0] * 16 + 13], gSourceSnapshot[gEvalSourceFeet[1] * 16 + 13]) : 0.0f;
                     const size_t hn     = gTargetSnapshot.size() / 16;
                     const float hPelvis = gEvalTargetPelvis >= 0 && static_cast<size_t>(gEvalTargetPelvis) < hn ? gTargetSnapshot[gEvalTargetPelvis * 16 + 13] : 0.0f;
-                    Core::Trace("steps: entity %.3f %.3f %.3f | drawn marker y %.3f pelvis y %.3f low foot y %.3f | human entity %.3f %.3f %.3f drawn pelvis y %.3f", place[0], place[1], place[2], markerY, pelvisY,
-                        footY, human[0], human[1], human[2], hPelvis);
+                    // Feet in the world, the human's (the target bones mapped onto the Na'vi's feet) and the Na'vi's: a
+                    // foot that moves while the body stands is a slide.
+                    float feet[8] {};
+                    for (int f = 0; f < 2; ++f) {
+                        const int sf = gEvalSourceFeet[f];
+                        if (sf >= 0 && static_cast<size_t>(sf) < n) {
+                            feet[4 + f * 2]     = gSourceSnapshot[sf * 16 + 12];
+                            feet[4 + f * 2 + 1] = gSourceSnapshot[sf * 16 + 14];
+                        }
+                        for (size_t tb = 0; sf >= 0 && tb < gEvalTargetToSource.size() && tb < hn; ++tb) {
+                            if (gEvalTargetToSource[tb] == sf) {
+                                feet[f * 2]     = gTargetSnapshot[tb * 16 + 12];
+                                feet[f * 2 + 1] = gTargetSnapshot[tb * 16 + 14];
+                                break;
+                            }
+                        }
+                    }
+                    Core::Trace("steps: entity %.3f %.3f %.3f | drawn marker y %.3f pelvis y %.3f low foot y %.3f | human entity %.3f %.3f %.3f drawn pelvis y %.3f | feet human %.3f %.3f %.3f %.3f navi %.3f %.3f %.3f %.3f",
+                        place[0], place[1], place[2], markerY, pelvisY, footY, human[0], human[1], human[2], hPelvis, feet[0], feet[1], feet[2], feet[3], feet[4], feet[5], feet[6], feet[7]);
                 }
                 ProbeWeaponHand(agent, gSourceInstance);
                 ReadPlace(agent, gSourcePlace, &gSourceSnapshotHeading);
